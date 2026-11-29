@@ -6,7 +6,6 @@ use std::{
 };
 
 use axon_config::normalize_reasoning_effort;
-use axon_domain::{AxonError, AxonResult};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 
 use crate::{
@@ -30,14 +29,62 @@ const OPENAI_IMAGE_URL_TYPE: &str = "image_url";
 const STRUCTURED_OUTPUT_NAME: &str = "axon_output";
 const JSON_SCHEMA_FORMAT_TYPE: &str = "json_schema";
 
+/// 单张图片附件不可用时的占位文案。
+///
+/// 历史里的一张图读不到只影响这张图：把它换成这段文字继续请求，既不谎称看过图，
+/// 也不让整轮失败。文案固定，才能让同一段历史的派生投影保持稳定。
+pub(super) const IMAGE_ATTACHMENT_UNAVAILABLE_PLACEHOLDER: &str =
+    "image attachment unavailable: the archived file can no longer be read";
+
+/// 图片附件无法进入 Provider 请求的原因。
+///
+/// 这些都不是本轮运行失败：调用方据此只把这张图换成占位文案并记一条审计原因。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ImageAttachmentFault {
+    /// 归档引用非法或缺少受控归档根目录。
+    ArchiveRefInvalid,
+    /// 源文件读不到：被回收、被移走或没有权限。
+    Unreadable,
+    /// 字节数与历史记录不一致。
+    SizeMismatch,
+    /// SHA-256 与历史记录不一致。
+    ChecksumMismatch,
+    /// 文件头不是受支持的位图格式。
+    UnsupportedFormat,
+}
+
+impl ImageAttachmentFault {
+    /// 该故障对应的稳定审计原因码。
+    const fn reason(self) -> &'static str {
+        match self {
+            Self::ArchiveRefInvalid | Self::Unreadable => {
+                super::PROVIDER_STREAMING_HTTP_REASON_IMAGE_ATTACHMENT_UNAVAILABLE
+            }
+            Self::SizeMismatch | Self::ChecksumMismatch | Self::UnsupportedFormat => {
+                super::PROVIDER_STREAMING_HTTP_REASON_IMAGE_ATTACHMENT_REJECTED
+            }
+        }
+    }
+}
+
+/// 把一次附件降级记成审计原因；同一原因码只记一次，避免逐图刷屏。
+fn record_image_fault(reasons: &mut Vec<String>, fault: ImageAttachmentFault) {
+    let reason = fault.reason();
+    if !reasons.iter().any(|existing| existing == reason) {
+        reasons.push(reason.to_owned());
+    }
+}
+
 pub(super) struct ProviderRequestBody {
     pub(super) body: serde_json::Value,
     pub(super) reasons: Vec<String>,
 }
 
-pub(super) fn body_for_protocol(
-    input: &ProviderStreamingHttpRequestInput,
-) -> AxonResult<ProviderRequestBody> {
+/// 组装各协议的请求体。
+///
+/// 这里不再有任何「附件读不到就失败」的出口：历史附件是否仍可读属于内容面的事实，
+/// 单张图缺失不能升级成本轮运行失败（否则一条过期附件会永久毒死整个会话）。
+pub(super) fn body_for_protocol(input: &ProviderStreamingHttpRequestInput) -> ProviderRequestBody {
     let messages = structured_output_messages(input);
     let wire = PromptCacheProviderWireRuntime.lower(&PromptCacheProviderWireInput {
         format: wire_format(input.protocol),
@@ -47,15 +94,24 @@ pub(super) fn body_for_protocol(
         model_tools: input.model_tools.clone(),
         prompt_cache_plan: input.prompt_cache_plan.clone(),
     });
+    let mut reasons = wire.reasons;
     let body = match input.protocol {
         ProviderStreamProtocol::OpenAiResponses => {
             let mut messages = wire.openai_messages;
-            rewrite_openai_image_urls(&mut messages, input.attachment_archive_root.as_deref())?;
+            rewrite_openai_image_urls(
+                &mut messages,
+                input.attachment_archive_root.as_deref(),
+                &mut reasons,
+            );
             openai_responses_body(input, &messages)
         }
         ProviderStreamProtocol::OpenAiCompatible => {
             let mut messages = wire.openai_messages;
-            rewrite_openai_image_urls(&mut messages, input.attachment_archive_root.as_deref())?;
+            rewrite_openai_image_urls(
+                &mut messages,
+                input.attachment_archive_root.as_deref(),
+                &mut reasons,
+            );
             openai_body(input, &messages)
         }
         ProviderStreamProtocol::AnthropicMessages => {
@@ -63,7 +119,8 @@ pub(super) fn body_for_protocol(
             rewrite_anthropic_image_blocks(
                 &mut messages,
                 input.attachment_archive_root.as_deref(),
-            )?;
+                &mut reasons,
+            );
             let tools = wire.anthropic_tools;
             let mut body = serde_json::json!({
                 "model": input.model_id,
@@ -78,10 +135,7 @@ pub(super) fn body_for_protocol(
             body
         }
     };
-    Ok(ProviderRequestBody {
-        body,
-        reasons: wire.reasons,
-    })
+    ProviderRequestBody { body, reasons }
 }
 
 /// 仅在有工具时声明 tool_choice。
@@ -358,11 +412,15 @@ fn attach_openai_reasoning_content_field(
     }
 }
 
+/// 把一张图片附件解析成 Provider 可直接内联的 data URL。
+///
+/// 失败只描述这一张图为什么用不了（见 [`ImageAttachmentFault`]），由调用方换成占位文案；
+/// 校验口径不变：越界引用不解析、字节数与 SHA-256 必须与历史记录一致、格式必须是受支持位图。
 fn image_data_url(
     path: &str,
     metadata: &serde_json::Value,
     archive_root: Option<&Path>,
-) -> AxonResult<(String, Option<&'static str>)> {
+) -> Result<(String, Option<&'static str>), ImageAttachmentFault> {
     let archive_ref = metadata
         .get("archiveRef")
         .and_then(serde_json::Value::as_str)
@@ -378,20 +436,19 @@ fn image_data_url(
         Some(archive_ref) => resolve_attachment_archive_path(archive_root, archive_ref)?,
         None => PathBuf::from(path),
     };
-    let bytes =
-        fs::read(source_path).map_err(|_| AxonError::runtime_failure("本地图片附件读取失败"))?;
+    let bytes = fs::read(source_path).map_err(|_| ImageAttachmentFault::Unreadable)?;
     if let Some(expected) = metadata.get("byteLen").and_then(serde_json::Value::as_u64)
         && expected != bytes.len() as u64
     {
-        return Err(AxonError::runtime_failure("图片附件字节数校验失败"));
+        return Err(ImageAttachmentFault::SizeMismatch);
     }
     if let Some(expected) = metadata.get("sha256").and_then(serde_json::Value::as_str)
         && axon_crypto::sha256_hex(&bytes) != expected
     {
-        return Err(AxonError::runtime_failure("图片附件 SHA-256 校验失败"));
+        return Err(ImageAttachmentFault::ChecksumMismatch);
     }
-    let mime_type = image_mime_type_from_signature(&bytes)
-        .ok_or_else(|| AxonError::runtime_failure("本地图片附件格式无效或不受支持"))?;
+    let mime_type =
+        image_mime_type_from_signature(&bytes).ok_or(ImageAttachmentFault::UnsupportedFormat)?;
     Ok((
         format!("data:{mime_type};base64,{}", STANDARD.encode(bytes)),
         Some(mime_type),
@@ -415,7 +472,8 @@ fn image_mime_type_from_signature(bytes: &[u8]) -> Option<&'static str> {
 fn rewrite_openai_image_urls(
     messages: &mut [serde_json::Value],
     archive_root: Option<&Path>,
-) -> AxonResult<()> {
+    reasons: &mut Vec<String>,
+) {
     for message in messages {
         let Some(parts) = message
             .get_mut("content")
@@ -434,20 +492,31 @@ fn rewrite_openai_image_urls(
             let Some(path) = image_url.as_str().map(ToOwned::to_owned) else {
                 continue;
             };
-            let (data_url, _) = image_data_url(&path, &metadata, archive_root)?;
-            *image_url = serde_json::json!(data_url);
-            if let Some(object) = part.as_object_mut() {
-                object.remove("axon_media");
+            match image_data_url(&path, &metadata, archive_root) {
+                Ok((data_url, _)) => {
+                    *image_url = serde_json::json!(data_url);
+                    if let Some(object) = part.as_object_mut() {
+                        object.remove("axon_media");
+                    }
+                }
+                Err(fault) => {
+                    // 整段替换成文本占位：留着一个空的 image_url 会被 Provider 判为非法输入。
+                    *part = serde_json::json!({
+                        "type": "text",
+                        "text": IMAGE_ATTACHMENT_UNAVAILABLE_PLACEHOLDER,
+                    });
+                    record_image_fault(reasons, fault);
+                }
             }
         }
     }
-    Ok(())
 }
 
 fn rewrite_anthropic_image_blocks(
     messages: &mut [serde_json::Value],
     archive_root: Option<&Path>,
-) -> AxonResult<()> {
+    reasons: &mut Vec<String>,
+) {
     for message in messages {
         let Some(blocks) = message
             .get_mut("content")
@@ -460,20 +529,33 @@ fn rewrite_anthropic_image_blocks(
                 continue;
             }
             let metadata = block.get("axon_media").cloned().unwrap_or_default();
+            let Some(path) = block
+                .get("source")
+                .and_then(|source| source.get("data"))
+                .and_then(serde_json::Value::as_str)
+                .map(ToOwned::to_owned)
+            else {
+                continue;
+            };
+            let resolved = match image_data_url(&path, &metadata, archive_root) {
+                Ok(resolved) => resolved,
+                Err(fault) => {
+                    // 图片块换成文本块：Anthropic 同样不接受没有 source 的图片块。
+                    *block = serde_json::json!({
+                        "type": "text",
+                        "text": IMAGE_ATTACHMENT_UNAVAILABLE_PLACEHOLDER,
+                    });
+                    record_image_fault(reasons, fault);
+                    continue;
+                }
+            };
+            let (data_url, detected_mime_type) = resolved;
             let Some(source) = block
                 .get_mut("source")
                 .and_then(serde_json::Value::as_object_mut)
             else {
                 continue;
             };
-            let Some(path) = source
-                .get("data")
-                .and_then(serde_json::Value::as_str)
-                .map(ToOwned::to_owned)
-            else {
-                continue;
-            };
-            let (data_url, detected_mime_type) = image_data_url(&path, &metadata, archive_root)?;
             if let Some(mime_type) = detected_mime_type {
                 source.insert("media_type".to_owned(), serde_json::json!(mime_type));
             }
@@ -485,15 +567,13 @@ fn rewrite_anthropic_image_blocks(
             }
         }
     }
-    Ok(())
 }
 
 fn resolve_attachment_archive_path(
     archive_root: Option<&Path>,
     archive_ref: &str,
-) -> AxonResult<PathBuf> {
-    let root =
-        archive_root.ok_or_else(|| AxonError::runtime_failure("图片附件缺少受控归档根目录"))?;
+) -> Result<PathBuf, ImageAttachmentFault> {
+    let root = archive_root.ok_or(ImageAttachmentFault::ArchiveRefInvalid)?;
     let relative = Path::new(archive_ref);
     if relative.as_os_str().is_empty()
         || relative.is_absolute()
@@ -504,7 +584,7 @@ fn resolve_attachment_archive_path(
             )
         })
     {
-        return Err(AxonError::runtime_failure("图片附件归档路径越界"));
+        return Err(ImageAttachmentFault::ArchiveRefInvalid);
     }
     Ok(root.join(relative))
 }

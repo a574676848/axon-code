@@ -1,13 +1,19 @@
-//! 会话保留清理的文件面：日志、临时目录、内容归档与附件。
+//! 会话保留清理的文件面：日志、临时目录与内容归档。
 //!
 //! 目标态要求 `~/.axon` 下所有数据与日志都有界：SQLite 事实表由
 //! `runtime_cleanup` 清理，日志与缓存文件由本模块按同一保留期回收。
 //!
-//! 文件面口径：`logs`、`tmp`、`archive`、`attachments` 四个目录在保留期之外
+//! 文件面口径：`logs`、`tmp`、`archive` 三个目录在保留期之外
 //! **整体清空**，不再按文件名白名单挑选，旧实现的 `axon-*.log` 与
 //! `*.shell.log` 白名单会让同目录的 `desktop-ui-failure.jsonl` 永久滞留。
 //! 唯一例外是 `%TEMP%/tee` 回退目录：那里是进程临时区、可能与其他程序混放，
 //! 仍按本工具后缀回收。
+//!
+//! `attachments` 刻意不参与按时间回收。那里的内容是会话正文而不是缓存：thread 历史用
+//! `archiveRef`（`blobs/<sha256>.blob`）长期引用它，图片在每次 Provider 请求时按引用现读。
+//! 会话保留期是 7 天而文件期只有 3 天，按修改时间删除必然让 3 到 7 天之间的会话失去正文，
+//! 且删除不可逆（真机回执：2026-11-29 15:43 与 17:25 两轮报「本地图片附件读取失败」）。
+//! 附件的回收只能按引用进行（会话未被清理就不得删除），在引用追踪落地之前一律不删。
 
 use std::{
     fs,
@@ -26,8 +32,6 @@ const MCP_SCHEMA_CACHE_FILE: &str = "mcp_tool_schemas.sqlite3";
 const TMP_DIRECTORY: &str = "tmp";
 /// 内容归档目录，位于运行态 data 根之下；复用 agent runtime 的归档目录名，避免两处漂移。
 const CONTENT_ARCHIVE_DIRECTORY: &str = axon_agent_runtime::CONTENT_ARCHIVE_DIR_NAME;
-/// 附件目录，位于运行态 data 根之下。
-const ATTACHMENTS_DIRECTORY: &str = "attachments";
 /// Shell 完整输出归档子目录（位于日志根之下）；复用 agent runtime 常量避免两处漂移。
 const SHELL_ARTIFACT_DIRECTORY: &str = axon_agent_runtime::SHELL_ARTIFACT_DIR_NAME;
 /// Shell 归档文件后缀；仅用于回收进程临时目录下的回退归档。
@@ -41,7 +45,6 @@ pub(crate) struct FileCleanupCounts {
     pub(crate) temp_entries: usize,
     pub(crate) mcp_schema_rows: usize,
     pub(crate) archive_files: usize,
-    pub(crate) attachment_files: usize,
     pub(crate) shell_artifact_files: usize,
 }
 
@@ -126,11 +129,6 @@ fn run_file_cleanup(
             cutoff_ms,
             dry_run,
             Some(axon_session::SESSION_EVENT_ARCHIVE_SUBDIR),
-        )?,
-        attachment_files: cleanup_expired_files_recursive(
-            &data_root.join(ATTACHMENTS_DIRECTORY),
-            cutoff_ms,
-            dry_run,
         )?,
         shell_artifact_files,
     })
@@ -373,7 +371,7 @@ mod tests {
     }
 
     #[test]
-    fn expired_logs_and_temp_files_are_removed() {
+    fn expired_logs_and_temp_files_are_removed_but_attachments_survive() {
         let root = axon_test_support::test_temp_dir();
         let logs = root.path().join("data").join("logs");
         write_file(&logs.join("axon-2020-01-01.log"), "旧日志");
@@ -392,10 +390,16 @@ mod tests {
         write_file(&archive.join("old.log"), "旧工具输出");
         age_file(&archive.join("old.log"));
         write_file(&archive.join("new.log"), "新工具输出");
-        let attachments = root.path().join("data").join(ATTACHMENTS_DIRECTORY);
+        // 附件归档属于会话正文：thread 历史用 archiveRef 长期引用 blob，
+        // 按修改时间回收会把 3 到 7 天之间的会话正文删掉，因此这里必须整体保留。
+        let attachments = root.path().join("data").join("attachments");
         write_file(&attachments.join("old.png"), "旧附件");
         age_file(&attachments.join("old.png"));
-        write_file(&attachments.join("blobs").join("fresh.blob"), "新附件");
+        write_file(
+            &attachments.join("blobs").join("aged.blob"),
+            "历史仍引用的图片",
+        );
+        age_file(&attachments.join("blobs").join("aged.blob"));
 
         let counts = cleanup_runtime_files_isolated(root.path(), 100).expect("清理应成功");
 
@@ -405,7 +409,6 @@ mod tests {
         );
         assert_eq!(counts.temp_entries, 1);
         assert_eq!(counts.archive_files, 1);
-        assert_eq!(counts.attachment_files, 1);
         assert!(!logs.join("axon-2020-01-01.log").exists());
         assert!(!logs.join("desktop-ui-failure.jsonl").exists());
         assert!(!tee.join("stale.shell.log").exists());
@@ -414,8 +417,14 @@ mod tests {
         assert!(!tmp.join("stale.bin").exists());
         assert!(!archive.join("old.log").exists());
         assert!(archive.join("new.log").exists());
-        assert!(!attachments.join("old.png").exists());
-        assert!(attachments.join("blobs").join("fresh.blob").exists());
+        assert!(
+            attachments.join("old.png").exists(),
+            "附件归档不参与按时间回收"
+        );
+        assert!(
+            attachments.join("blobs").join("aged.blob").exists(),
+            "被历史引用的 blob 不因超期被删除"
+        );
     }
 
     #[test]

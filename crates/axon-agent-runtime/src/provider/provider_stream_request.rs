@@ -42,6 +42,12 @@ pub const PROVIDER_STREAMING_HTTP_REASON_REQUEST_PLANNED: &str =
 /// 请求 body 远控关闭原因。
 pub const PROVIDER_STREAMING_HTTP_REASON_REMOTE_BODY_CLOSED: &str =
     "provider_streaming_http:remote_body_closed";
+/// 历史图片附件已不可读（归档被回收、源文件被移走或引用越界），该图降级为占位文案。
+pub const PROVIDER_STREAMING_HTTP_REASON_IMAGE_ATTACHMENT_UNAVAILABLE: &str =
+    "provider_streaming_http:image_attachment_unavailable";
+/// 历史图片附件校验不通过（长度、SHA-256 或格式与历史记录不一致），该图降级为占位文案。
+pub const PROVIDER_STREAMING_HTTP_REASON_IMAGE_ATTACHMENT_REJECTED: &str =
+    "provider_streaming_http:image_attachment_rejected";
 const HTTP_METHOD_POST: &str = "POST";
 const HEADER_CONTENT_TYPE: &str = "Content-Type";
 const HEADER_USER_AGENT: &str = "User-Agent";
@@ -154,7 +160,7 @@ impl ProviderStreamingHttpRequestRuntime {
     ) -> AxonResult<ProviderStreamingHttpRequestPlan> {
         validate_input(&input)?;
         let url = endpoint_url(&input.base_url, path_for_protocol(input.protocol));
-        let request_body = body_for_protocol(&input)?;
+        let request_body = body_for_protocol(&input);
         let body_text = serde_json::to_string(&request_body.body)
             .map_err(|_| AxonError::provider_failure("provider streaming 请求体序列化失败"))?;
         let mut reasons = vec![

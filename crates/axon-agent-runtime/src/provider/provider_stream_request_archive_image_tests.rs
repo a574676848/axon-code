@@ -1,5 +1,6 @@
 use std::path::{Path, PathBuf};
 
+use super::provider_stream_request_body::IMAGE_ATTACHMENT_UNAVAILABLE_PLACEHOLDER;
 use super::*;
 use super::{refresh_prompt_cache_plan, request_input};
 use crate::agent_model_tool_history::{
@@ -410,7 +411,7 @@ fn provider_request_reads_image_from_controlled_archive_root() {
 }
 
 #[test]
-fn provider_request_rejects_archive_path_traversal() {
+fn provider_request_degrades_archive_path_traversal_without_reading_outside_root() {
     let mut input = vision_request_input();
     input.attachment_archive_root = Some(axon_test_support::test_temp_root());
     *input.messages = vec![
@@ -425,11 +426,29 @@ fn provider_request_rejects_archive_path_traversal() {
     ];
     refresh_prompt_cache_plan(&mut input);
 
-    assert!(ProviderStreamingHttpRequestRuntime.plan(input).is_err());
+    let plan = ProviderStreamingHttpRequestRuntime
+        .plan(input)
+        .expect("越界引用只降级这一张图，不得让整轮失败");
+    let body: serde_json::Value = serde_json::from_str(&plan.body_text).unwrap();
+    let content = body["messages"][0]["content"].to_string();
+
+    assert!(
+        content.contains(IMAGE_ATTACHMENT_UNAVAILABLE_PLACEHOLDER),
+        "越界图片必须换成占位文案：{content}"
+    );
+    assert!(content.contains("越界"), "原正文必须保留：{content}");
+    assert!(!content.contains("data:image/png;base64"));
+    assert!(
+        plan.reasons
+            .iter()
+            .any(|reason| reason == PROVIDER_STREAMING_HTTP_REASON_IMAGE_ATTACHMENT_UNAVAILABLE),
+        "必须留下可审计原因：{:?}",
+        plan.reasons
+    );
 }
 
 #[test]
-fn provider_request_rejects_tampered_local_image_metadata() {
+fn provider_request_degrades_tampered_local_image_metadata() {
     let image_path = temp_image_file("tampered-image");
     let mut input = vision_request_input();
     *input.messages = vec![
@@ -444,15 +463,26 @@ fn provider_request_rejects_tampered_local_image_metadata() {
     ];
     refresh_prompt_cache_plan(&mut input);
 
-    let error = ProviderStreamingHttpRequestRuntime
+    let plan = ProviderStreamingHttpRequestRuntime
         .plan(input)
-        .expect_err("篡改后的媒体元数据必须阻断 Provider 请求");
-    assert!(matches!(error, axon_domain::AxonError::Runtime(_)));
+        .expect("校验不通过的图片只降级这一张图，不得让整轮失败");
+    assert!(
+        plan.body_text
+            .contains(IMAGE_ATTACHMENT_UNAVAILABLE_PLACEHOLDER)
+    );
+    assert!(!plan.body_text.contains("data:image/png;base64"));
+    assert!(
+        plan.reasons
+            .iter()
+            .any(|reason| reason == PROVIDER_STREAMING_HTTP_REASON_IMAGE_ATTACHMENT_REJECTED),
+        "篡改必须留下可审计原因：{:?}",
+        plan.reasons
+    );
     let _ = std::fs::remove_file(image_path);
 }
 
 #[test]
-fn provider_request_rejects_missing_local_image() {
+fn provider_request_degrades_missing_local_image() {
     let mut input = vision_request_input();
     let missing_path = axon_test_support::test_temp_root().join(format!(
         "axon-provider-missing-image-{}-{:?}.png",
@@ -466,8 +496,56 @@ fn provider_request_rejects_missing_local_image() {
     ];
     refresh_prompt_cache_plan(&mut input);
 
-    let error = ProviderStreamingHttpRequestRuntime.plan(input).unwrap_err();
-    assert!(format!("{error:?}").contains("本地图片附件读取失败"));
+    let plan = ProviderStreamingHttpRequestRuntime
+        .plan(input)
+        .expect("一张已消失的历史图片不得让整轮失败");
+    let body: serde_json::Value = serde_json::from_str(&plan.body_text).unwrap();
+    let content = body["messages"][0]["content"].to_string();
+
+    assert!(content.contains(IMAGE_ATTACHMENT_UNAVAILABLE_PLACEHOLDER));
+    assert!(content.contains("看图"), "原正文必须保留：{content}");
+    assert!(
+        plan.reasons
+            .iter()
+            .any(|reason| reason == PROVIDER_STREAMING_HTTP_REASON_IMAGE_ATTACHMENT_UNAVAILABLE)
+    );
+}
+
+#[test]
+fn unreadable_history_image_does_not_block_the_remaining_images() {
+    // 回归：一条历史附件过期只降级它自己，同一条消息里可读的图片仍必须送达模型。
+    let image_path = temp_image_file("mixed-images");
+    let missing_path = axon_test_support::test_temp_root().join(format!(
+        "axon-provider-mixed-missing-{}-{:?}.png",
+        std::process::id(),
+        std::thread::current().id()
+    ));
+    let mut input = vision_request_input();
+    *input.messages = vec![
+        AgentModelMessage::text("user", "两张图").with_local_images(vec![
+            AgentModelLocalImageRef::local(image_path.to_string_lossy(), IMAGE_MIME_TYPE),
+            AgentModelLocalImageRef::local(missing_path.to_string_lossy(), IMAGE_MIME_TYPE),
+        ]),
+    ];
+    refresh_prompt_cache_plan(&mut input);
+
+    let plan = ProviderStreamingHttpRequestRuntime.plan(input).unwrap();
+    let body: serde_json::Value = serde_json::from_str(&plan.body_text).unwrap();
+    let content = &body["messages"][0]["content"];
+
+    assert_eq!(content[0]["type"], "text");
+    assert_eq!(content[0]["text"], "两张图");
+    assert_eq!(content[1]["type"], "image_url");
+    assert!(
+        content[1]["image_url"]["url"]
+            .as_str()
+            .unwrap()
+            .starts_with("data:image/png;base64,"),
+        "可读的那张图必须照常内联"
+    );
+    assert_eq!(content[2]["type"], "text");
+    assert_eq!(content[2]["text"], IMAGE_ATTACHMENT_UNAVAILABLE_PLACEHOLDER);
+    let _ = std::fs::remove_file(image_path);
 }
 
 #[test]

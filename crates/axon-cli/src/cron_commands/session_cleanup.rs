@@ -29,10 +29,11 @@ pub(crate) const SESSION_CLEANUP_CRON_SCRIPT: &str = "axon.internal.brain-cleanu
 pub(crate) const SESSION_CLEANUP_DRY_RUN_CRON_SCRIPT: &str = "axon.internal.brain-cleanup-dry-run";
 /// 默认会话保留天数。
 pub(crate) const SESSION_RETENTION_DAYS: u64 = 7;
-/// 文件面（logs / tmp / archive / attachments）的保留天数。
+/// 文件面（logs / tmp / archive）的保留天数。
 ///
 /// 与 `SESSION_RETENTION_DAYS` 刻意解耦：会话与 SQLite 事实表仍按 7 天回收，
-/// 四个文件目录按用户口径统一在 3 天之外整体清空，避免两套策略互相牵制。
+/// 这三个文件目录按用户口径统一在 3 天之外整体清空，避免两套策略互相牵制。
+/// `attachments` 不在其列：那里是会话正文，必须按引用回收，见 `session_cleanup_files`。
 pub(crate) const FILE_RETENTION_DAYS: u64 = 3;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -76,7 +77,6 @@ pub(crate) struct SessionCleanupReport {
     pub(crate) deleted_temp_entry_count: usize,
     pub(crate) deleted_mcp_schema_cache_count: usize,
     pub(crate) deleted_archive_file_count: usize,
-    pub(crate) deleted_attachment_file_count: usize,
     /// 被重写为「会话头 + 压缩快照 + 最近窗口」的 thread 数。
     pub(crate) rewritten_thread_count: usize,
     /// 窗口重写移出 thread 文件的轮次数。
@@ -302,7 +302,6 @@ fn apply_file_cleanup_counts(report: &mut SessionCleanupReport, counts: FileClea
     report.deleted_temp_entry_count = counts.temp_entries;
     report.deleted_mcp_schema_cache_count = counts.mcp_schema_rows;
     report.deleted_archive_file_count = counts.archive_files;
-    report.deleted_attachment_file_count = counts.attachment_files;
 }
 
 #[path = "session_cleanup_files.rs"]
