@@ -1,6 +1,8 @@
 //! 追加写入。
 
 use std::fs::{File, OpenOptions};
+
+use crate::sync_window::{SyncWindow, sync_within_window};
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -70,6 +72,8 @@ pub struct EventLogWriter {
     /// 只在慢追加时随告警一起打出来，平时不做任何额外 IO。等锁与持锁总量由
     /// [`Self::append_batch_reusing`] 单独记录，两者合起来才能把一次慢追加归因到段。
     segments: AppendSegments,
+    /// 落盘同步的窗口状态，见 [crate::sync_window]。
+    sync: SyncWindow,
 }
 
 /// 一批追加内部的分段耗时，单位微秒。
@@ -78,7 +82,7 @@ pub struct EventLogWriter {
 /// 打开（日志与索引句柄）、写帧（`write_all` 与 `flush`）、fsync、索引写。等锁与持锁总量
 /// 由 [`EventLogWriter::append_batch_reusing`] 单独记录，两者合起来才能把一次慢追加归因。
 #[derive(Debug, Default, Clone, Copy)]
-struct AppendSegments {
+pub(crate) struct AppendSegments {
     /// 与磁盘重新对齐：撕裂尾修复、索引重建、尾号重算。
     align_us: u128,
     /// JSON 行与 zstd 帧编码。
@@ -88,7 +92,7 @@ struct AppendSegments {
     /// 写帧并 flush。
     write_us: u128,
     /// 逐帧 `sync_data`。
-    fsync_us: u128,
+    pub(crate) fsync_us: u128,
     /// 旁挂帧索引的条目写入。
     index_us: u128,
 }
@@ -141,6 +145,7 @@ impl EventLogWriter {
             generation: 0,
             modified: None,
             segments: AppendSegments::default(),
+            sync: SyncWindow::fresh(),
         })
     }
 
@@ -180,7 +185,7 @@ impl EventLogWriter {
             let encode_started = std::time::Instant::now();
             let frame = encode_frame(&self.header.encode_line()?)?;
             self.segments.encode_us += encode_started.elapsed().as_micros();
-            if let Err(error) = self.write_frame(&frame, None, 0) {
+            if let Err(error) = self.write_frame(&frame, None, 0, false) {
                 self.rollback(before, index_before);
                 return Err(error);
             }
@@ -199,7 +204,14 @@ impl EventLogWriter {
         let first_sequence = events.first().map(|event| event.sequence);
         // 整批同属一个交互时记下指纹，读侧据此只解压该交互的帧；跨交互批次记 0。
         let batch_tag = batch_interaction_tag(events);
-        if let Err(error) = self.write_frame(&frame, first_sequence, batch_tag) {
+        /*
+         * 收口帧是耐久屏障：这一轮到底发生了什么是恢复时的权威事实，必须立刻落盘。
+         * 其余帧按 [`crate::sync_window::SYNC_WINDOW`] 合并，避免每次追加都排一次屏障。
+         */
+        let force_sync = events
+            .iter()
+            .any(|event| event.event_type.as_str() == "turn_completed");
+        if let Err(error) = self.write_frame(&frame, first_sequence, batch_tag, force_sync) {
             self.rollback(before, index_before);
             return Err(error);
         }
@@ -216,6 +228,7 @@ impl EventLogWriter {
         frame: &[u8],
         first_sequence: Option<u64>,
         interaction_tag: u32,
+        force_sync: bool,
     ) -> Result<(), EventLogError> {
         let written = u64::try_from(frame.len())
             .map_err(|_| EventLogError::Corrupt("单帧超过可寻址长度".to_owned()))?;
@@ -229,9 +242,9 @@ impl EventLogWriter {
             file.write_all(frame)?;
             file.flush()?;
             self.segments.write_us += write_started.elapsed().as_micros();
-            let sync_started = std::time::Instant::now();
-            file.sync_data()?;
-            self.segments.fsync_us += sync_started.elapsed().as_micros();
+        }
+        if let Some(file) = self.file.as_ref() {
+            sync_within_window(file, force_sync, &mut self.sync, &mut self.segments)?;
         }
         if let Some(first_sequence) = first_sequence {
             let len = u32::try_from(written).map_err(|_| {
@@ -269,6 +282,33 @@ impl EventLogWriter {
         }
         self.bytes_len = covered;
         Ok(())
+    }
+
+    /// 立刻把窗口内积压的帧落盘。
+    ///
+    /// 语义屏障点用它（提交前、收口后、进程退出前）：屏障之外按窗口合并，屏障之内不留
+    /// 待同步状态。
+    pub fn barrier(&mut self) -> Result<(), EventLogError> {
+        // 没有积压就说明最近一帧已经落过屏障：空转一次 `sync_data` 只是白付一次磁盘等待。
+        if !self.sync.has_pending() {
+            return Ok(());
+        }
+        let Some(file) = self.file.as_ref() else {
+            return Ok(());
+        };
+        sync_within_window(file, true, &mut self.sync, &mut self.segments)
+    }
+
+    /// 单测用：把同步窗口改成本用例需要的长度。
+    #[cfg(test)]
+    pub(crate) fn set_sync_window(&mut self, window: std::time::Duration) {
+        self.sync.set_window(window);
+    }
+
+    /// 单测用：本句柄累计执行过多少次真正落盘的同步。
+    #[cfg(test)]
+    pub(crate) const fn sync_count(&self) -> u32 {
+        self.sync.sync_count()
     }
 
     /// 首次写入时才落文件，未写入的日志在磁盘上不存在。
@@ -420,6 +460,7 @@ impl EventLogWriter {
             generation: 0,
             modified,
             segments: AppendSegments::default(),
+            sync: SyncWindow::fresh(),
         })
     }
 }

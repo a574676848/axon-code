@@ -18,6 +18,7 @@ mod lock;
 mod read;
 mod record;
 mod rewrite;
+mod sync_window;
 mod tail;
 mod writer_registry;
 
