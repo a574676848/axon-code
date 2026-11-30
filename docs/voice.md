@@ -6,7 +6,9 @@ Axon 的语音把「说话」当作输入方式，把「朗读」当作输出方
 
 ## 1. 能力边界
 
-- **输入**：桌面端采集麦克风音频，经双向流式 WebSocket 实时上行到云端识别服务，转写成文字后走与打字完全相同的对话链路，因此上下文、工具与权限完全一致。
+- **输入**：桌面端采集麦克风音频，经双向流式 WebSocket 实时上行到云端识别服务，转写成文字后进入实时语音双脑或主对话链路，上下文、工具与权限与文本输入同源一致。
+- **双脑协同与轻气泡**：启用连续语音对话后，前台语音模型（优先读取 `voice.front_model`，未设置时自动回退到当前 `agent.default_model` 并使用轻量提示与无/低思考开销）负责随问随答与简短口语反馈，每轮问答实时以轻气泡写入当前会话时间线；涉及文件读写、命令执行、检索或复杂推理的请求会委派给后台主会话异步执行，并在空闲聆听间隙安全播报结果或转述后台提问；当无可用文本模型时自动回退为直投主会话。
+- **打断与取消边界**：播报期间点击「打断」或按 `Esc` 收麦，仅停止当前前台语音回复与音频播放，不中止已派发的后台任务；只有当用户明确口头要求取消或停止对应后台任务时，才触发后台任务中止。
 - **输出**：把回复渲染成朗读稿后经双向流式 WebSocket 合成音频，客户端按顺序播放；打断由服务端判决并下令，客户端执行并回报已清空。
 - **明确不做**：声音克隆、情感 TTS、唤醒词，也不把「打断」这个动作写进对话历史或提示词。
 
@@ -69,7 +71,7 @@ Axon 的语音把「说话」当作输入方式，把「朗读」当作输出方
 - `degraded`：不可用原因；正常情况下为 `null`。
 - `ttsModels`、`defaultTtsModel`、`defaultVoice`：由当前 `[voice]` 段实时投影的可用 TTS 模型清单、默认模型路由名与默认官方音色标识。
 - `idleTimeoutSec`、`sessionTimeoutSec`、`warmupTimeoutSec`：当前生效的空闲、单轮收音与预热超时值。
-- `metrics`：会话数、队列深度、上下行丢帧计数（`droppedFrames` / `downlinkDroppedFrames` / `downlinkDroppedBytes`）、口语提示次数（`cuesEmitted`）、TTS 预热耗时（`ttsWarmupMs`）与延迟分位。
+- `metrics`：会话数、队列深度、上下行丢帧计数（`droppedFrames` / `downlinkDroppedFrames` / `downlinkDroppedBytes`）、口语提示次数（`cuesEmitted`）、TTS 预热耗时（`ttsWarmupMs`）、延迟分位，以及前脑轮次 / 首字延迟 / 回退 / 后台派单与提问作答计数（`frontBrainTurns`、`frontBrainTtft`、`frontBrainFallbacks`、`handoffDispatched`、`handoffDeduplicated`、`handoffCancelled`、`questionAnswered`）。
 
 错误码与含义：
 
@@ -81,6 +83,7 @@ Axon 的语音把「说话」当作输入方式，把「朗读」当作输出方
 | `worker_unavailable` | 语音工作通道没能建立 | 是 |
 | `worker_crashed` | 提供方通道中途断开 | 是 |
 | `tts_failed` | 合成本身失败 | 是 |
+| `voice_busy` | 同一工作区已有正在进行的语音会话 | 是（关闭另一端会话后重试） |
 
 ---
 
@@ -88,7 +91,7 @@ Axon 的语音把「说话」当作输入方式，把「朗读」当作输出方
 
 `[voice]` 段是唯一真值源：桌面设置页、`axon setup` 交互式配置与 `axon setup voice` 子命令改的是同一段；通过网关写入 `config.toml` 或 `.env` 密钥后，后台语音运行态即时热刷新，无需重启守护进程。字段与校验见[配置参考指南](./configuration.md)。
 
-角色分工：一期支持火山引擎（`volcengine-ark-multimodal`）与阿里百炼（`dashscope`）两家语音供应商；名下语音产品按 `role` 分为 `asr`（语音识别）与 `tts`（语音合成）两类，统一走双向流式 WebSocket。同一角色的候选按「渠道优先级 → 模型优先级 → 渠道权重 × 模型权重 → 声明顺序」排序，运行时取第一个凭据齐全的候选，后面的候选自然作为失败回退；没有总开关也没有默认模型槽位。
+角色分工：一期支持火山引擎（`volcengine-ark-multimodal`）与阿里百炼（`dashscope`）两家语音供应商；名下语音产品按 `role` 分为 `asr`（语音识别）与 `tts`（语音合成）两类，统一走双向流式 WebSocket。同一角色的候选按「渠道优先级 → 模型优先级 → 渠道权重 × 模型权重 → 声明顺序」排序，运行时取第一个凭据齐全的候选，后面的候选自然作为失败回退；语音对话的文本前脑模型由可选配置项 `voice.front_model` 指定（留空自动回退到 `agent.default_model`），同一工作区同时只允许开启一路活跃语音会话。
 
 采样率、帧长与超时是协议常量，不开放给用户调整；`AXON_RUNTIME_ROOT` 不影响语音协议行为。
 

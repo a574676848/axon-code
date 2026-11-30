@@ -13,7 +13,6 @@ use std::collections::HashMap;
 use std::sync::{
     Arc, Mutex,
     atomic::{AtomicU8, Ordering},
-    mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TrySendError},
 };
 use std::time::Duration;
 use thiserror::Error;
@@ -22,8 +21,13 @@ use thiserror::Error;
 mod connections;
 #[path = "gateway_kernel_live.rs"]
 mod live;
+#[path = "gateway_kernel_mailbox.rs"]
+mod mailbox;
+#[path = "gateway_kernel_voice.rs"]
+mod voice;
 pub use connections::{GatewayConnectionLimiter, GatewayConnectionPermit};
 pub use live::GatewaySessionLive;
+pub use mailbox::GatewayMailbox;
 
 const STATE_STOPPED: u8 = 0;
 const STATE_RUNNING: u8 = 1;
@@ -163,6 +167,40 @@ pub trait GatewayIngress: Send + Sync {
         let _ = session_id;
         Err(GatewayKernelError::Ingress(
             "该网关实现不提供运行态证据".to_owned(),
+        ))
+    }
+
+    /// 开启一轮语音前脑轻量对话并落库为已理解交互。
+    fn open_voice_front_turn(
+        &self,
+        _session_id: &axon_domain::DaemonSessionId,
+        _workspace_id: &str,
+        _reply_destination: &str,
+        _utterance: &str,
+    ) -> Result<String, GatewayKernelError> {
+        Err(GatewayKernelError::Ingress(
+            "该网关实现不支持语音前脑轮次写入".to_owned(),
+        ))
+    }
+
+    /// 推送前脑语音回复瞬态增量（不落盘）。
+    fn emit_voice_front_delta(
+        &self,
+        _session_id: &axon_domain::DaemonSessionId,
+        _interaction_id: &str,
+        _delta: &str,
+    ) {
+    }
+
+    /// 持久化前脑语音回复定稿并通知轮次收口。
+    fn complete_voice_front_turn(
+        &self,
+        _session_id: &axon_domain::DaemonSessionId,
+        _interaction_id: &str,
+        _final_text: &str,
+    ) -> Result<(), GatewayKernelError> {
+        Err(GatewayKernelError::Ingress(
+            "该网关实现不支持语音前脑轮次收口".to_owned(),
         ))
     }
 }
@@ -457,47 +495,6 @@ pub trait GatewayAdapter: Send + Sync {
     fn drain(&self);
     /// 释放 Adapter 资源。
     fn stop(&self);
-}
-
-/// 固定容量 mailbox；满载时拒绝写入，避免无限堆积。
-pub struct GatewayMailbox<T> {
-    sender: SyncSender<T>,
-    receiver: Mutex<Receiver<T>>,
-}
-
-impl<T> GatewayMailbox<T> {
-    /// 创建至少容量为 1 的 mailbox。
-    #[must_use]
-    pub fn new(capacity: usize) -> Self {
-        let (sender, receiver) = mpsc::sync_channel(capacity.max(1));
-        Self {
-            sender,
-            receiver: Mutex::new(receiver),
-        }
-    }
-
-    /// 非阻塞写入；满载返回 `false`。
-    pub fn try_send(&self, value: T) -> bool {
-        match self.sender.try_send(value) {
-            Ok(()) => true,
-            Err(TrySendError::Full(_)) | Err(TrySendError::Disconnected(_)) => false,
-        }
-    }
-
-    /// 在指定时间内读取一条消息。
-    pub fn recv_timeout(&self, timeout: Duration) -> Result<Option<T>, GatewayKernelError> {
-        let receiver = self
-            .receiver
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        match receiver.recv_timeout(timeout) {
-            Ok(value) => Ok(Some(value)),
-            Err(RecvTimeoutError::Timeout) => Ok(None),
-            Err(RecvTimeoutError::Disconnected) => Err(GatewayKernelError::InvalidLifecycle(
-                GatewayLifecycle::Stopped,
-            )),
-        }
-    }
 }
 
 /// Gateway 内核组合根。

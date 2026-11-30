@@ -185,6 +185,7 @@ mod tests {
         let mut plain = channel("no-key");
         plain.api_key = None;
         let voice = VoiceConfig {
+            front_model: None,
             channels: vec![plain],
             models: vec![VoiceModelConfig {
                 name: "volc-tts".to_owned(),
@@ -204,6 +205,7 @@ mod tests {
     #[test]
     fn single_volc_channel_with_origin_url_resolves_duplex_endpoints() {
         let voice = VoiceConfig {
+            front_model: None,
             channels: vec![VoiceChannelConfig {
                 name: "volcengine".to_owned(),
                 protocol: PROVIDER_PROTOCOL_VOLCENGINE_ARK_MULTIMODAL.to_owned(),
@@ -256,6 +258,7 @@ mod tests {
     #[test]
     fn dashscope_channel_dispatches_to_dashscope_asr_and_tts_and_builds_catalog() {
         let voice = VoiceConfig {
+            front_model: None,
             channels: vec![
                 VoiceChannelConfig {
                     name: "bailian".to_owned(),

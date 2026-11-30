@@ -142,7 +142,7 @@ fn reorder_new_session_chain(
     chain
 }
 
-pub(super) fn select_channel_balanced_model_for_agent_slot(
+pub(crate) fn select_channel_balanced_model_for_agent_slot(
     config: &AxonConfig,
     slot: &str,
     slot_name: &str,
@@ -189,7 +189,7 @@ pub(super) fn delegatable_model_names(config: &AxonConfig) -> Vec<String> {
 ///
 /// 名称解析规则与 `axon run --model` 一致（先匹配路由键，再匹配模型 ID）；
 /// 找不到时以可用清单作错误正文，让错误回执本身可自解。
-pub(super) fn select_channel_balanced_model_by_name(
+pub(crate) fn select_channel_balanced_model_by_name(
     config: &AxonConfig,
     requested: &str,
     session_id: &str,

@@ -1,7 +1,27 @@
-use super::DaemonHostRecord;
+use super::{ActiveTurnSteerSink, DaemonHostRecord, EventStreamBridge};
 use axon_domain::{DaemonSessionId, SessionActionId, SessionActionStatus};
 use axon_protocol::DaemonResponse;
 use axon_session::{SessionActionRecord, SessionEventRecord, SessionRuntimeRecord};
+use std::sync::Arc;
+
+/// Gateway infrastructure 使用的不可变 Host 依赖快照。
+#[derive(Clone)]
+pub struct GatewayHostDependencies<S, C> {
+    /// 既有 RuntimeStore，同时实现 InteractionStore。
+    pub store: S,
+    /// 既有 active turn steer 端口。
+    pub active_turn_steer_sink: Arc<dyn ActiveTurnSteerSink>,
+    /// Daemon 时钟。
+    pub clock: C,
+    /// Interaction processing lease 时长。
+    pub action_lease_duration_ms: u64,
+    /// 既有实时事件桥。
+    pub stream_bridge: Arc<EventStreamBridge>,
+    /// 当前 Host generation；Host 尚未启动时为空。
+    pub host_generation: Option<String>,
+    /// 当前 Host 权威租约记录；Host 尚未启动时为空（供网关直写已归属事件使用）。
+    pub host: Option<DaemonHostRecord>,
+}
 
 /// attach 返回的内存投影；完整历史由 cursor replay 按需读取。
 #[derive(Debug, Clone)]

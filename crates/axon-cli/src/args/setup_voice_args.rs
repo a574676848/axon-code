@@ -105,6 +105,9 @@ pub struct VoiceSetupCommand {
     /// 移除指定语音产品。
     #[arg(long)]
     pub remove_model: Option<String>,
+    /// 指定语音双脑前脑模型（引用 [[models]] 路由名；传 "none"/"default"/空串恢复自动回退默认模型）。
+    #[arg(long)]
+    pub front_model: Option<String>,
     /// 重置整个 `[voice]` 段为默认值。
     #[arg(long)]
     pub reset: bool,
@@ -144,6 +147,7 @@ impl VoiceSetupCommand {
             || self.remove_channel.is_some()
             || self.model.is_some()
             || self.remove_model.is_some()
+            || self.front_model.is_some()
             || self.has_channel_field_mutation()
             || self.has_model_field_mutation()
     }

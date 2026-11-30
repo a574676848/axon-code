@@ -28,6 +28,7 @@ fn event(workspace_id: &str) -> ExternalEventEnvelope {
         attachments: Vec::new(),
         model: None,
         reasoning_effort: None,
+        voice: false,
     }
 }
 

@@ -49,6 +49,7 @@ impl Fixture {
             action_lease_duration_ms: ACTION_LEASE_DURATION_MS,
             stream_bridge: Arc::clone(&self.stream_bridge),
             host_generation: None,
+            host: None,
         })
     }
 
@@ -222,6 +223,7 @@ fn expired_admission_falls_back_to_the_store() {
         action_lease_duration_ms: ACTION_LEASE_DURATION_MS,
         stream_bridge: Arc::clone(&fixture.stream_bridge),
         host_generation: None,
+        host: None,
     });
     let request = || GatewaySessionTurnsRequest {
         workspace_id: "workspace-a".to_owned(),

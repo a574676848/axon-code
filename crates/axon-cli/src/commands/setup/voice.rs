@@ -243,8 +243,21 @@ pub(super) fn apply_voice_mutation(
         changed.push(format!("voice.model.{name}"));
     }
 
+    if let Some(raw_front_model) = &command.front_model {
+        let trimmed = raw_front_model.trim();
+        if trimmed.is_empty()
+            || trimmed.eq_ignore_ascii_case("none")
+            || trimmed.eq_ignore_ascii_case("default")
+        {
+            config.voice.front_model = None;
+            changed.push("voice.front_model.cleared".to_owned());
+        } else {
+            config.voice.front_model = Some(trimmed.to_owned());
+            changed.push(format!("voice.front_model:{trimmed}"));
+        }
+    }
+
     config
-        .voice
         .validate()
         .map_err(|error| format!("语音配置校验失败：{}", describe_voice_error(&error)))?;
     Ok((changed, env_changes))
@@ -360,6 +373,7 @@ struct RedactedVoiceChannel {
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct RedactedVoiceConfig {
+    front_model: Option<String>,
     channels: Vec<RedactedVoiceChannel>,
     models: Vec<VoiceModelConfig>,
 }
@@ -389,6 +403,7 @@ impl RedactedVoiceConfig {
             })
             .collect();
         Self {
+            front_model: voice.normalized_front_model().map(str::to_owned),
             channels,
             models: voice.models.clone(),
         }
@@ -460,6 +475,14 @@ fn render_text(report: &VoiceSetupReport) -> String {
         } else {
             "未配置"
         }
+    ));
+    text.push_str(&format!(
+        "  前台模型：{}\n",
+        report
+            .voice
+            .front_model
+            .as_deref()
+            .unwrap_or("自动回退默认模型")
     ));
     text.push_str(&format!(
         "  供应商：{} 个，语音产品：{} 个\n",

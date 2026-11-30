@@ -15,6 +15,7 @@ mod cron_commands;
 mod cron_http_adapter;
 mod daemon_commands;
 mod daemon_health_snapshot;
+mod daemon_host_runner_voice;
 mod display_units;
 #[cfg(all(test, feature = "tui"))]
 #[path = "tests/doctor_cli_tests.rs"]
@@ -144,6 +145,7 @@ mod turn_execution_ledger;
 mod upgrade_commands;
 mod usage_statistics;
 pub mod user_question;
+mod voice_front_brain_adapter;
 mod voice_runtime_config;
 mod workbench_http_adapter;
 

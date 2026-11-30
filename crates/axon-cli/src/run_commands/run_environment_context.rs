@@ -70,6 +70,10 @@ pub(super) fn cli_environment_context(
             .iter()
             .map(|value| (*value).to_owned())
             .collect(),
+        voice_mode: transport_context
+            .and_then(|value| value.get("voice"))
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false),
     }
 }
 
@@ -80,4 +84,20 @@ fn first_environment_value(names: &[&str]) -> Option<String> {
             .map(|value| value.trim().to_owned())
             .filter(|value| !value.is_empty())
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::cli_environment_context;
+
+    #[test]
+    fn transport_voice_flag_drives_voice_mode_in_environment_context() {
+        let off = cli_environment_context(None, None, &[]);
+        assert!(!off.voice_mode);
+
+        let on_ctx = serde_json::json!({ "voice": true, "channel": "desktop" });
+        let on = cli_environment_context(Some(&on_ctx), None, &[]);
+        assert!(on.voice_mode);
+        assert!(on.render().contains("voice_mode: true"));
+    }
 }

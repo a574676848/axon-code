@@ -200,6 +200,10 @@ impl Default for VoiceModelConfig {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct VoiceConfig {
+    /// 语音双脑前脑模型（引用 `[[models]]` 中的路由名或模型 ID）；
+    /// 留空时优先自动回退至 `agent.default_model`（配轻量提示词与无/低思考强度）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub front_model: Option<String>,
     /// 语音渠道目录。
     pub channels: Vec<VoiceChannelConfig>,
     /// 语音模型目录。
@@ -212,6 +216,15 @@ fn candidate_weight(candidate: &(&VoiceModelConfig, &VoiceChannelConfig)) -> u64
 }
 
 impl VoiceConfig {
+    /// 归一化后的前台快脑模型引用；留空或全空白时返回 `None`（自动回退默认模型）。
+    #[must_use]
+    pub fn normalized_front_model(&self) -> Option<&str> {
+        self.front_model
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+    }
+
     /// 是否有可用于语音会话的配置。
     ///
     /// 替代原先的总开关：有模型即视为可用，调用方不再询问「开没开」。

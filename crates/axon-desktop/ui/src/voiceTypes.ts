@@ -33,10 +33,13 @@ export interface VoiceModelDto {
 
 /** 独立 `[voice]` 段 DTO：读取时附带后端权威候选清单，写回时忽略只读候选。 */
 export interface VoiceConfigDto {
+  frontModel?: string | null;
   channels: VoiceChannelDto[];
   models: VoiceModelDto[];
   protocols?: string[];
   roles?: string[];
+  textModels?: string[];
+  defaultModel?: string;
 }
 
 /** 语音供应商档案写入入参（不含明文密钥字段）。 */

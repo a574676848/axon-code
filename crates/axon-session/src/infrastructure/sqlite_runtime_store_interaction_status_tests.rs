@@ -101,3 +101,42 @@ fn write_inbox_rows<'a>(
             .expect("写入终态历史行");
     }
 }
+
+#[test]
+fn append_settled_interaction_inserts_understood_without_work_item() {
+    let directory = axon_test_support::test_temp_dir();
+    let store = SqliteRuntimeStore::new(directory.path().join("runtime.sqlite3"));
+    let session = test_session("session-voice-settled");
+    let mut record = interaction_record(&session, "voice-front-1", "voice-msg-1", 100);
+    record.status = InteractionStatus::Understood;
+
+    assert!(
+        store
+            .append_settled_interaction(&record, 150)
+            .expect("首次写入")
+    );
+    assert!(
+        !store
+            .append_settled_interaction(&record, 160)
+            .expect("幂等重复写入")
+    );
+
+    let loaded = store
+        .get_interaction(&record.interaction_id)
+        .expect("读取记录")
+        .expect("记录存在");
+    assert_eq!(loaded.status, InteractionStatus::Understood);
+
+    let connection = rusqlite::Connection::open(store.path()).expect("打开数据库");
+    let work_count: i64 = connection
+        .query_row(
+            "SELECT COUNT(*) FROM work_items WHERE inbox_id=?1",
+            rusqlite::params![record.interaction_id.as_str()],
+            |row| row.get(0),
+        )
+        .expect("统计 work_items");
+    assert_eq!(work_count, 0, "轻量前脑对话不得进入 work_items 排队");
+
+    let claimed = store.claim_processing(8, 200, 10_000).expect("尝试领取");
+    assert!(claimed.is_empty(), "已结算行不得被主 turn 领取");
+}

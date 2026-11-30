@@ -32,6 +32,8 @@ export interface VoiceServerFrame {
   reason?: string;
   /** `turn` 帧：网关为本轮分配的 Interaction 标识。 */
   interactionId?: string;
+  /** `turn` 帧：为 true 时表示由前脑委派的后台独立任务，不重置主播放器或轮次状态。 */
+  background?: boolean;
   /** `turn` 与 `stopAudio` 帧：会话内轮次。 */
   epoch?: number;
   /** `audio` 帧：base64 编码的 16 kHz 单声道 s16le PCM。 */
@@ -64,6 +66,7 @@ const VOICE_ERROR_TEXT: Record<string, string> = {
   session_idle: '语音会话长时间无操作，已自动结束',
   tts_failed: '朗读合成失败，稍后重试',
   preset_unavailable: '当前音色不可用，换一个音色再试',
+  voice_busy: '当前工作区已有正在进行的语音会话，请先结束再开启',
 };
 
 /** 把错误码翻成一句可执行的中文；未知码用服务端文案兜底。 */

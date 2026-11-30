@@ -150,3 +150,59 @@ fn voice_channel_profile_lifecycle_add_edit_rename_and_remove() {
 
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn front_model_is_projected_preserved_and_listed_in_text_models() {
+    let (dir, config_path) = temp_config();
+    let mut cfg = axon_config::AxonConfig {
+        providers: vec![
+            axon_config::ProviderConfig::new(
+                "openai",
+                axon_config::PROVIDER_PROTOCOL_OPENAI,
+                "https://api.example.invalid/v1",
+            ),
+            axon_config::ProviderConfig {
+                enabled: false,
+                ..axon_config::ProviderConfig::new(
+                    "disabled-p",
+                    axon_config::PROVIDER_PROTOCOL_OPENAI,
+                    "https://disabled.example.invalid/v1",
+                )
+            },
+        ],
+        models: vec![
+            axon_config::ModelConfig {
+                name: "fast-chat".to_owned(),
+                id: "gpt-5.4-mini".to_owned(),
+                provider: "openai".to_owned(),
+                ..axon_config::ModelConfig::default()
+            },
+            axon_config::ModelConfig {
+                name: "hidden-chat".to_owned(),
+                id: "gpt-hidden".to_owned(),
+                provider: "disabled-p".to_owned(),
+                ..axon_config::ModelConfig::default()
+            },
+            axon_config::ModelConfig {
+                name: "embed-m".to_owned(),
+                id: "embed".to_owned(),
+                provider: "openai".to_owned(),
+                supports_embedding: true,
+                embedding_dimension: 1536,
+                ..axon_config::ModelConfig::default()
+            },
+        ],
+        ..axon_config::AxonConfig::default()
+    };
+    cfg.agent.default_model = "fast-chat".to_owned();
+    cfg.agent.fast_model = "fast-chat".to_owned();
+    cfg.voice.front_model = Some("fast-chat".to_owned());
+    ConfigLoader::save_to_path(&config_path, &cfg).unwrap();
+
+    let dto = voice_config_read_at(&config_path).unwrap();
+    assert_eq!(dto.front_model.as_deref(), Some("fast-chat"));
+    assert_eq!(dto.default_model, "fast-chat");
+    assert_eq!(dto.text_models, vec!["fast-chat".to_owned()]);
+
+    let _ = std::fs::remove_dir_all(dir);
+}

@@ -470,6 +470,25 @@ pub(super) fn turn_json(interaction_id: &str, assigned: &AssignedTurn, session_i
     .to_string()
 }
 
+/// 后台委派任务的通知 `turn` 帧：前端仅据此挂载独立后台气泡，不重置主朗读队列。
+pub(super) fn background_turn_json(
+    interaction_id: &str,
+    epoch: u32,
+    session_id: &str,
+    goal: &str,
+) -> String {
+    serde_json::json!({
+        "type": "turn",
+        "interactionId": interaction_id,
+        "turnId": format!("{interaction_id}:{epoch}"),
+        "sessionId": session_id,
+        "epoch": epoch,
+        "background": true,
+        "text": goal,
+    })
+    .to_string()
+}
+
 /// `final` 帧：定稿转写先给眼睛，再进入提交。
 pub(super) fn final_json(
     utterance_seq: u32,

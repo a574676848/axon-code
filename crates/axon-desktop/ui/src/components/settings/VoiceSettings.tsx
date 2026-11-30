@@ -3,6 +3,7 @@ import { AlertCircleIcon, PlusIcon, TrashIcon } from '../../icons';
 import * as ipc from '../../ipc';
 import type { VoiceConfigDto } from '../../types';
 import { Button } from '../ui/controls';
+import { Select } from '../ui/overlays';
 import {
   Banner,
   EmptyState,
@@ -14,6 +15,7 @@ import {
 import { SettingsHeaderAction } from './SettingsHeaderSlot';
 import { VoiceChannelProfileCard } from './VoiceChannelProfileCard';
 import { VoiceInputSettings } from './VoiceInputSettings';
+import { voiceFrontModelOptions } from './voiceOptions';
 
 /*
  * 设置 › 语音：视觉与交互对齐 `ModelsSettings`（模型设置页）。
@@ -35,6 +37,7 @@ export const VoiceSettings: React.FC<VoiceSettingsProps> = ({ onChanged }) => {
   const [openName, setOpenName] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
   const [orphanBusy, setOrphanBusy] = useState(false);
+  const [frontBusy, setFrontBusy] = useState(false);
   const [revision, setRevision] = useState(0);
 
   const load = useCallback(async () => {
@@ -65,6 +68,7 @@ export const VoiceSettings: React.FC<VoiceSettingsProps> = ({ onChanged }) => {
     setError(null);
     try {
       await ipc.applyVoiceConfig({
+        frontModel: config.frontModel ?? null,
         channels: config.channels,
         models: config.models.filter(
           (model) => !(model.name === name && model.channel === channelName),
@@ -75,6 +79,25 @@ export const VoiceSettings: React.FC<VoiceSettingsProps> = ({ onChanged }) => {
       setError(failure instanceof Error ? failure.message : '移除悬空语音产品失败');
     } finally {
       setOrphanBusy(false);
+    }
+  };
+
+  /** 切换双脑前台快答模型（留空自动回退 default_model）。 */
+  const handleFrontModelChange = async (next: string) => {
+    if (config === null) return;
+    setFrontBusy(true);
+    setError(null);
+    try {
+      await ipc.applyVoiceConfig({
+        frontModel: next.trim().length > 0 ? next.trim() : null,
+        channels: config.channels,
+        models: config.models,
+      });
+      handleChanged();
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : '保存语音前台模型失败');
+    } finally {
+      setFrontBusy(false);
     }
   };
 
@@ -102,6 +125,12 @@ export const VoiceSettings: React.FC<VoiceSettingsProps> = ({ onChanged }) => {
   const orphans = config.models.filter(
     (model) => !config.channels.some((channel) => channel.name === model.channel),
   );
+  const frontSelection = voiceFrontModelOptions(
+    config.frontModel,
+    config.textModels,
+    config.defaultModel,
+  );
+  const frontValue = (config.frontModel ?? '').trim();
 
   return (
     <div className="space-y-4">
@@ -134,6 +163,27 @@ export const VoiceSettings: React.FC<VoiceSettingsProps> = ({ onChanged }) => {
       )}
 
       <VoiceInputSettings refreshKey={revision} />
+
+      <Panel className="px-3.5 py-3 flex items-center justify-between gap-4">
+        <div className="min-w-0 space-y-0.5">
+          <Text size="sm" className="font-medium">
+            语音前台模型（双脑快答）
+          </Text>
+          <Text size="xs" tone="secondary">
+            {frontSelection.staleCurrent
+              ? '当前值不在可用清单里（供应商已停用或模型已删除）'
+              : '用于随问随答与异步派活；留空自动回退全局默认模型并限定低思考开销'}
+          </Text>
+        </div>
+        <Select
+          label="语音前台模型"
+          value={frontValue}
+          options={frontSelection.options}
+          disabled={frontBusy}
+          className="w-60 shrink-0"
+          onChange={(next) => void handleFrontModelChange(next)}
+        />
+      </Panel>
 
       <div className="space-y-2">
         {creating && (

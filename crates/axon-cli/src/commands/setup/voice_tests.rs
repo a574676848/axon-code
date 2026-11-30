@@ -283,3 +283,41 @@ fn run_voice_setup_writes_config_and_env_atomically() {
     assert_eq!(clear_result.exit_code, 0);
     assert!(clear_result.stdout.contains("MY_VOICE_KEY [缺失]"));
 }
+
+#[test]
+fn setup_voice_front_model_sets_validates_and_clears() {
+    let mut config = AxonConfig {
+        providers: vec![axon_config::ProviderConfig::new(
+            "openai",
+            axon_config::PROVIDER_PROTOCOL_OPENAI,
+            "https://api.example.invalid/v1",
+        )],
+        models: vec![axon_config::ModelConfig {
+            name: "fast-voice".to_owned(),
+            id: "gpt-5.4-mini".to_owned(),
+            provider: "openai".to_owned(),
+            ..axon_config::ModelConfig::default()
+        }],
+        ..AxonConfig::default()
+    };
+    config.agent.default_model = "fast-voice".to_owned();
+    config.agent.fast_model = "fast-voice".to_owned();
+
+    let set_cmd = voice_command(&["--front-model", "fast-voice"]);
+    let (changed, _) = apply_voice_mutation(&mut config, &set_cmd).unwrap();
+    assert_eq!(config.voice.normalized_front_model(), Some("fast-voice"));
+    assert!(
+        changed
+            .iter()
+            .any(|item| item == "voice.front_model:fast-voice")
+    );
+
+    let clear_cmd = voice_command(&["--front-model", "none"]);
+    let (changed, _) = apply_voice_mutation(&mut config, &clear_cmd).unwrap();
+    assert_eq!(config.voice.normalized_front_model(), None);
+    assert!(
+        changed
+            .iter()
+            .any(|item| item == "voice.front_model.cleared")
+    );
+}

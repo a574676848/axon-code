@@ -1,0 +1,241 @@
+//! 语音前脑轻量对话气泡的持久入账与实时事件投影。
+//!
+//! 从 `gateway_bridge.rs` 拆出：前脑快答不经过 `work_items` 排队，而是以已结算
+//! `Understood` 交互身份写入 `inbox` 并向事件流追加带归属 `UserMessage` /
+//! 瞬态 `AssistantMessage` 增量 / 终态定稿与 `turn_completed` 帧。
+
+use super::super::gateway_kernel::GatewayKernelError;
+use super::DaemonGatewayBridge;
+use crate::application::event_stream_bridge::LiveStreamEvent;
+use axon_domain::{
+    AudienceContext, AudienceKind, DaemonSessionId, DisclosurePolicy, InteractionId,
+    InteractionRecord, InteractionSource, InteractionStatus, ReplyRoute, ScopeRef,
+};
+use axon_protocol::wire::{
+    WireAssistantMessage, WireCorrelationId, WireEventEnvelope, WireEventKind, WireSchemaVersion,
+    WireSessionRef, WireUserMessage,
+};
+use axon_session::RuntimeStore;
+use axon_session_runtime::{
+    RuntimeClock, model::TURN_COMPLETED_EVENT, wire_event_to_runtime_event,
+};
+
+const WIRE_EVENT_TYPE: &str = "wire_event";
+
+impl<S, C> DaemonGatewayBridge<S, C>
+where
+    S: RuntimeStore + Clone + 'static,
+    C: RuntimeClock + Clone + 'static,
+{
+    pub(super) fn open_voice_front_turn_inner(
+        &self,
+        session_id: &DaemonSessionId,
+        workspace_id: &str,
+        reply_destination: &str,
+        utterance: &str,
+    ) -> Result<String, GatewayKernelError> {
+        let now_ms = self.dependencies.clock.now_ms();
+        let interaction_id = axon_session::new_interaction_id();
+        let scope = ScopeRef::workspace(workspace_id.trim().to_owned())
+            .map_err(|error| GatewayKernelError::Ingress(error.to_string()))?;
+        let source = InteractionSource::new(
+            "desktop",
+            format!("voice-front:{}", interaction_id.as_str()),
+        )
+        .and_then(|source| source.with_client("voice"))
+        .map_err(|error| GatewayKernelError::Ingress(error.to_string()))?;
+        let route = ReplyRoute::new("desktop", reply_destination.trim())
+            .map_err(|error| GatewayKernelError::Ingress(error.to_string()))?;
+        let mut record = InteractionRecord::new(
+            session_id.clone(),
+            interaction_id.clone(),
+            source,
+            scope,
+            AudienceContext::new(AudienceKind::Private, DisclosurePolicy::PrivateOnly),
+            route,
+            utterance.to_owned(),
+            now_ms,
+        )
+        .map_err(|error| GatewayKernelError::Ingress(error.to_string()))?;
+        record.status = InteractionStatus::Understood;
+        self.dependencies
+            .store
+            .append_settled_interaction(&record, now_ms)
+            .map_err(|error| GatewayKernelError::Ingress(error.to_string()))?;
+
+        let user_envelope = WireEventEnvelope {
+            schema_version: WireSchemaVersion::default(),
+            event_id: WireCorrelationId(format!("voice-user-{}", interaction_id.as_str())),
+            correlation_id: WireCorrelationId(interaction_id.as_str().to_owned()),
+            session: WireSessionRef {
+                session_id: session_id.as_str().to_owned(),
+                run_id: None,
+                parent_session_id: None,
+            },
+            sequence: 0,
+            recorded_at_ms: i64::try_from(now_ms).unwrap_or(i64::MAX),
+            kind: WireEventKind::UserMessage(WireUserMessage {
+                part_id: format!("user:voice:{}", interaction_id.as_str()),
+                message_id: format!("user-voice:{}", interaction_id.as_str()),
+                content: utterance.to_owned(),
+                local_files: Vec::new(),
+            }),
+        };
+        let user_runtime =
+            wire_event_to_runtime_event(&user_envelope).map_err(GatewayKernelError::Ingress)?;
+        let user_payload = annotate_interaction_id(&user_runtime.payload_json, &interaction_id)?;
+        if let Some(host) = self.dependencies.host.as_ref() {
+            let persisted = self
+                .dependencies
+                .store
+                .append_attributed_events(
+                    session_id,
+                    host,
+                    &interaction_id,
+                    &[(WIRE_EVENT_TYPE.to_owned(), user_payload)],
+                    now_ms,
+                )
+                .map_err(|error| GatewayKernelError::Ingress(error.to_string()))?;
+            for event in &persisted {
+                self.dependencies.stream_bridge.publish_for_interaction(
+                    &interaction_id,
+                    event,
+                    &event.cursor(),
+                );
+            }
+        }
+        Ok(interaction_id.as_str().to_owned())
+    }
+
+    pub(super) fn emit_voice_front_delta_inner(
+        &self,
+        session_id: &DaemonSessionId,
+        interaction_id: &str,
+        delta: &str,
+    ) {
+        if delta.is_empty() {
+            return;
+        }
+        let Ok(iid) = InteractionId::new(interaction_id) else {
+            return;
+        };
+        let now_ms = self.dependencies.clock.now_ms();
+        let envelope = WireEventEnvelope {
+            schema_version: WireSchemaVersion::default(),
+            event_id: WireCorrelationId(format!("voice-delta:{interaction_id}:{now_ms}")),
+            correlation_id: WireCorrelationId(interaction_id.to_owned()),
+            session: WireSessionRef {
+                session_id: session_id.as_str().to_owned(),
+                run_id: None,
+                parent_session_id: None,
+            },
+            sequence: 0,
+            recorded_at_ms: i64::try_from(now_ms).unwrap_or(i64::MAX),
+            kind: WireEventKind::AssistantMessage(WireAssistantMessage {
+                part_id: format!("assistant:voice:{interaction_id}"),
+                message_id: format!("assistant-voice:{interaction_id}"),
+                content: delta.to_owned(),
+                delta: true,
+            }),
+        };
+        let Ok(runtime_event) = wire_event_to_runtime_event(&envelope) else {
+            return;
+        };
+        let Ok(payload_json) = annotate_interaction_id(&runtime_event.payload_json, &iid) else {
+            return;
+        };
+        self.dependencies
+            .stream_bridge
+            .publish_live(&LiveStreamEvent {
+                session_id: session_id.clone(),
+                interaction_id: iid,
+                event_type: WIRE_EVENT_TYPE.to_owned(),
+                payload_json,
+            });
+    }
+
+    pub(super) fn complete_voice_front_turn_inner(
+        &self,
+        session_id: &DaemonSessionId,
+        interaction_id: &str,
+        final_text: &str,
+    ) -> Result<(), GatewayKernelError> {
+        let iid = InteractionId::new(interaction_id)
+            .map_err(|error| GatewayKernelError::Ingress(error.to_string()))?;
+        let now_ms = self.dependencies.clock.now_ms();
+        let envelope = WireEventEnvelope {
+            schema_version: WireSchemaVersion::default(),
+            event_id: WireCorrelationId(format!("voice-final:{interaction_id}")),
+            correlation_id: WireCorrelationId(interaction_id.to_owned()),
+            session: WireSessionRef {
+                session_id: session_id.as_str().to_owned(),
+                run_id: None,
+                parent_session_id: None,
+            },
+            sequence: 0,
+            recorded_at_ms: i64::try_from(now_ms).unwrap_or(i64::MAX),
+            kind: WireEventKind::AssistantMessage(WireAssistantMessage {
+                part_id: format!("assistant:voice:{interaction_id}"),
+                message_id: format!("assistant-voice:{interaction_id}"),
+                content: final_text.to_owned(),
+                delta: false,
+            }),
+        };
+        let runtime_event =
+            wire_event_to_runtime_event(&envelope).map_err(GatewayKernelError::Ingress)?;
+        let assistant_payload = annotate_interaction_id(&runtime_event.payload_json, &iid)?;
+        let completed_payload = serde_json::json!({
+            "actionId": interaction_id,
+            "kind": "voice_front_turn",
+            "interactionId": interaction_id,
+            "response": final_text,
+            "status": "understood",
+        })
+        .to_string();
+
+        if let Some(host) = self.dependencies.host.as_ref() {
+            let persisted = self
+                .dependencies
+                .store
+                .append_attributed_events(
+                    session_id,
+                    host,
+                    &iid,
+                    &[
+                        (WIRE_EVENT_TYPE.to_owned(), assistant_payload),
+                        (TURN_COMPLETED_EVENT.to_owned(), completed_payload),
+                    ],
+                    now_ms,
+                )
+                .map_err(|error| GatewayKernelError::Ingress(error.to_string()))?;
+            for event in &persisted {
+                self.dependencies.stream_bridge.publish_for_interaction(
+                    &iid,
+                    event,
+                    &event.cursor(),
+                );
+            }
+        }
+        self.dependencies.stream_bridge.publish_interaction_status(
+            session_id,
+            &iid,
+            InteractionStatus::Understood,
+        );
+        Ok(())
+    }
+}
+
+fn annotate_interaction_id(
+    payload_json: &str,
+    interaction_id: &InteractionId,
+) -> Result<String, GatewayKernelError> {
+    let mut value: serde_json::Value = serde_json::from_str(payload_json)
+        .map_err(|error| GatewayKernelError::Ingress(error.to_string()))?;
+    if let Some(object) = value.as_object_mut() {
+        object.insert(
+            "interactionId".to_owned(),
+            serde_json::Value::String(interaction_id.as_str().to_owned()),
+        );
+    }
+    serde_json::to_string(&value).map_err(|error| GatewayKernelError::Ingress(error.to_string()))
+}

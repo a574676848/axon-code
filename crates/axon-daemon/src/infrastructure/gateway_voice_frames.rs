@@ -33,6 +33,10 @@ pub(crate) enum ClientFrame {
         tts: bool,
         /// 定稿是否提交为一轮对话；听写模式只回文本、不进会话。
         submit: bool,
+        /// 客户端显式选定的后台执行模型（可选）。
+        model: Option<String>,
+        /// 客户端显式选定的推理强度（可选）。
+        reasoning_effort: Option<String>,
     },
     /// 结束当前句。
     Stop {
@@ -72,6 +76,10 @@ struct StartWire {
     submit: bool,
     #[serde(default)]
     device_id: Option<String>,
+    #[serde(default)]
+    model: Option<String>,
+    #[serde(default)]
+    reasoning_effort: Option<String>,
 }
 
 /// `submit` 的缺省值。
@@ -129,6 +137,10 @@ pub(super) struct StartRequest {
     pub(super) tts: bool,
     /// 定稿是否提交为一轮对话。
     pub(super) submit: bool,
+    /// 客户端显式选定的后台执行模型。
+    pub(super) model: Option<String>,
+    /// 客户端显式选定的推理强度。
+    pub(super) reasoning_effort: Option<String>,
 }
 
 /// 按会话态分类：`start` 只能一次，`stop`/`cancel` 必须在 `start` 之后。
@@ -141,6 +153,8 @@ pub(crate) fn classify(started: bool, text: &str) -> Result<Classified, ()> {
             session_id,
             tts,
             submit,
+            model,
+            reasoning_effort,
         } => {
             if started {
                 Err(())
@@ -152,6 +166,8 @@ pub(crate) fn classify(started: bool, text: &str) -> Result<Classified, ()> {
                     session_id,
                     tts,
                     submit,
+                    model,
+                    reasoning_effort,
                 }))
             }
         }
@@ -213,6 +229,8 @@ pub(crate) fn parse_client_frame(text: &str) -> Result<ClientFrame, ()> {
                 session_id: wire.session_id,
                 tts: wire.tts,
                 submit: wire.submit,
+                model: normalize_optional_field(wire.model),
+                reasoning_effort: normalize_optional_field(wire.reasoning_effort),
             })
         }
         "stop" => {
@@ -239,6 +257,12 @@ pub(crate) fn parse_client_frame(text: &str) -> Result<ClientFrame, ()> {
         }
         _ => Err(()),
     }
+}
+
+fn normalize_optional_field(value: Option<String>) -> Option<String> {
+    value
+        .map(|text| text.trim().to_owned())
+        .filter(|text| !text.is_empty())
 }
 
 #[cfg(test)]
@@ -277,6 +301,25 @@ mod tests {
             parse_client_frame(&start_json().replace("\"full_duplex\"", "\"half_duplex\"")),
             Err(())
         );
+    }
+
+    #[test]
+    fn start_frame_parses_optional_model_and_reasoning_effort() {
+        let with_model = start_json().replace(
+            "\"tts\":false",
+            "\"tts\":true,\"model\":\"claude-sonnet\",\"reasoningEffort\":\"medium\"",
+        );
+        match parse_client_frame(&with_model) {
+            Ok(ClientFrame::Start {
+                model,
+                reasoning_effort,
+                ..
+            }) => {
+                assert_eq!(model.as_deref(), Some("claude-sonnet"));
+                assert_eq!(reasoning_effort.as_deref(), Some("medium"));
+            }
+            other => panic!("期望 start，得到 {other:?}"),
+        }
     }
 
     #[test]

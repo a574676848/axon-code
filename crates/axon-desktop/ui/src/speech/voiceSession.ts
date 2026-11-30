@@ -12,12 +12,16 @@ import type { VoiceServerFrame } from './voiceProtocol';
 /** 与 Rust 侧 `VOICE_EVENT` 一致的事件名。 */
 const VOICE_EVENT = 'axon://voice';
 
-/** 语音会话的可选开关：朗读与是否提交成一轮。 */
+/** 语音会话的可选开关：朗读、是否提交成一轮，以及本轮后台执行参数透传。 */
 export interface VoiceSessionOptions {
   /** 是否让本轮回复由语音流直接朗读；仅语音对话模式有效。 */
   tts?: boolean;
   /** 定稿是否提交成一轮对话；输入坞听写传 false，只把文本交给界面。 */
   submit?: boolean;
+  /** 后台执行时使用的显式模型名（未选时省略）。 */
+  model?: string;
+  /** 后台执行时使用的显式推理强度（未选时省略）。 */
+  reasoningEffort?: string | null;
 }
 
 /** 开始一轮语音会话；返回时连接已就绪。 */
@@ -27,6 +31,8 @@ export async function startVoiceSession(
   sessionId: string,
   options: VoiceSessionOptions = {},
 ): Promise<void> {
+  const model = options.model?.trim();
+  const reasoningEffort = options.reasoningEffort?.trim();
   await call('voice_start', {
     workspaceId,
     replyDestination,
@@ -37,6 +43,8 @@ export async function startVoiceSession(
     sessionId,
     tts: options.tts ?? false,
     submit: options.submit ?? false,
+    model: model && model.length > 0 ? model : undefined,
+    reasoningEffort: reasoningEffort && reasoningEffort.length > 0 ? reasoningEffort : undefined,
   });
 }
 

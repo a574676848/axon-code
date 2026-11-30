@@ -75,6 +75,9 @@ pub struct ExternalEventEnvelope {
     /// 与 `model` 同源同生命周期：只跟随本轮 turn，不写进 `config.toml`。`None` 表示
     /// 没有显式选择，强度完全由 `agent.reasoning_effort` 决定。
     pub reasoning_effort: Option<String>,
+    /// 本轮是否源自语音对话链路；为 `true` 时注入 `"voice"` 客户端身份并设置
+    /// `transportContext.voice = true` 约束后台输出口语化简短回答。
+    pub voice: bool,
 }
 
 impl ExternalEventEnvelope {
@@ -378,10 +381,16 @@ where
             event.source_channel.clone(),
             format!("{EXTERNAL_EVENT_SOURCE_PREFIX}{digest}"),
         )
-        .and_then(|source| match event.client.as_deref().map(str::trim) {
-            Some(client) if !client.is_empty() => source.with_client(client),
-            // 外部事件没有人类发送端：缺省按渠道本身标注，webhook 渠道即 client=webhook。
-            _ => source.with_client(event.source_channel.trim()),
+        .and_then(|source| {
+            if event.voice {
+                source.with_client("voice")
+            } else {
+                match event.client.as_deref().map(str::trim) {
+                    Some(client) if !client.is_empty() => source.with_client(client),
+                    // 外部事件没有人类发送端：缺省按渠道本身标注，webhook 渠道即 client=webhook。
+                    _ => source.with_client(event.source_channel.trim()),
+                }
+            }
         })
         .map_err(|error| ExternalEventIngressError::InvalidInput(error.to_string()))?;
         // 交互标识是服务端生成的 ULID：它不携带来源、也不由事件内容派生，

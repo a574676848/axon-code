@@ -47,6 +47,7 @@ impl WsEventRequest {
             attachments: self.local_files,
             model: self.model,
             reasoning_effort: self.reasoning_effort,
+            voice: false,
         }
     }
 }

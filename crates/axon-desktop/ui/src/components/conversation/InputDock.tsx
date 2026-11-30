@@ -177,6 +177,8 @@ export const InputDock: React.FC<InputDockProps> = ({
     readAloud: true,
     ensureSession: voiceTarget?.ensureSession,
     onTurn: voiceTarget?.onTurn,
+    model,
+    reasoningEffort,
   });
   /** 本机指令（`/mcp`）的执行态、回执与清单：按下即转圈，结束换回执与清单。 */
   const command = useComposerCommandRun(onRunCommand, notify);

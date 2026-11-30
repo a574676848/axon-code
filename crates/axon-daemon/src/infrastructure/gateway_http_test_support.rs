@@ -29,6 +29,10 @@ pub(super) const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 /// 记录提交并可选择性阻塞的 ingress。
 pub(super) struct RecordingIngress {
     submitted: StdMutex<Vec<ExternalEventEnvelope>>,
+    front_opened: StdMutex<Vec<(String, String)>>,
+    front_deltas: StdMutex<Vec<(String, String)>>,
+    front_completed: StdMutex<Vec<(String, String)>>,
+    front_seq: AtomicUsize,
     entered: Option<std_mpsc::Sender<()>>,
     release: Option<Arc<(StdMutex<bool>, Condvar)>>,
     /// 配置后每次提交都按该原因码拒绝，用于核对 403 的分类回执与审计行。
@@ -61,6 +65,10 @@ impl RecordingIngress {
     pub(super) fn idle() -> Arc<Self> {
         Arc::new(Self {
             submitted: StdMutex::new(Vec::new()),
+            front_opened: StdMutex::new(Vec::new()),
+            front_deltas: StdMutex::new(Vec::new()),
+            front_completed: StdMutex::new(Vec::new()),
+            front_seq: AtomicUsize::new(0),
             entered: None,
             release: None,
             rejection: None,
@@ -71,6 +79,10 @@ impl RecordingIngress {
     pub(super) fn rejecting(code: &'static str, message: &'static str) -> Arc<Self> {
         Arc::new(Self {
             submitted: StdMutex::new(Vec::new()),
+            front_opened: StdMutex::new(Vec::new()),
+            front_deltas: StdMutex::new(Vec::new()),
+            front_completed: StdMutex::new(Vec::new()),
+            front_seq: AtomicUsize::new(0),
             entered: None,
             release: None,
             rejection: Some((code, message)),
@@ -83,6 +95,10 @@ impl RecordingIngress {
         let gate: SubmitGate = Arc::new((StdMutex::new(false), Condvar::new()));
         let ingress = Arc::new(Self {
             submitted: StdMutex::new(Vec::new()),
+            front_opened: StdMutex::new(Vec::new()),
+            front_deltas: StdMutex::new(Vec::new()),
+            front_completed: StdMutex::new(Vec::new()),
+            front_seq: AtomicUsize::new(0),
             entered: Some(sender),
             release: Some(Arc::clone(&gate)),
             rejection: None,
@@ -104,6 +120,30 @@ impl RecordingIngress {
     /// 已提交事件快照：语音用例据此核对车道键与渠道没有另起一套。
     pub(super) fn submitted(&self) -> Vec<ExternalEventEnvelope> {
         self.submitted
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
+    /// 已开启的前脑轻量气泡列表。
+    pub(super) fn front_opened(&self) -> Vec<(String, String)> {
+        self.front_opened
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
+    /// 已推送的前脑增量。
+    pub(super) fn front_deltas(&self) -> Vec<(String, String)> {
+        self.front_deltas
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
+    /// 已定稿的前脑轮次。
+    pub(super) fn front_completed(&self) -> Vec<(String, String)> {
+        self.front_completed
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone()
@@ -159,6 +199,47 @@ impl GatewayIngress for RecordingIngress {
         _interaction_id: &InteractionId,
     ) -> Result<crate::application::SilentTurnSettlementOutcome, GatewayKernelError> {
         Ok(crate::application::SilentTurnSettlementOutcome::NotInFlight)
+    }
+
+    fn open_voice_front_turn(
+        &self,
+        _session_id: &axon_domain::DaemonSessionId,
+        _workspace_id: &str,
+        _reply_destination: &str,
+        utterance: &str,
+    ) -> Result<String, GatewayKernelError> {
+        let seq = self.front_seq.fetch_add(1, Ordering::Relaxed) + 1;
+        let id = format!("front-{seq}");
+        self.front_opened
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push((id.clone(), utterance.to_owned()));
+        Ok(id)
+    }
+
+    fn emit_voice_front_delta(
+        &self,
+        _session_id: &axon_domain::DaemonSessionId,
+        interaction_id: &str,
+        delta: &str,
+    ) {
+        self.front_deltas
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push((interaction_id.to_owned(), delta.to_owned()));
+    }
+
+    fn complete_voice_front_turn(
+        &self,
+        _session_id: &axon_domain::DaemonSessionId,
+        interaction_id: &str,
+        final_text: &str,
+    ) -> Result<(), GatewayKernelError> {
+        self.front_completed
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push((interaction_id.to_owned(), final_text.to_owned()));
+        Ok(())
     }
 }
 
@@ -342,6 +423,27 @@ impl TestServer {
         )
     }
 
+    /// 用脚本出口、进程内宿主与语音前脑/控制器启动双脑闭环测试服务。
+    pub(super) fn start_dual_brain(
+        ingress: Arc<RecordingIngress>,
+        timeouts: VoiceTimeouts,
+        host: HostLauncher,
+        front_brain: Option<Arc<dyn VoiceFrontBrain>>,
+        session_control: Option<Arc<dyn VoiceSessionControl>>,
+    ) -> (Self, Arc<ScriptedEgress>) {
+        let egress = ScriptedEgress::new();
+        let server = Self::start_full_with_voice(
+            ingress,
+            timeouts,
+            Arc::clone(&egress) as Arc<dyn GatewayEgress>,
+            Some(host),
+            None,
+            front_brain,
+            session_control,
+        );
+        (server, egress)
+    }
+
     fn start_with(
         ingress: Arc<RecordingIngress>,
         timeouts: VoiceTimeouts,
@@ -357,6 +459,18 @@ impl TestServer {
         egress: Arc<dyn GatewayEgress>,
         host: Option<HostLauncher>,
         voice_handle: Option<gateway_voice_provider::VoiceRuntimeHandle>,
+    ) -> Self {
+        Self::start_full_with_voice(ingress, timeouts, egress, host, voice_handle, None, None)
+    }
+
+    fn start_full_with_voice(
+        ingress: Arc<RecordingIngress>,
+        timeouts: VoiceTimeouts,
+        egress: Arc<dyn GatewayEgress>,
+        host: Option<HostLauncher>,
+        voice_handle: Option<gateway_voice_provider::VoiceRuntimeHandle>,
+        front_brain: Option<Arc<dyn VoiceFrontBrain>>,
+        session_control: Option<Arc<dyn VoiceSessionControl>>,
     ) -> Self {
         let kernel = GatewayKernel::new_with_auth(
             Arc::clone(&ingress) as Arc<dyn GatewayIngress>,
@@ -377,6 +491,12 @@ impl TestServer {
         }
         if let Some(host) = host {
             adapter = adapter.with_voice_host(host);
+        }
+        if let Some(brain) = front_brain {
+            adapter = adapter.with_voice_front_brain(brain);
+        }
+        if let Some(control) = session_control {
+            adapter = adapter.with_voice_session_control(control);
         }
         adapter.start(context).expect("启动 HTTP 适配器");
         let address = adapter.local_addr().expect("已绑定监听地址");

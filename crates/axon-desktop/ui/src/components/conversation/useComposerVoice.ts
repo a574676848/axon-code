@@ -77,6 +77,10 @@ export interface ComposerVoiceOptions {
   ensureSession?: () => Promise<VoiceEntry | null>;
   /** 连续对话模式：网关为本轮分配了 Interaction。 */
   onTurn?: (interactionId: string, utterance: string) => void;
+  /** 后台委派任务的显式模型标识（可选）。 */
+  model?: string;
+  /** 后台委派任务的显式推理强度（可选）。 */
+  reasoningEffort?: string | null;
 }
 
 export interface ComposerVoice {
@@ -133,6 +137,8 @@ export function useComposerVoice({
   readAloud = true,
   ensureSession,
   onTurn,
+  model,
+  reasoningEffort,
 }: ComposerVoiceOptions): ComposerVoice {
   const [phase, setPhase] = React.useState<VoicePhase>('idle');
   const [partial, setPartial] = React.useState('');
@@ -162,6 +168,10 @@ export function useComposerVoice({
   onTurnRef.current = onTurn;
   const readAloudRef = React.useRef(readAloud);
   readAloudRef.current = readAloud;
+  const modelRef = React.useRef(model);
+  modelRef.current = model;
+  const reasoningEffortRef = React.useRef(reasoningEffort);
+  reasoningEffortRef.current = reasoningEffort;
   const activeRef = React.useRef(active);
   activeRef.current = active;
   const phaseRef = React.useRef(phase);
@@ -350,9 +360,15 @@ export function useComposerVoice({
         }
         case 'turn': {
           if (mode !== 'conversation') break;
+          const interactionId = frame.interactionId ?? '';
+          if (frame.background === true) {
+            if (interactionId.length > 0) {
+              onTurnRef.current?.(interactionId, frame.text ?? '');
+            }
+            break;
+          }
           clearFinalizeTimer();
           playerRef.current?.reset();
-          const interactionId = frame.interactionId ?? '';
           epochRef.current = typeof frame.epoch === 'number' ? frame.epoch : 0;
           const utterance = pendingFinal.current;
           pendingFinal.current = '';
@@ -474,6 +490,8 @@ export function useComposerVoice({
         await startVoiceSession(workspace, destination, session, {
           tts: readAloudRef.current,
           submit: mode === 'conversation',
+          model: modelRef.current,
+          reasoningEffort: reasoningEffortRef.current,
         });
         if (generationRef.current !== generation) {
           void ipc.voiceCancel('client_close').catch(() => undefined);

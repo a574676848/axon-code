@@ -76,6 +76,14 @@ impl InteractionStore for TestStore {
     ) -> Result<(), axon_session::InteractionStoreError> {
         Ok(())
     }
+    fn append_settled_interaction(
+        &self,
+        interaction: &InteractionRecord,
+        _now_ms: u64,
+    ) -> Result<bool, InteractionStoreError> {
+        *self.state.lock().expect("锁未中毒") = Some((interaction.clone(), String::new()));
+        Ok(true)
+    }
     fn append(
         &self,
         interaction: &InteractionRecord,
@@ -235,6 +243,18 @@ impl InteractionStore for BatchStore {
         _now_ms: u64,
     ) -> Result<(), axon_session::InteractionStoreError> {
         Ok(())
+    }
+    fn append_settled_interaction(
+        &self,
+        interaction: &InteractionRecord,
+        _now_ms: u64,
+    ) -> Result<bool, InteractionStoreError> {
+        self.state
+            .lock()
+            .expect("锁未中毒")
+            .pending
+            .push(interaction.clone());
+        Ok(true)
     }
     fn append(
         &self,

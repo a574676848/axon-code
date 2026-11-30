@@ -68,6 +68,8 @@ pub struct EnvironmentContext {
     /// 取 OpenAI 与 Anthropic 官方值的并集：单协议不支持的档位由 provider
     /// 协商层按协议上限收敛，因此这里给的是可请求值域而不是逐模型能力矩阵。
     pub reasoning_effort_tiers: Vec<String>,
+    /// 本轮是否源自语音对话链路；为 `true` 时注入精简口语表达约束。
+    pub voice_mode: bool,
 }
 
 /// 模型清单的用途说明。
@@ -165,6 +167,16 @@ impl EnvironmentContext {
             format_line("terminal", self.terminal.as_deref()),
             footer,
         );
+        if self.voice_mode {
+            append_complete_line(
+                &mut lines,
+                Some(
+                    "voice_mode: true（本轮来自实时语音对话，最终总结必须用简短、自然口语化的中文结论，避免 Markdown 表格或长串代码）"
+                        .to_owned(),
+                ),
+                footer,
+            );
+        }
         lines.push(footer.to_owned());
 
         lines.join("\n")
@@ -370,6 +382,7 @@ mod tests {
                 "xhigh".to_owned(),
                 "max".to_owned(),
             ],
+            voice_mode: false,
         }
     }
 
@@ -563,6 +576,7 @@ mod tests {
             notification_chat_id: None,
             delegatable_models: Vec::new(),
             reasoning_effort_tiers: Vec::new(),
+            voice_mode: false,
         };
         let rendered = value.render();
 
@@ -582,5 +596,14 @@ mod tests {
         assert!(!rendered.contains("shell:"));
         assert!(!rendered.contains(&"x".repeat(128)));
         assert!(rendered.ends_with("</environment-context>"));
+    }
+
+    #[test]
+    fn voice_mode_adds_concise_spoken_constraint_only_when_enabled() {
+        let mut ctx = context();
+        assert!(!ctx.render().contains("voice_mode: true"));
+        ctx.voice_mode = true;
+        let rendered = ctx.render();
+        assert!(rendered.contains("voice_mode: true"));
     }
 }

@@ -6,7 +6,7 @@ use axon_daemon::{
     WebSocketGatewayAdapter,
     infrastructure::{
         gateway_auth::GatewayKeyStore,
-        ipc::{IpcDispatch, JsonlIpcClient, JsonlIpcServer},
+        ipc::{IpcDispatch, JsonlIpcServer},
     },
 };
 use axon_domain::{InteractionId, InteractionRecord, RuntimeHostId, SYSTEM_SOURCE_CHANNEL};
@@ -18,7 +18,6 @@ use std::{
         Arc,
         atomic::{AtomicBool, Ordering},
     },
-    thread,
     time::Duration,
 };
 
@@ -142,7 +141,7 @@ fn try_run_daemon_host(
         .map_err(|error| format!("加载 Daemon 配置失败: {error:?}"))?;
     crate::run_commands::cleanup_stale_run_controls(&command.config_path)
         .map_err(|error| format!("清理 stale run 控制文件失败: {error}"))?;
-    let gateway_config = loaded_config.config.remote.gateway;
+    let gateway_config = loaded_config.config.remote.gateway.clone();
     // 网关扩展路由、多 Key 存储与语音提示词文件同源：三处都取 Axon 运行时根，
     // 在这里解析一次、各处复用，避免同一份路径被解析出两个结论。
     let axon_root = axon_config::runtime_axon_root_path(&command.config_path)
@@ -197,7 +196,8 @@ fn try_run_daemon_host(
         primary_turn_wake_hook(Arc::clone(&primary_turn_signal)),
     );
     // durable 落点要用同一份运行态存储：问答 sink 建在宿主之前，安装在其后。
-    let (question_store, resume_store) = (store.clone(), store.clone());
+    let (question_store, resume_store, voice_question_store) =
+        (store.clone(), store.clone(), Arc::new(store.clone()));
     // 关停标志先于宿主构建：后台 Worker 启动后立即依赖它判断是否需要收口。
     let workers_running = Arc::new(AtomicBool::new(true));
     // fence 判据与关停判据必须分开：停机是零退出码的正常收尾，fence 必须非零退出，
@@ -257,6 +257,14 @@ fn try_run_daemon_host(
             .with_active_primary_turns(active_primary_turns.clone())
             // 作答入口复用同一份宿主单例，答案才能投给等待中的提问工具。
             .with_answer_service(questions.service.clone());
+    let voice_wiring = crate::daemon_host_runner_voice::assemble_daemon_voice_wiring(
+        command.config_path.clone(),
+        loaded_config.config.clone(),
+        on_voice_changed,
+        active_primary_turns.clone(),
+        voice_question_store,
+        questions.service.clone(),
+    );
     let route_handler =
         crate::route_handler_registry::compose(crate::route_handler_registry::AdapterDeps {
             runtime_root: &axon_root,
@@ -266,7 +274,7 @@ fn try_run_daemon_host(
             startup_snapshots: startup_snapshots.clone(),
             workbench,
             key_store,
-            on_voice_changed,
+            on_voice_changed: voice_wiring.on_voice_changed,
         });
     gateway_kernel
         .register_adapter(Arc::new(
@@ -274,7 +282,9 @@ fn try_run_daemon_host(
                 .with_route_handler(route_handler)
                 // 网关访问日志接入统一日志：慢请求与失败按 WARNING 落盘。
                 .with_log_sink(Arc::new(GatewayAccessLog))
-                .with_voice_runtime_handle(voice_runtime_handle),
+                .with_voice_runtime_handle(voice_runtime_handle)
+                .with_voice_front_brain(voice_wiring.front_brain)
+                .with_voice_session_control(voice_wiring.session_control),
         ))
         .map_err(|error| format!("注册 HTTP Gateway Adapter 失败: {error}"))?;
     gateway_kernel
@@ -292,7 +302,7 @@ fn try_run_daemon_host(
             Arc::clone(&stop_requested),
             Duration::from_millis(SERVICE_STOP_WAKEUP_POLL_MS),
         );
-        start_gateway_shutdown_watcher(
+        crate::daemon_host_runner_voice::start_gateway_shutdown_watcher(
             &endpoint,
             host.clone(),
             Arc::clone(&gateway_kernel),
@@ -442,7 +452,7 @@ fn ensure_system_crons(command: &DaemonRunCommand) -> Result<(), String> {
         .map_err(|error| format!("初始化 Daemon session cleanup Cron 失败: {error}"))
 }
 
-pub(super) type CliDaemonHost = DaemonHost<
+pub(crate) type CliDaemonHost = DaemonHost<
     SqliteRuntimeStore,
     AgentTurnExecutor<crate::run_commands::CliProviderTurnRunner>,
     DaemonEventPublisher,
@@ -669,23 +679,6 @@ fn handle_mcp_refresh_request(
             "mcpHealthCacheCleared": cleared,
         }),
     )]
-}
-
-fn start_gateway_shutdown_watcher(
-    endpoint: &str,
-    host: CliDaemonHost,
-    gateway_kernel: Arc<GatewayKernel>,
-    stop_requested: Arc<AtomicBool>,
-) {
-    let endpoint = endpoint.to_owned();
-    thread::spawn(move || {
-        while !stop_requested.load(Ordering::Acquire) {
-            thread::sleep(Duration::from_millis(SERVICE_STOP_WAKEUP_POLL_MS));
-        }
-        let _ = host.request_drain();
-        let _ = gateway_kernel.begin_drain();
-        let _ = JsonlIpcClient::connect(&endpoint);
-    });
 }
 
 #[cfg(test)]

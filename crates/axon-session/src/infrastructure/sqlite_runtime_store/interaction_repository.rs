@@ -32,6 +32,7 @@ const TERMINAL_REJECTED: &str = "rejected";
 const TERMINAL_INTERRUPTED: &str = "interrupted";
 const SELECT_INTERACTION_ID_EXISTS: &str = "SELECT 1 FROM inbox WHERE interaction_id=?1";
 const INSERT_INTERACTION: &str = "INSERT INTO inbox(interaction_id,source_channel,source_message_id,scope_json,audience_json,reply_route_json,content,received_at_ms,updated_at_ms,attachments_json,model,reasoning_effort,session_id,client) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?8,?9,?10,?11,?12,?13)";
+const INSERT_SETTLED_INTERACTION: &str = "INSERT INTO inbox(interaction_id,source_channel,source_message_id,scope_json,audience_json,reply_route_json,content,received_at_ms,updated_at_ms,attachments_json,model,reasoning_effort,session_id,client,terminal_kind) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15)";
 /// 主 turn 领取候选：只有「由主 turn 调度器驱动」的会话类型可领。
 ///
 /// `sessions.kind` 已经是「谁负责驱动这类会话」的既有事实：`primary`、`cron` 与 `goal`
@@ -341,6 +342,57 @@ impl InteractionStore for SqliteRuntimeStore {
             )
             .map_err(storage_error)?;
         Ok(())
+    }
+
+    fn append_settled_interaction(
+        &self,
+        interaction: &InteractionRecord,
+        now_ms: u64,
+    ) -> Result<bool, InteractionStoreError> {
+        if interaction.status != InteractionStatus::Understood {
+            return Err(InteractionStoreError::InvalidState(
+                "已结算交互状态必须为 understood".to_owned(),
+            ));
+        }
+        self.initialize().map_err(runtime_error)?;
+        let mut connection = self.connection().map_err(runtime_error)?;
+        let transaction = connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(storage_error)?;
+        if let Some(record) = find_by_source(&transaction, interaction)? {
+            if record.interaction_id != interaction.interaction_id {
+                return Err(InteractionStoreError::Conflict(
+                    "source_message_id 已绑定其他交互".to_owned(),
+                ));
+            }
+            return Ok(false);
+        }
+        ensure_id_available(&transaction, &interaction.interaction_id)?;
+        transaction
+            .execute(
+                INSERT_SETTLED_INTERACTION,
+                params![
+                    interaction.interaction_id.as_str(),
+                    interaction.source.channel(),
+                    interaction.source.source_message_id(),
+                    serde_json::to_string(&interaction.scope).map_err(serialize_error)?,
+                    serde_json::to_string(&interaction.audience).map_err(serialize_error)?,
+                    serde_json::to_string(&interaction.reply_route).map_err(serialize_error)?,
+                    interaction.content,
+                    i64_value(interaction.received_at_ms).map_err(runtime_error)?,
+                    i64_value(now_ms).map_err(runtime_error)?,
+                    serde_json::to_string(&interaction.attachments).map_err(serialize_error)?,
+                    interaction.model.as_deref(),
+                    interaction.reasoning_effort.as_deref(),
+                    interaction.session_id.as_str(),
+                    interaction.source.client().unwrap_or_default(),
+                    TERMINAL_UNDERSTOOD,
+                ],
+            )
+            .map(|_| ())
+            .map_err(storage_error)?;
+        transaction.commit().map_err(storage_error)?;
+        Ok(true)
     }
 }
 

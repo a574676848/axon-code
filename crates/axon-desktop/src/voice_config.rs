@@ -69,6 +69,9 @@ pub struct VoiceModelDto {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct VoiceConfigDto {
+    /// 双脑前脑模型；留空表示自动回退至 `agent.default_model`。
+    #[serde(default)]
+    pub front_model: Option<String>,
     /// 语音渠道目录。
     pub channels: Vec<VoiceChannelDto>,
     /// 语音模型目录。
@@ -79,6 +82,12 @@ pub struct VoiceConfigDto {
     /// 支持的语音能力角色候选值（asr / tts）。
     #[serde(default)]
     pub roles: Vec<String>,
+    /// 可用作语音前脑的启用非向量文本模型清单。
+    #[serde(default)]
+    pub text_models: Vec<String>,
+    /// 当前配置的全局默认模型，用于在留空时向用户展示自动回退对象。
+    #[serde(default)]
+    pub default_model: String,
 }
 
 /// 语音渠道档案写入入参（不含明文密钥字段）。
@@ -155,6 +164,35 @@ fn supported_ws_url(url: &str) -> bool {
     url.starts_with("ws://") || url.starts_with("wss://")
 }
 
+fn enabled_text_models(config: &axon_config::AxonConfig) -> Vec<String> {
+    let mut names = Vec::new();
+    for model in config
+        .models
+        .iter()
+        .filter(|model| config.model_is_enabled(model) && !model.supports_embedding)
+    {
+        let label = if model.name.trim().is_empty() {
+            model.id.trim()
+        } else {
+            model.name.trim()
+        };
+        if !label.is_empty() && !names.iter().any(|existing| existing == label) {
+            names.push(label.to_owned());
+        }
+    }
+    names
+}
+
+fn to_dto_with_catalog(
+    full: &axon_config::AxonConfig,
+    probe_secret: impl Fn(&str) -> bool,
+) -> VoiceConfigDto {
+    let mut dto = to_dto_with_probe(&full.voice, probe_secret);
+    dto.text_models = enabled_text_models(full);
+    dto.default_model = full.agent.default_model.trim().to_owned();
+    dto
+}
+
 fn to_dto_with_probe(config: &VoiceConfig, probe_secret: impl Fn(&str) -> bool) -> VoiceConfigDto {
     let unique_envs: BTreeSet<&str> = config
         .channels
@@ -168,6 +206,7 @@ fn to_dto_with_probe(config: &VoiceConfig, probe_secret: impl Fn(&str) -> bool) 
         .collect();
 
     VoiceConfigDto {
+        front_model: config.normalized_front_model().map(str::to_owned),
         channels: config
             .channels
             .iter()
@@ -208,11 +247,19 @@ fn to_dto_with_probe(config: &VoiceConfig, probe_secret: impl Fn(&str) -> bool) 
             .map(|item| (*item).to_owned())
             .collect(),
         roles: VOICE_ROLES.iter().map(|item| (*item).to_owned()).collect(),
+        text_models: Vec::new(),
+        default_model: String::new(),
     }
 }
 
 fn from_dto(input: VoiceConfigDto, keys: &BTreeMap<String, Option<String>>) -> VoiceConfig {
     VoiceConfig {
+        front_model: input
+            .front_model
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_owned),
         channels: input
             .channels
             .into_iter()
@@ -348,7 +395,7 @@ pub(crate) fn voice_config_read_at(path: &Path) -> Result<VoiceConfigDto, String
     }
     let loaded =
         ConfigLoader::load_from_path(path).map_err(|error| format!("加载配置失败：{error:?}"))?;
-    Ok(to_dto_with_probe(&loaded.config.voice, |name| {
+    Ok(to_dto_with_catalog(&loaded.config, |name| {
         axon_config::provider_credential(name).is_some()
     }))
 }
@@ -408,7 +455,7 @@ pub fn voice_config_read() -> Result<VoiceConfigDto, String> {
     let read: ConfigReadResponse = config_gateway::decode(receipt)?;
     let loaded = ConfigLoader::load_from_str(&read.toml_content)
         .map_err(|error| format!("后台配置无法解析：{error:?}"))?;
-    Ok(to_dto_with_probe(&loaded.config.voice, |name| {
+    Ok(to_dto_with_catalog(&loaded.config, |name| {
         crate::secrets::secret_status_of(name.to_owned()).unwrap_or(false)
     }))
 }
@@ -428,9 +475,10 @@ pub fn voice_config_apply(input: VoiceConfigDto) -> Result<ConfigWriteResponse, 
             .map(|channel| (channel.name.clone(), channel.api_key.clone()))
             .collect();
         let next = from_dto(input, &keys);
-        next.validate()
-            .map_err(|error| format!("语音配置校验未通过：{}", describe_voice_error(&error)))?;
         config.voice = next;
+        config
+            .validate()
+            .map_err(|error| format!("语音配置校验未通过：{}", describe_voice_error(&error)))?;
         Ok(())
     })
 }

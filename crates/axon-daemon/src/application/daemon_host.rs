@@ -68,7 +68,7 @@ mod daemon_host_interrupted_projection;
 mod daemon_host_projection;
 #[path = "daemon_host_status.rs"]
 mod daemon_host_status;
-pub use daemon_host_projection::{SessionAttachSnapshot, queued_action};
+pub use daemon_host_projection::{GatewayHostDependencies, SessionAttachSnapshot, queued_action};
 #[path = "daemon_health.rs"]
 mod daemon_health;
 #[path = "daemon_host_execution_runtime.rs"]
@@ -134,23 +134,6 @@ pub struct DaemonHost<S, E, P, C, I> {
     lease_expires_at_ms: Arc<AtomicU64>,
     /// 主 turn 租约丢失时请运行侧收口；组合根不接线时为空。
     lease_lost: Option<super::primary_turn_service::LeaseLostHook>,
-}
-
-/// Gateway infrastructure 使用的不可变 Host 依赖快照。
-#[derive(Clone)]
-pub struct GatewayHostDependencies<S, C> {
-    /// 既有 RuntimeStore，同时实现 InteractionStore。
-    pub store: S,
-    /// 既有 active turn steer 端口。
-    pub active_turn_steer_sink: Arc<dyn ActiveTurnSteerSink>,
-    /// Daemon 时钟。
-    pub clock: C,
-    /// Interaction processing lease 时长。
-    pub action_lease_duration_ms: u64,
-    /// 既有实时事件桥。
-    pub stream_bridge: Arc<EventStreamBridge>,
-    /// 当前 Host generation；Host 尚未启动时为空。
-    pub host_generation: Option<String>,
 }
 
 impl<S, E, P, C, I> DaemonHost<S, E, P, C, I>
@@ -254,6 +237,7 @@ where
             action_lease_duration_ms: self.action_lease_duration_ms,
             stream_bridge: Arc::clone(&self.stream_bridge),
             host_generation: self.host.as_ref().map(|host| host.generation.clone()),
+            host: self.host.clone(),
         }
     }
 

@@ -6,37 +6,33 @@
 
 use super::GatewayHttpState;
 use super::gateway_http_response::{bearer, unauthorized};
+use super::gateway_voice_dual_brain::{
+    DualBrainSession, VoiceWorkspaceGuard, apply_turn_complete_plan, new_session_id, reject_reason,
+    send_speaks, voice_envelope,
+};
 use super::gateway_voice_frames::{CancelReason, Classified, StartRequest, classify};
 use super::gateway_voice_metrics::VoiceMetrics;
 use super::gateway_voice_out_frames::{backpressure_json, error_json, state_json};
 use super::gateway_voice_ready::ready_json;
 use super::gateway_voice_turn::{
-    DrainedOutcome, SpeakFrame, TurnCompletePlan, TurnPhase, VoiceTurn, drain_timeout_json,
-    final_json, stop_audio_json, submit_rejected_json, turn_json,
+    DrainedOutcome, TurnPhase, VoiceTurn, drain_timeout_json, final_json, stop_audio_json,
+    submit_rejected_json, turn_json,
 };
 use super::gateway_voice_turn_stream::{TurnSignal, spawn_turn_subscription};
 use super::gateway_voice_worker::{
     MAX_AUDIO_FRAME_BYTES, PushOutcome, VoiceOut, VoiceOutSender, VoiceWorker,
 };
-use crate::application::ExternalEventEnvelope;
 use crate::infrastructure::gateway_auth::query_token;
-use crate::infrastructure::gateway_kernel::GatewayKernelError;
-use axon_domain::DaemonSessionId;
 use axum::extract::State;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::http::{HeaderMap, Uri};
 use axum::response::Response;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 use tokio::sync::mpsc as tokio_mpsc;
 
-/// 语音与文本共用 `desktop` 渠道（INV-13：不新增渠道）。
-const VOICE_CHANNEL: &str = "desktop";
-/// 语音事件的存活上限：超过这个时长的转写不再进入 turn。
-const VOICE_EVENT_TTL_MS: u64 = 60_000;
-
-/// 会话超时口径；生产用 [`VoiceTimeouts::production`]，测试可注入更短的值。
+/// 连续超限多久后断连（PROTOCOL §4.2 的 `backpressure` 条件）。
 #[derive(Debug, Clone, Copy)]
 pub struct VoiceTimeouts {
     /// 连接后无有效帧即关闭。
@@ -143,6 +139,8 @@ async fn serve_session(
     let (turn_tx, mut turn_rx) = tokio_mpsc::channel::<TurnSignal>(TURN_SIGNAL_CAPACITY);
     let mut downlink_buf = Vec::with_capacity(9 + 6_400);
     let mut voice = VoiceTurn::new(timeouts.drained);
+    let mut dual = DualBrainSession::new();
+    let mut _workspace_guard: Option<VoiceWorkspaceGuard> = None;
     // 当前轮的事件订阅；换轮或收线时置位停止标志。
     let mut subscription: Option<Arc<AtomicBool>> = None;
 
@@ -158,7 +156,14 @@ async fn serve_session(
         // 回执超时与慢工具/TTS 收尾必须在循环开头判定：持续有帧时不一定走到超时分支。
         if voice.on_drain_timeout(now) {
             force_drain_cleanup(&mut socket, metrics, &mut subscription).await;
+            dual.clear_speaking();
             listening_started = Some(Instant::now());
+            for frame in dual
+                .maybe_announce_next(&mut socket, state, &mut voice, metrics, request.as_ref())
+                .await
+            {
+                send_json(&mut socket, frame).await;
+            }
             continue;
         }
         if let Some(stop) = voice.on_audio_end_timeout(now) {
@@ -203,7 +208,20 @@ async fn serve_session(
                     let now = Instant::now();
                     if voice.on_drain_timeout(now) {
                         force_drain_cleanup(&mut socket, metrics, &mut subscription).await;
+                        dual.clear_speaking();
                         listening_started = Some(Instant::now());
+                        for frame in dual
+                            .maybe_announce_next(
+                                &mut socket,
+                                state,
+                                &mut voice,
+                                metrics,
+                                request.as_ref(),
+                            )
+                            .await
+                        {
+                            send_json(&mut socket, frame).await;
+                        }
                         continue;
                     }
                     if let Some(stop) = voice.on_audio_end_timeout(now) {
@@ -234,6 +252,15 @@ async fn serve_session(
                         last_activity = Instant::now();
                         match classify(started, &text) {
                             Ok(Classified::Start(request_wire)) => {
+                                let Some(guard) = VoiceWorkspaceGuard::try_acquire(
+                                    &state.active_voice_workspaces,
+                                    &request_wire.workspace_id,
+                                ) else {
+                                    metrics.record_error("voice_busy");
+                                    reject(&mut socket, "voice_busy").await;
+                                    break;
+                                };
+                                _workspace_guard = Some(guard);
                                 started = true;
                                 listening_started = Some(Instant::now());
                                 metrics.session_started();
@@ -263,6 +290,7 @@ async fn serve_session(
                                 }
                             }
                             Ok(Classified::Cancel(CancelReason::ClientClose)) => {
+                                dual.cancel_front_only();
                                 if let Some(stop) = voice.on_client_cancel(Instant::now()) {
                                     send_json(&mut socket, stop_audio_json(&stop)).await;
                                     if let Some(handle) = worker.as_ref() {
@@ -277,6 +305,8 @@ async fn serve_session(
                                 break;
                             }
                             Ok(Classified::Cancel(CancelReason::UserCancel)) => {
+                                // 打断仅作用于前脑响应与 TTS，绝不中止后台已委派 Agent Run。
+                                dual.cancel_front_only();
                                 if let Some(handle) = worker.as_ref() {
                                     handle.cancel("user_cancel");
                                 }
@@ -288,9 +318,22 @@ async fn serve_session(
                             Ok(Classified::PlaybackDrained(epoch)) => {
                                 if voice.on_playback_drained(epoch) == DrainedOutcome::Accepted {
                                     metrics.record_audio_flushed();
+                                    dual.clear_speaking();
                                     listening_started = Some(Instant::now());
                                     send_json(&mut socket, state_json(TurnPhase::Listening.as_str()))
                                         .await;
+                                    for frame in dual
+                                        .maybe_announce_next(
+                                            &mut socket,
+                                            state,
+                                            &mut voice,
+                                            metrics,
+                                            request.as_ref(),
+                                        )
+                                        .await
+                                    {
+                                        send_json(&mut socket, frame).await;
+                                    }
                                 }
                             }
                             Ok(Classified::Ignored) => {}
@@ -329,7 +372,10 @@ async fn serve_session(
             Some(out) = out_rx.recv() => {
                 last_activity = Instant::now();
                 match out {
-                    VoiceOut::Text(text) => send_json(&mut socket, text).await,
+                    VoiceOut::Text(text) => {
+                        dual.observe_worker_text(&text);
+                        send_json(&mut socket, text).await;
+                    }
                     VoiceOut::Final {
                         utterance_seq,
                         text,
@@ -337,6 +383,7 @@ async fn serve_session(
                         end_ms,
                         finalize_ms,
                     } => {
+                        dual.clear_speaking();
                         send_json(
                             &mut socket,
                             final_json(utterance_seq, &text, start_ms, end_ms, finalize_ms),
@@ -349,19 +396,32 @@ async fn serve_session(
                                     .await;
                                 continue;
                             }
-                            let phase_events = handle_final(
-                                &mut socket,
-                                state,
-                                &mut voice,
-                                &mut subscription,
-                                &turn_tx,
-                                metrics,
-                                request,
-                                &connection_session_id,
-                                utterance_seq,
-                                &text,
-                            )
-                            .await;
+                            let phase_events = if DualBrainSession::is_available(state) {
+                                dual.start_user_turn(
+                                    &mut socket,
+                                    state,
+                                    &mut voice,
+                                    metrics,
+                                    request,
+                                    &text,
+                                )
+                                .await
+                            } else {
+                                dual.record_fallback_if_configured(state, metrics);
+                                handle_final(
+                                    &mut socket,
+                                    state,
+                                    &mut voice,
+                                    &mut subscription,
+                                    &turn_tx,
+                                    metrics,
+                                    request,
+                                    &connection_session_id,
+                                    utterance_seq,
+                                    &text,
+                                )
+                                .await
+                            };
                             listening_started = (voice.phase() == TurnPhase::Listening)
                                 .then(Instant::now);
                             for event in phase_events {
@@ -401,6 +461,43 @@ async fn serve_session(
                             send_json(&mut socket, stop_audio_json(&stop)).await;
                         }
                     }
+                }
+            }
+            Some(front_event) = dual.front_rx.recv() => {
+                last_activity = Instant::now();
+                let phase_before = voice.phase();
+                let events = dual
+                    .handle_front_event(
+                        front_event,
+                        state,
+                        &mut voice,
+                        worker.as_ref(),
+                        metrics,
+                        request.as_ref(),
+                        &connection_session_id,
+                    )
+                    .await;
+                for event in events {
+                    send_json(&mut socket, event).await;
+                }
+                if phase_before != TurnPhase::Speaking && voice.phase() == TurnPhase::Speaking {
+                    send_json(&mut socket, state_json(TurnPhase::Speaking.as_str())).await;
+                }
+            }
+            Some(bg_event) = dual.bg_rx.recv() => {
+                last_activity = Instant::now();
+                dual.handle_bg_event(bg_event);
+                for frame in dual
+                    .maybe_announce_next(
+                        &mut socket,
+                        state,
+                        &mut voice,
+                        metrics,
+                        request.as_ref(),
+                    )
+                    .await
+                {
+                    send_json(&mut socket, frame).await;
                 }
             }
             Some(signal) = turn_rx.recv() => {
@@ -516,6 +613,7 @@ fn handle_turn_signal(
             }
             Vec::new()
         }
+        TurnSignal::Question { .. } => Vec::new(),
         TurnSignal::Completed { epoch, response } => {
             if *epoch != voice.epoch() {
                 return Vec::new();
@@ -534,33 +632,6 @@ fn handle_turn_signal(
     }
 }
 
-fn send_speaks(worker: Option<&Arc<VoiceWorker>>, speaks: &[SpeakFrame]) {
-    let Some(worker) = worker else {
-        return;
-    };
-    for speak in speaks {
-        worker.speak(&speak.turn_id, speak.epoch, speak.seq, &speak.text);
-    }
-}
-
-fn apply_turn_complete_plan(
-    plan: TurnCompletePlan,
-    worker: Option<&Arc<VoiceWorker>>,
-    subscription: &mut Option<Arc<AtomicBool>>,
-) -> Vec<String> {
-    send_speaks(worker, &plan.speaks);
-    stop_subscription(subscription);
-    if let Some(epoch) = plan.finish_speak_epoch {
-        if let Some(worker) = worker {
-            worker.finish_speak(epoch);
-        }
-        return Vec::new();
-    }
-    plan.stop
-        .map(|stop| vec![stop_audio_json(&stop)])
-        .unwrap_or_default()
-}
-
 fn stop_subscription(slot: &mut Option<Arc<AtomicBool>>) {
     if let Some(stop) = slot.take() {
         stop.store(true, Ordering::Relaxed);
@@ -574,68 +645,6 @@ fn encode_audio_frame_into(frame: &mut Vec<u8>, epoch: u32, seq: u32, pcm: &[u8]
     frame.extend_from_slice(&epoch.to_be_bytes());
     frame.extend_from_slice(&seq.to_be_bytes());
     frame.extend_from_slice(pcm);
-}
-
-/// 语音转写提交到既有外部事件端口；渠道、车道键与文本入口一致（INV-1/INV-13）。
-fn voice_envelope(
-    request: &StartRequest,
-    connection_session_id: &str,
-    utterance_seq: u32,
-    content: &str,
-) -> ExternalEventEnvelope {
-    let now_ms = system_now_ms();
-    ExternalEventEnvelope {
-        client: None,
-        source_channel: VOICE_CHANNEL.to_owned(),
-        event_id: format!("voice-{connection_session_id}-{utterance_seq}"),
-        session_id: Some(DaemonSessionId::new(request.session_id.clone()).expect("语音会话标识")),
-        workspace_id: request.workspace_id.clone(),
-        observed_at_ms: now_ms,
-        expires_at_ms: now_ms.saturating_add(VOICE_EVENT_TTL_MS),
-        content: content.to_owned(),
-        title: None,
-        correlation_key: None,
-        reply_channel: VOICE_CHANNEL.to_owned(),
-        reply_destination: request.reply_destination.clone(),
-        attachments: Vec::new(),
-        model: None,
-        reasoning_effort: None,
-    }
-}
-
-/// 网关拒绝原因的中文稳定说法；不把内部错误原文透给客户端。
-fn reject_reason(error: &GatewayKernelError) -> &'static str {
-    match error {
-        GatewayKernelError::Ingress(_) | GatewayKernelError::IngressRejected { .. } => {
-            "事件被网关拒绝"
-        }
-        GatewayKernelError::NotFound(_) => "目标不存在",
-        GatewayKernelError::InvalidQuery(_) => "请求参数不合法",
-        GatewayKernelError::Preparation(_) => "事件预处理失败",
-        GatewayKernelError::InvalidLifecycle(_) => "网关正在停止",
-        GatewayKernelError::ConnectionLimitReached(_) => "网关繁忙",
-        GatewayKernelError::Adapter { .. }
-        | GatewayKernelError::DuplicateAdapter(_)
-        | GatewayKernelError::EmptyAdapterId => "网关内部错误",
-    }
-}
-
-fn new_session_id() -> String {
-    format!(
-        "ws-{}",
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|duration| duration.as_nanos())
-            .unwrap_or(0)
-    )
-}
-
-fn system_now_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |duration| {
-            u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
-        })
 }
 
 async fn reject(socket: &mut WebSocket, code: &str) {

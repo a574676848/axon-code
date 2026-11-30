@@ -14,6 +14,7 @@ fn sample_config() -> VoiceConfig {
             speech_rate: 20,
             ..VoiceModelConfig::default()
         }],
+        ..VoiceConfig::default()
     }
 }
 
@@ -56,6 +57,7 @@ fn ranked_models_orders_by_channel_then_model_priority() {
                 ..VoiceModelConfig::default()
             },
         ],
+        ..VoiceConfig::default()
     };
     let ranked: Vec<&str> = config
         .ranked_models(VOICE_ROLE_TTS)
@@ -171,6 +173,7 @@ fn upsert_channel_profile_renames_preserves_key_and_model_order() {
                 ..VoiceModelConfig::default()
             },
         ],
+        ..VoiceConfig::default()
     };
 
     let renamed = VoiceChannelConfig {
@@ -285,5 +288,63 @@ fn voice_endpoint_and_resource_id_resolution_and_strict_roles() {
     assert!(
         invalid_protocol.validate().is_err(),
         "一期仅支持火山引擎与阿里百炼，其余协议应被拒绝"
+    );
+}
+
+#[test]
+fn front_model_validates_against_non_embedding_models_and_roundtrips() {
+    use crate::{AxonConfig, ModelConfig, ProviderConfig};
+
+    let mut config = AxonConfig {
+        providers: vec![ProviderConfig::new(
+            "openai",
+            crate::PROVIDER_PROTOCOL_OPENAI,
+            "https://api.example.invalid/v1",
+        )],
+        models: vec![
+            ModelConfig {
+                name: "fast-chat".to_owned(),
+                id: "gpt-5.4-mini".to_owned(),
+                provider: "openai".to_owned(),
+                ..ModelConfig::default()
+            },
+            ModelConfig {
+                name: "embed-only".to_owned(),
+                id: "text-embedding-3-small".to_owned(),
+                provider: "openai".to_owned(),
+                supports_embedding: true,
+                embedding_dimension: 1536,
+                ..ModelConfig::default()
+            },
+        ],
+        ..AxonConfig::default()
+    };
+    config.agent.default_model = "fast-chat".to_owned();
+    config.agent.fast_model = "fast-chat".to_owned();
+    config.voice.front_model = Some("  fast-chat  ".to_owned());
+    assert_eq!(config.voice.normalized_front_model(), Some("fast-chat"));
+    assert!(config.validate().is_ok());
+
+    let toml_text = crate::to_toml_string(&config).expect("带 front_model 的配置必须可序列化");
+    let restored: AxonConfig = toml::from_str(&toml_text).expect("反序列化必须成功");
+    assert_eq!(restored.voice.normalized_front_model(), Some("fast-chat"));
+
+    config.voice.front_model = Some("embed-only".to_owned());
+    assert!(
+        config.validate().is_err(),
+        "向量模型不得被选为语音前脑快模型"
+    );
+
+    config.voice.front_model = Some("nonexistent".to_owned());
+    assert!(
+        config.validate().is_err(),
+        "不存在的前脑模型必须在配置校验期被拒绝"
+    );
+
+    config.voice.front_model = Some("   ".to_owned());
+    assert_eq!(config.voice.normalized_front_model(), None);
+    assert!(
+        config.validate().is_ok(),
+        "空白 front_model 视为留空自动回退"
     );
 }

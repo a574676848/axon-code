@@ -213,6 +213,9 @@ pub(super) fn interaction_transport_context(interaction: &InteractionRecord) -> 
      * 仍留在 `channel` 上。User-Agent 取这一项，因此外部事件报 `axon-webhook`，
      * 而不是被当成命令行。
      */
+    if interaction.source.client() == Some("voice") {
+        context["voice"] = serde_json::Value::Bool(true);
+    }
     if interaction
         .source
         .source_message_id()
@@ -379,5 +382,17 @@ mod tests {
         .expect("注解应成功");
         let value: serde_json::Value = serde_json::from_str(&bare).expect("注解后仍是 JSON");
         assert!(value.get("generation").is_none());
+    }
+
+    #[test]
+    fn voice_client_sets_voice_flag_in_transport_context() {
+        let mut record = interaction(None);
+        record.source = InteractionSource::new("desktop", "external:voice-1")
+            .and_then(|source| source.with_client("voice"))
+            .expect("合法语音来源");
+        let context = interaction_transport_context(&record);
+        assert_eq!(context["voice"], serde_json::json!(true));
+        assert_eq!(context["originChannel"], serde_json::json!("voice"));
+        assert_eq!(context["channel"], serde_json::json!("desktop"));
     }
 }

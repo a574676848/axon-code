@@ -497,6 +497,12 @@ pub(super) fn rename_model_in_draft(
 /// 比较原配置与草稿，生成面向用户的中文语音变更摘要。
 pub(super) fn summarize_voice_diff(original: &VoiceConfig, draft: &VoiceConfig) -> Vec<String> {
     let mut summary = Vec::new();
+    if original.normalized_front_model() != draft.normalized_front_model() {
+        match draft.normalized_front_model() {
+            Some(model) => summary.push(format!("已设置语音前台模型为 {model}")),
+            None => summary.push("已恢复语音前台模型为自动回退默认模型".to_owned()),
+        }
+    }
     for channel in &draft.channels {
         match original
             .channels
@@ -587,6 +593,7 @@ mod tests {
                 channel: "a".to_owned(),
                 ..VoiceModelConfig::default()
             }],
+            ..VoiceConfig::default()
         };
         assert!(!rename_channel_in_draft(&mut draft, 0, "b"));
         assert!(rename_channel_in_draft(&mut draft, 0, "a-renamed"));
@@ -606,6 +613,7 @@ mod tests {
                 channel: "old-ch".to_owned(),
                 ..VoiceModelConfig::default()
             }],
+            ..VoiceConfig::default()
         };
         let draft = VoiceConfig {
             channels: vec![VoiceChannelConfig {
@@ -613,6 +621,7 @@ mod tests {
                 ..VoiceChannelConfig::default()
             }],
             models: vec![],
+            ..VoiceConfig::default()
         };
         let summary = summarize_voice_diff(&original, &draft);
         assert!(summary.contains(&"已新增语音供应商 new-ch".to_owned()));

@@ -30,6 +30,13 @@ impl InteractionStore for Store {
     ) -> Result<(), axon_session::InteractionStoreError> {
         Ok(())
     }
+    fn append_settled_interaction(
+        &self,
+        _interaction: &InteractionRecord,
+        _now_ms: u64,
+    ) -> Result<bool, InteractionStoreError> {
+        Ok(self.inserted)
+    }
     fn append(
         &self,
         interaction: &InteractionRecord,

@@ -38,7 +38,7 @@
 | `GET /api/v1/observability/*` | 指标与审计看板（设置 › 用量统计，按概览、实时、活动、诊断、请求日志分页签） |
 | `GET/POST /api/v1/observability/pricing/*` | 用量看板的成本口径与费率规则（设置 › 模型定价，含每日自动同步开关） |
 | `POST /api/v1/mcp/status`、`/refresh` | 指标条的 MCP 读数与输入坞的 `/mcp`：读 daemon 启动快照里的加载结论，`/refresh` 才会重探 |
-| `ws://<http 监听地址>/api/v1/voice` | 语音上行与朗读下行：鉴权后发 `start`（必带目标会话 `sessionId`，另有 `mode`、`tts` 与 `submit`），推 `0x01` 音频帧收 `partial` / `final` / `turn` 与 `0x02` 下行朗读音频；输入坞连续对话传 `mode="full_duplex"`、`submit=true`、`tts=true` |
+| `ws://<http 监听地址>/api/v1/voice` | 语音上行与朗读下行：鉴权后发 `start`（必带目标会话 `sessionId`，另有 `mode`、`tts`、`submit` 及可选 `model`、`reasoningEffort`），推 `0x01` 音频帧收 `partial` / `final` / `turn`（含 `background: true` 后台任务挂载帧）与 `0x02` 下行朗读音频；同一工作区并发第二路语音返回 `voice_busy`；输入坞连续对话传 `mode="full_duplex"`、`submit=true`、`tts=true` |
 | `POST /api/v1/voice/tts`、`POST /api/v1/voice/cue`、`GET /api/v1/voice/status` | 单条语音合成、短提示音合成与语音运行时状态读数（音色由 `[voice.models[].voice]` 直填官方标识，不设 `/presets` 与 `/preview`） |
 | `GET /api/v1/goals`、`/goals/<goalId>` | 目标看板的列表与详情；目标执行会话的逐字稿与侧栏会话同链路：`GET /api/v1/sessions/<id>/interactions` 取索引、`/interactions/<id>/events` 取逐轮帧、WS `interaction:<id>` 订阅实时尾 |
 
@@ -171,9 +171,10 @@
 | 唤醒入口 | 输入坞发送键左侧的麦克风按钮，或**长按空格键 3 秒**（仅在输入坞无草稿/附件且焦点不在输入控件/按钮时起算；蓄力期间输入坞顶边展开线性进度轨与倒计时提示，未满 3 秒松手、按其它键、聚焦输入区或失焦自动取消）；首次使用在应用内确认一次，系统拒绝时给出「打开系统麦克风设置」与「重新检测」 |
 | 连续对话舞台 | 唤醒后进入连续对话模式（`mode="full_duplex"`、`submit=true`、`tts=true`），双层输入坞原地变形并在内卡顶部呈现声学舞台：准备、聆听、思考、播报与已打断五态以语义徽章、实测声波或 `.state-spinner` 区分，实时转写直接作为聆听焦点；播报期间提供内联「打断」按钮立即停播并回到聆听 |
 | 关闭与兜底 | 再次点击麦克风、点击舞台「结束」、长按空格 3 秒，或在**任意活跃态按 `Esc`、窗口失焦（`blur`）或页面隐藏（`visibilitychange`）**：立即关闭麦克风、停止播报、向网关发 `client_close` 并落回 `idle`；捕获阶段的 `Esc` 仅关闭语音，不顺手中断后台运行轮。唤醒前先查 `GET /api/v1/voice/status` 的 `runtimeAvailable`，为 `false` 时直接提示配置云端语音提供方 |
-| 语音设置页 | 设置 › 语音：顶部提供输入设备下拉与实时电平试听（离开设置页即释放），下方按语音供应商卡片管理火山引擎与阿里百炼渠道、`.env` 密钥及名下 ASR / TTS 语音产品，保存后热刷新后台运行态 |
+| 语音设置页 | 设置 › 语音：顶部提供输入设备下拉、实时电平试听（离开设置页即释放）与「语音前台模型（双脑快答）」下拉（写入 `voice.front_model`，留空自动回退 `agent.default_model`）；下方按语音供应商卡片管理火山引擎与阿里百炼渠道、`.env` 密钥及名下 ASR / TTS 语音产品，保存后热刷新后台运行态 |
 
 - 语音会话只在桌面宿主内可用：音频采集与 `0x01` 帧头由宿主补，调试桥没有原始字节通道。
+- 语音双脑编排：连续对话时优先由语音前脑流式应答并实时将轻量对话气泡写入当前会话时间线，同时仅在需要工具或长耗时操作时委派后台任务并广播 `background: true` 挂载独立运行卡；前台「打断」或 `Esc` 收麦不中止后台运行任务，仅用户明确要求取消任务时才由前脑调用取消；无可用文本模型时回退直投主回合。
 - 语音落进界面传进来的那条会话：`start` 帧的 `sessionId` 就是当前打开的会话（首屏起语音时先建一条再带上它的标识），与文本输入共用同一条会话，不新建渠道，也不新建轮次表。该字段缺失或空白时首帧被拒，宿主与网关都不派生标识。
 - 提供方未接入时 `start` 回 `provider_unavailable`，`/api/v1/voice/tts` 与 `/api/v1/voice/cue` 回 409 `provider_unavailable`：界面直接给出配置提示。
 

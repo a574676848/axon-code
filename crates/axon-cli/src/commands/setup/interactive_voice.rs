@@ -72,13 +72,13 @@ pub(super) fn collect_voice_input(
     loop {
         let channels_count = draft.channels.len();
         let models_count = draft.models.len();
-        let choices = ["1", "2", "R"]
+        let choices = ["1", "2", "3", "R"]
             .into_iter()
             .map(str::to_owned)
             .collect::<Vec<_>>();
         let choice = read_single_column_menu_choice(
             |prompt, focus, selected| {
-                render_voice_home(draft, prompt, focus, selected);
+                render_voice_home(draft, config, prompt, focus, selected);
             },
             "选择操作",
             &choices,
@@ -88,10 +88,11 @@ pub(super) fn collect_voice_input(
         match choice.to_ascii_uppercase().as_str() {
             "1" => collect_voice_channel_catalog(draft, env_path, &mut state.env_changes),
             "2" => collect_voice_model_catalog(draft),
+            "3" => collect_voice_front_model(draft, config),
             "R" => {
-                if (channels_count > 0 || models_count > 0)
+                if (channels_count > 0 || models_count > 0 || draft.front_model.is_some())
                     && prompt_yes_no(
-                        "影响：清空全部语音渠道与语音模型配置。确认重置语音配置?",
+                        "影响：清空全部语音渠道、语音模型与前台快脑配置。确认重置语音配置?",
                         false,
                     )
                 {
@@ -104,20 +105,90 @@ pub(super) fn collect_voice_input(
     }
 }
 
-fn render_voice_home(voice: &VoiceConfig, prompt: &str, focus: usize, selected: Option<usize>) {
+fn collect_voice_front_model(draft: &mut VoiceConfig, config: &AxonConfig) {
+    let text_models: Vec<String> = config
+        .models
+        .iter()
+        .filter(|model| config.model_is_enabled(model) && !model.supports_embedding)
+        .map(|model| model.name.clone())
+        .collect();
+    let default_label = if config.agent.default_model.trim().is_empty() {
+        "自动回退默认模型".to_owned()
+    } else {
+        format!("自动回退默认模型 ({})", config.agent.default_model.trim())
+    };
+    let mut labels = vec![format!("[1] {default_label}")];
+    let mut values = vec!["1".to_owned()];
+    for (offset, name) in text_models.iter().enumerate() {
+        let idx = offset + 2;
+        labels.push(format!("[{idx}] {name}"));
+        values.push(idx.to_string());
+    }
+    let choice = read_single_column_menu_choice(
+        |prompt, focus, selected| {
+            let mut lines = vec![
+                paint(SetupStyle::Muted, "主菜单  ›  Voice  ›  语音前台模型"),
+                String::new(),
+            ];
+            lines.extend(menu_rows(&labels, focus, selected));
+            lines.extend([
+                String::new(),
+                paint(
+                    SetupStyle::Muted,
+                    "留空自动使用 default_model + 轻量人格提示词与无/低思考强度",
+                ),
+                paint(SetupStyle::Muted, "方向键移动；回车确认；Esc 返回语音菜单"),
+                paint(SetupStyle::Accent, prompt),
+            ]);
+            render_setup_frame(&paint(SetupStyle::Accent, "VOICE FRONT MODEL"), &lines);
+        },
+        "选择语音前台模型",
+        &values,
+        0,
+        false,
+    );
+    match choice.as_str() {
+        "" | ESCAPE_CHOICE => {}
+        "1" => draft.front_model = None,
+        other => {
+            if let Some(index) = other
+                .parse::<usize>()
+                .ok()
+                .and_then(|value| value.checked_sub(2))
+                && let Some(selected) = text_models.get(index)
+            {
+                draft.front_model = Some(selected.clone());
+            }
+        }
+    }
+}
+
+fn render_voice_home(
+    voice: &VoiceConfig,
+    config: &AxonConfig,
+    prompt: &str,
+    focus: usize,
+    selected: Option<usize>,
+) {
+    let front_display = match voice.normalized_front_model() {
+        Some(model) => model.to_owned(),
+        None if config.agent.default_model.trim().is_empty() => "自动回退默认模型".to_owned(),
+        None => format!("自动回退 ({})", config.agent.default_model.trim()),
+    };
     let mut lines = vec![
         paint(SetupStyle::Muted, "主菜单  ›  Voice"),
         String::new(),
         format!(
-            "  状态   : {}",
+            "  状态     : {}",
             if voice.is_available() {
                 "已配置"
             } else {
                 "未配置"
             }
         ),
-        format!("  渠道   : {} 个", voice.channels.len()),
-        format!("  模型   : {} 个", voice.models.len()),
+        format!("  前台模型 : {front_display}"),
+        format!("  渠道     : {} 个", voice.channels.len()),
+        format!("  模型     : {} 个", voice.models.len()),
     ];
     for channel in voice.channels.iter().take(4) {
         let flag = if channel.enabled { "启用" } else { "停用" };
@@ -134,6 +205,7 @@ fn render_voice_home(voice: &VoiceConfig, prompt: &str, focus: usize, selected: 
         &[
             format!("[1] 语音渠道目录 ({})", voice.channels.len()),
             format!("[2] 语音模型目录 ({})", voice.models.len()),
+            format!("[3] 语音前台模型 ({front_display})"),
             paint(SetupStyle::Warning, "[R] 重置全部语音配置"),
         ],
         focus,

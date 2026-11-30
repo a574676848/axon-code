@@ -92,6 +92,7 @@ Axon 使用以下用户级目录布局：
 
 | 配置项 | 类型 | 可选值/范围 | 默认值 |
 | --- | --- | --- | --- |
+| `voice.front_model` | 字符串或省略 | 已配置的启用非 embedding 模型名或模型 ID；作为语音前脑快答模型，省略时自动回退 `agent.default_model` | 无 |
 | `voice.channels[].name` | 字符串 | 段内唯一，产品 `channel` 引用它 | `""` |
 | `voice.channels[].enabled` | 布尔值 | `true`、`false` | `true` |
 | `voice.channels[].protocol` | 字符串 | `volcengine-ark-multimodal`、`dashscope` | `"volcengine-ark-multimodal"` |
@@ -111,7 +112,7 @@ Axon 使用以下用户级目录布局：
 
 完整可复制样例见 [`config.example.toml`](../config.example.toml) 的 `[voice]` 段。
 
-也可用 `axon setup voice` 或交互式 `axon setup` 读写该段：省略写入参数时读取当前脱敏配置，指定 `--channel`、`--protocol`、`--api-key`、`--model`、`--id`、`--role`、`--speaker`、`--remove-channel`、`--remove-model` 等参数时原子写入配置与 `.env` 密钥。详见 [`cli.md`](./cli.md)。
+也可用 `axon setup voice` 或交互式 `axon setup` 读写该段：省略写入参数时读取当前脱敏配置，指定 `--front-model`、`--channel`、`--protocol`、`--api-key`、`--model`、`--id`、`--role`、`--speaker`、`--remove-channel`、`--remove-model` 等参数时原子写入配置与 `.env` 密钥。详见 [`cli.md`](./cli.md)。
 
 ### 渠道负载均衡
 

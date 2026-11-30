@@ -27,6 +27,15 @@ pub(super) enum TurnSignal {
         /// 轮次。
         epoch: u32,
     },
+    /// 后台任务发起了用户提问（`ask_user_question`）。
+    Question {
+        /// 轮次（前台直接监听时使用，后台任务监听可从 interaction_id 关联）。
+        epoch: u32,
+        /// 提问工具调用 ID。
+        call_id: String,
+        /// 问题摘要正文。
+        summary: String,
+    },
     /// 本轮终态。
     Completed {
         /// 轮次。
@@ -46,6 +55,7 @@ pub(super) enum TurnSignal {
 enum ParsedEvent {
     Delta(String),
     ToolCall,
+    Question { call_id: String, summary: String },
     Completed(Option<String>),
 }
 
@@ -80,6 +90,11 @@ pub(super) fn spawn_turn_subscription(
                     let signal = match parsed {
                         ParsedEvent::Delta(text) => TurnSignal::Delta { epoch, text },
                         ParsedEvent::ToolCall => TurnSignal::ToolCall { epoch },
+                        ParsedEvent::Question { call_id, summary } => TurnSignal::Question {
+                            epoch,
+                            call_id,
+                            summary,
+                        },
                         ParsedEvent::Completed(response) => {
                             TurnSignal::Completed { epoch, response }
                         }
@@ -103,6 +118,10 @@ fn parse_turn_event(event: &GatewayEvent) -> Option<ParsedEvent> {
     match event.event_type.as_str() {
         "wire_event" => assistant_delta(&event.payload_json)
             .map(ParsedEvent::Delta)
+            .or_else(|| {
+                user_question_prompt(&event.payload_json)
+                    .map(|(call_id, summary)| ParsedEvent::Question { call_id, summary })
+            })
             .or_else(|| is_tool_call(&event.payload_json).then_some(ParsedEvent::ToolCall)),
         "turn_completed" => Some(ParsedEvent::Completed(response_of(&event.payload_json))),
         "interaction.status" => {
@@ -112,6 +131,35 @@ fn parse_turn_event(event: &GatewayEvent) -> Option<ParsedEvent> {
         }
         _ => None,
     }
+}
+
+/// 从 `userQuestion` wire event 提取处于等待作答状态的 `(call_id, question_summary)`。
+fn user_question_prompt(payload_json: &str) -> Option<(String, String)> {
+    let value: serde_json::Value = serde_json::from_str(payload_json).ok()?;
+    let kind = value.get("kind")?;
+    if kind.get("type")?.as_str()? != "userQuestion" {
+        return None;
+    }
+    let payload = kind.get("payload")?;
+    let status = payload.get("status")?.as_str()?;
+    if !matches!(status, "pending" | "extended") {
+        return None;
+    }
+    let call_id = payload.get("callId")?.as_str()?.trim();
+    if call_id.is_empty() {
+        return None;
+    }
+    let summary = payload
+        .get("questions")
+        .and_then(serde_json::Value::as_array)
+        .and_then(|items| items.first())
+        .and_then(|first| first.get("question"))
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .unwrap_or("后台任务有待确认的问题")
+        .to_owned();
+    Some((call_id.to_owned(), summary))
 }
 
 fn is_tool_call(payload_json: &str) -> bool {
@@ -206,5 +254,19 @@ mod tests {
             None,
             "非终态不得触发收口"
         );
+    }
+
+    #[test]
+    fn user_question_wire_event_is_extracted() {
+        let pending = r#"{"kind":{"type":"userQuestion","payload":{"callId":"call-7","status":"pending","questions":[{"id":"q1","question":"是否覆盖已有配置？"}]}}}"#;
+        assert_eq!(
+            parse_turn_event(&event("wire_event", pending)),
+            Some(ParsedEvent::Question {
+                call_id: "call-7".to_owned(),
+                summary: "是否覆盖已有配置？".to_owned(),
+            })
+        );
+        let settled = r#"{"kind":{"type":"userQuestion","payload":{"callId":"call-7","status":"settled","questions":[]}}}"#;
+        assert_eq!(parse_turn_event(&event("wire_event", settled)), None);
     }
 }

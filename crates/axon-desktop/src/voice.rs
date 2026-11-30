@@ -64,6 +64,8 @@ pub async fn voice_start(
     session_id: String,
     tts: Option<bool>,
     submit: Option<bool>,
+    model: Option<String>,
+    reasoning_effort: Option<String>,
 ) -> Result<(), String> {
     let workspace_id = workspace_id.trim();
     let reply_destination = reply_destination.trim();
@@ -87,6 +89,8 @@ pub async fn voice_start(
         &client_session_id,
         tts.unwrap_or(false),
         submit.unwrap_or(false),
+        model.as_deref(),
+        reasoning_effort.as_deref(),
     );
     let (tx, outbound) = mpsc::channel(OUTBOUND_QUEUE_CAPACITY);
     let (ready_tx, ready_rx) = oneshot::channel::<Result<(), String>>();
@@ -391,6 +395,7 @@ fn update_utterance(current: &Arc<AtomicU32>, final_seq: u64) {
 }
 
 /// `start` 首帧：字段与 PROTOCOL 2.1 一一对应。
+#[allow(clippy::too_many_arguments)]
 fn start_frame(
     workspace_id: &str,
     reply_destination: &str,
@@ -398,8 +403,10 @@ fn start_frame(
     client_session_id: &str,
     tts: bool,
     submit: bool,
+    model: Option<&str>,
+    reasoning_effort: Option<&str>,
 ) -> String {
-    serde_json::json!({
+    let mut payload = serde_json::json!({
         "type": "start",
         "protocolVersion": 1,
         "clientSessionId": client_session_id,
@@ -418,8 +425,17 @@ fn start_frame(
          * 听写传 false（只回文本）。
          */
         "submit": submit,
-    })
-    .to_string()
+    });
+    if let Some(model) = model.map(str::trim).filter(|value| !value.is_empty()) {
+        payload["model"] = serde_json::Value::String(model.to_owned());
+    }
+    if let Some(effort) = reasoning_effort
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        payload["reasoningEffort"] = serde_json::Value::String(effort.to_owned());
+    }
+    payload.to_string()
 }
 
 /// `stop` 帧：只结束当前句，会话保持。
@@ -517,6 +533,8 @@ mod tests {
             "desktop-1",
             true,
             false,
+            None,
+            None,
         ))
         .expect("首帧应为合法 JSON");
         assert_eq!(value["type"], "start");
@@ -539,11 +557,15 @@ mod tests {
             "desktop-2",
             true,
             true,
+            Some("gpt-5.4"),
+            Some("low"),
         ))
         .expect("对话模式首帧");
         assert_eq!(dialogue["sessionId"], "01J8Z0000000000000000000AB");
         assert_eq!(dialogue["mode"], "full_duplex");
         assert_eq!(dialogue["submit"], true);
+        assert_eq!(dialogue["model"], "gpt-5.4");
+        assert_eq!(dialogue["reasoningEffort"], "low");
     }
 
     #[test]

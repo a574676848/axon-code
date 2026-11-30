@@ -106,6 +106,20 @@ pub(crate) struct VoiceMetrics {
     frame_latency: LatencyHistogram,
     /// 首片音频耗时：朗读/合成请求到音频就绪。
     first_audio_latency: LatencyHistogram,
+    /// 前脑完成的对话轮次计数。
+    front_brain_turns: AtomicU64,
+    /// 前脑不可用时回退 M3 直投模式的次数。
+    front_brain_fallbacks: AtomicU64,
+    /// 前脑调用 `handoff_task` 派发后台任务的次数。
+    handoff_dispatched: AtomicU64,
+    /// `handoff_task` 命中 15 秒语义去重的次数。
+    handoff_deduplicated: AtomicU64,
+    /// 用户明确要求 `cancel_task` 中止后台任务的次数。
+    handoff_cancelled: AtomicU64,
+    /// 前脑调用 `answer_question` 口头作答的次数。
+    question_answered: AtomicU64,
+    /// 前脑流式首字延迟（TTFT）分布，单位微秒。
+    front_brain_ttft_latency: LatencyHistogram,
 }
 
 impl VoiceMetrics {
@@ -179,6 +193,40 @@ impl VoiceMetrics {
         self.first_audio_latency.record(micros);
     }
 
+    /// 记一次语音前脑轮次完成及首字延迟（微秒）。
+    pub(crate) fn record_front_brain_turn(&self, ttft_ms: Option<u64>) {
+        self.front_brain_turns.fetch_add(1, Ordering::Relaxed);
+        if let Some(ms) = ttft_ms {
+            self.front_brain_ttft_latency
+                .record(ms.saturating_mul(1_000));
+        }
+    }
+
+    /// 记一次前脑不可用回退 M3 直投模式。
+    pub(crate) fn record_front_brain_fallback(&self) {
+        self.front_brain_fallbacks.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// 记一次 `handoff_task` 成功派发后台任务。
+    pub(crate) fn record_handoff_dispatched(&self) {
+        self.handoff_dispatched.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// 记一次 `handoff_task` 命中 15 秒去重。
+    pub(crate) fn record_handoff_deduplicated(&self) {
+        self.handoff_deduplicated.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// 记一次用户明确通过 `cancel_task` 取消后台任务。
+    pub(crate) fn record_handoff_cancelled(&self) {
+        self.handoff_cancelled.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// 记一次前脑通过 `answer_question` 口头作答。
+    pub(crate) fn record_question_answered(&self) {
+        self.question_answered.fetch_add(1, Ordering::Relaxed);
+    }
+
     pub(crate) fn snapshot(&self) -> serde_json::Value {
         let rtf = self.rtf_milli.load(Ordering::Relaxed);
         let tts_warmup = self.tts_warmup_ms.load(Ordering::Relaxed);
@@ -197,6 +245,13 @@ impl VoiceMetrics {
             "rtfP50": (rtf > 0).then(|| rtf as f64 / 1_000.0),
             "frameLatency": self.frame_latency.snapshot(),
             "firstAudioLatency": self.first_audio_latency.snapshot(),
+            "frontBrainTurns": self.front_brain_turns.load(Ordering::Relaxed),
+            "frontBrainFallbacks": self.front_brain_fallbacks.load(Ordering::Relaxed),
+            "frontBrainTtft": self.front_brain_ttft_latency.snapshot(),
+            "handoffDispatched": self.handoff_dispatched.load(Ordering::Relaxed),
+            "handoffDeduplicated": self.handoff_deduplicated.load(Ordering::Relaxed),
+            "handoffCancelled": self.handoff_cancelled.load(Ordering::Relaxed),
+            "questionAnswered": self.question_answered.load(Ordering::Relaxed),
             "lastError": self.last_error.lock().ok().and_then(|slot| slot.clone()),
         })
     }

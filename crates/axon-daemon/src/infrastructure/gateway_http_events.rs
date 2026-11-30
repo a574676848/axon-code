@@ -157,6 +157,7 @@ fn provider_envelope(
         attachments: Vec::new(),
         model: None,
         reasoning_effort: None,
+        voice: false,
     }
 }
 
@@ -250,6 +251,7 @@ impl HttpEventRequest {
             attachments: self.local_files,
             model: self.model,
             reasoning_effort: self.reasoning_effort,
+            voice: false,
         })
     }
 }

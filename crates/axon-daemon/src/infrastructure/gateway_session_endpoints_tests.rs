@@ -54,6 +54,7 @@ impl Fixture {
             action_lease_duration_ms: ACTION_LEASE_DURATION_MS,
             stream_bridge: Arc::new(EventStreamBridge::new()),
             host_generation: None,
+            host: None,
         });
         let server = BridgeServer::start(Arc::new(bridge) as Arc<dyn GatewayIngress>);
         Self {

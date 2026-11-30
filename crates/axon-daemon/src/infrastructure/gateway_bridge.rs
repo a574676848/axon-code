@@ -1,5 +1,7 @@
 //! 将 Gateway Kernel 接到既有 Daemon durable ingress 与事件桥。
 
+#[path = "gateway_bridge_voice.rs"]
+mod bridge_voice;
 #[path = "gateway_event_options.rs"]
 mod event_options;
 use event_options::prepare_event_content;
@@ -313,6 +315,34 @@ where
             idle_for_ms: now_ms.saturating_sub(runtime.last_activity_at_ms),
             queued_turns: facts.queued_turns,
         })
+    }
+
+    fn open_voice_front_turn(
+        &self,
+        session_id: &DaemonSessionId,
+        workspace_id: &str,
+        reply_destination: &str,
+        utterance: &str,
+    ) -> Result<String, GatewayKernelError> {
+        self.open_voice_front_turn_inner(session_id, workspace_id, reply_destination, utterance)
+    }
+
+    fn emit_voice_front_delta(
+        &self,
+        session_id: &DaemonSessionId,
+        interaction_id: &str,
+        delta: &str,
+    ) {
+        self.emit_voice_front_delta_inner(session_id, interaction_id, delta);
+    }
+
+    fn complete_voice_front_turn(
+        &self,
+        session_id: &DaemonSessionId,
+        interaction_id: &str,
+        final_text: &str,
+    ) -> Result<(), GatewayKernelError> {
+        self.complete_voice_front_turn_inner(session_id, interaction_id, final_text)
     }
 }
 

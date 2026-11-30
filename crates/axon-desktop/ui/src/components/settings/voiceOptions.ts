@@ -19,6 +19,34 @@ export interface VoiceSelectOption {
   hint?: string;
 }
 
+/** 构造语音前台模型选择器选项（含留空自动回退项与失效值提示）。 */
+export function voiceFrontModelOptions(
+  current: string | null | undefined,
+  textModels: readonly string[] | undefined,
+  defaultModel: string | undefined,
+): { options: VoiceSelectOption[]; staleCurrent: boolean } {
+  const trimmedCurrent = (current ?? '').trim();
+  const trimmedDefault = (defaultModel ?? '').trim();
+  const available = [...(textModels ?? [])];
+  const fallbackLabel =
+    trimmedDefault.length > 0
+      ? `自动回退默认模型（${trimmedDefault}）`
+      : '自动回退默认模型';
+  const options: VoiceSelectOption[] = [
+    { value: '', label: fallbackLabel, hint: '轻量提示词 + 无/低思考' },
+    ...available.map((name) => ({ value: name, label: name })),
+  ];
+  const staleCurrent = trimmedCurrent.length > 0 && !available.includes(trimmedCurrent);
+  if (staleCurrent) {
+    options.push({
+      value: trimmedCurrent,
+      label: trimmedCurrent,
+      hint: '当前不可用',
+    });
+  }
+  return { options, staleCurrent };
+}
+
 /** 支持的语音供应商协议清单（一期：火山引擎与阿里百炼）。 */
 export const DEFAULT_VOICE_PROTOCOLS = ['volcengine-ark-multimodal', 'dashscope'] as const;
 /** 语音能力角色清单（识别与合成）。 */

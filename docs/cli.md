@@ -48,7 +48,7 @@ axon gateway --help                    # 管理 Gateway 多 Key 凭据（key 子
 
 `setup` 在本地验证并原子写入配置；手工修改 `config.toml` 或相邻 `.env` 后，后续命令执行时会自动重新加载。
 
-`axon setup voice` 直接读写独立 `[voice]` 段与相邻 `.env` 密钥（同时支持交互式 `axon setup` 主菜单中的语音配置目录）：不带写入参数时读取当前脱敏配置；新建供应商支持 `--channel`、`--protocol`（`volcengine-ark-multimodal` / `dashscope`，省略 `--base-url` 与 `--api-key-env` 时自动填入默认值）、`--api-key` / `--clear-api-key`、`--rename-channel`、`--channel-enabled`、`--remove-channel`；语音产品支持 `--model`、`--id`、`--role`（`asr` / `tts`）、`--speaker`、`--rate`、`--remove-model` 与 `--reset`，写入经校验后由受锁原子事务提交，失败自动回滚。
+`axon setup voice` 直接读写独立 `[voice]` 段与相邻 `.env` 密钥（同时支持交互式 `axon setup` 主菜单中的语音配置目录）：不带写入参数时读取当前脱敏配置；前脑快答模型通过 `--front-model <model|none>` 设置或清除（未设置时运行时自动回退到 `agent.default_model`）；新建供应商支持 `--channel`、`--protocol`（`volcengine-ark-multimodal` / `dashscope`，省略 `--base-url` 与 `--api-key-env` 时自动填入默认值）、`--api-key` / `--clear-api-key`、`--rename-channel`、`--channel-enabled`、`--remove-channel`；语音产品支持 `--model`、`--id`、`--role`（`asr` / `tts`）、`--speaker`、`--rate`、`--remove-model` 与 `--reset`，写入经校验后由受锁原子事务提交，失败自动回滚。
 
 ## 3. 扩展与工具生态
 

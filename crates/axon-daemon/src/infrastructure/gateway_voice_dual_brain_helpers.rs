@@ -1,0 +1,157 @@
+//! 语音双脑编排辅助：后台订阅转发、TTS 帧发送、语音信封与会话标识生成。
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use axon_domain::DaemonSessionId;
+use axum::extract::ws::{Message, WebSocket};
+use tokio::sync::mpsc as tokio_mpsc;
+
+use super::super::gateway_voice_frames::StartRequest;
+use super::super::gateway_voice_turn::{SpeakFrame, TurnCompletePlan};
+use super::super::gateway_voice_turn_stream::{TurnSignal, spawn_turn_subscription};
+use super::super::gateway_voice_worker::VoiceWorker;
+use super::BgTaskEvent;
+use crate::application::ExternalEventEnvelope;
+use crate::infrastructure::gateway_kernel::{GatewayContext, GatewayKernelError};
+
+/// 语音与文本共用 `desktop` 渠道（INV-13：不新增渠道）。
+const VOICE_CHANNEL: &str = "desktop";
+/// 语音事件的存活上限：超过这个时长的转写不再进入 turn。
+const VOICE_EVENT_TTL_MS: u64 = 60_000;
+
+pub(super) fn spawn_bg_subscription(
+    context: GatewayContext,
+    workspace_id: String,
+    interaction_id: String,
+    epoch: u32,
+    bg_tx: tokio_mpsc::Sender<BgTaskEvent>,
+    stop: Arc<AtomicBool>,
+) {
+    let (sig_tx, mut sig_rx) = tokio_mpsc::channel(64);
+    let iid_for_sub = interaction_id.clone();
+    spawn_turn_subscription(context, workspace_id, iid_for_sub, epoch, sig_tx, stop);
+    tokio::spawn(async move {
+        while let Some(signal) = sig_rx.recv().await {
+            let terminal = matches!(
+                signal,
+                TurnSignal::Completed { .. } | TurnSignal::Closed { .. }
+            );
+            if bg_tx
+                .send(BgTaskEvent {
+                    interaction_id: interaction_id.clone(),
+                    signal,
+                })
+                .await
+                .is_err()
+            {
+                break;
+            }
+            if terminal {
+                break;
+            }
+        }
+    });
+}
+
+pub(in crate::infrastructure::gateway_http) fn send_speaks(
+    worker: Option<&Arc<VoiceWorker>>,
+    speaks: &[SpeakFrame],
+) {
+    let Some(worker) = worker else {
+        return;
+    };
+    for speak in speaks {
+        worker.speak(&speak.turn_id, speak.epoch, speak.seq, &speak.text);
+    }
+}
+
+pub(in crate::infrastructure::gateway_http) fn apply_turn_complete_plan(
+    plan: TurnCompletePlan,
+    worker: Option<&Arc<VoiceWorker>>,
+    subscription: &mut Option<Arc<AtomicBool>>,
+) -> Vec<String> {
+    send_speaks(worker, &plan.speaks);
+    if let Some(stop) = subscription.take() {
+        stop.store(true, Ordering::Relaxed);
+    }
+    if let Some(epoch) = plan.finish_speak_epoch {
+        if let Some(worker) = worker {
+            worker.finish_speak(epoch);
+        }
+        return Vec::new();
+    }
+    plan.stop
+        .map(|stop| vec![super::super::gateway_voice_turn::stop_audio_json(&stop)])
+        .unwrap_or_default()
+}
+
+pub(super) async fn send_json(socket: &mut WebSocket, json: String) {
+    let _ = socket.send(Message::Text(json.into())).await;
+}
+
+/// 语音转写提交到既有外部事件端口；渠道、车道键与文本入口一致（INV-1/INV-13）。
+pub(in crate::infrastructure::gateway_http) fn voice_envelope(
+    request: &StartRequest,
+    connection_session_id: &str,
+    seq: u32,
+    content: &str,
+) -> ExternalEventEnvelope {
+    let now_ms = system_now_ms();
+    ExternalEventEnvelope {
+        client: Some("voice".to_owned()),
+        source_channel: VOICE_CHANNEL.to_owned(),
+        event_id: format!("voice-{connection_session_id}-{seq}"),
+        session_id: Some(DaemonSessionId::new(request.session_id.clone()).expect("语音会话标识")),
+        workspace_id: request.workspace_id.clone(),
+        observed_at_ms: now_ms,
+        expires_at_ms: now_ms.saturating_add(VOICE_EVENT_TTL_MS),
+        content: content.to_owned(),
+        title: None,
+        correlation_key: None,
+        reply_channel: VOICE_CHANNEL.to_owned(),
+        reply_destination: request.reply_destination.clone(),
+        attachments: Vec::new(),
+        model: request.model.clone(),
+        reasoning_effort: request.reasoning_effort.clone(),
+        voice: true,
+    }
+}
+
+/// 网关拒绝原因的中文稳定说法；不把内部错误原文透给客户端。
+pub(in crate::infrastructure::gateway_http) fn reject_reason(
+    error: &GatewayKernelError,
+) -> &'static str {
+    match error {
+        GatewayKernelError::Ingress(_) | GatewayKernelError::IngressRejected { .. } => {
+            "事件被网关拒绝"
+        }
+        GatewayKernelError::NotFound(_) => "目标不存在",
+        GatewayKernelError::InvalidQuery(_) => "请求参数不合法",
+        GatewayKernelError::Preparation(_) => "事件预处理失败",
+        GatewayKernelError::InvalidLifecycle(_) => "网关正在停止",
+        GatewayKernelError::ConnectionLimitReached(_) => "网关繁忙",
+        GatewayKernelError::Adapter { .. }
+        | GatewayKernelError::DuplicateAdapter(_)
+        | GatewayKernelError::EmptyAdapterId => "网关内部错误",
+    }
+}
+
+pub(in crate::infrastructure::gateway_http) fn new_session_id() -> String {
+    format!(
+        "ws-{}",
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|duration| duration.as_nanos())
+            .unwrap_or(0)
+    )
+}
+
+fn system_now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |duration| {
+            u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
+        })
+}

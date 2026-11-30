@@ -103,6 +103,7 @@ impl Fixture {
                 action_lease_duration_ms: ACTION_LEASE_DURATION_MS,
                 stream_bridge: Arc::new(EventStreamBridge::new()),
                 host_generation: None,
+                host: None,
             },
             GatewayEventOptions::new(Arc::clone(&self.providers), self.data_root.clone())
                 .with_waker(self.waker()),
@@ -149,6 +150,7 @@ impl Fixture {
             attachments: Vec::new(),
             model: None,
             reasoning_effort: None,
+            voice: false,
         }
     }
 }

@@ -8,6 +8,7 @@ import {
   toVoiceChannelInput,
   toVoiceModelInput,
   validateVoiceChannelDraft,
+  voiceFrontModelOptions,
   voiceProtocolOptions,
   voiceRoleOptions,
 } from '../src/components/settings/voiceOptions.ts';
@@ -152,4 +153,20 @@ test('DTO 转 Input 保持字段完整并钳制最小权重为 1', () => {
   assert.equal(modelInput.name, 'qwen-tts');
   assert.equal(modelInput.speechRate, 15);
   assert.equal(modelInput.weight, 1);
+});
+
+test('语音前台模型候选项包含自动回退默认模型及失效值保留提示', () => {
+  const normal = voiceFrontModelOptions('', ['qwen-flash', 'gpt-5.4'], 'gpt-5.4');
+  assert.equal(normal.staleCurrent, false);
+  assert.equal(normal.options[0].value, '');
+  assert.match(normal.options[0].label, /自动回退默认模型.*gpt-5\.4/);
+  assert.deepEqual(
+    normal.options.slice(1).map((item) => item.value),
+    ['qwen-flash', 'gpt-5.4'],
+  );
+
+  const stale = voiceFrontModelOptions('removed-fast', ['qwen-flash'], 'qwen-flash');
+  assert.equal(stale.staleCurrent, true);
+  assert.equal(stale.options[stale.options.length - 1].value, 'removed-fast');
+  assert.equal(stale.options[stale.options.length - 1].hint, '当前不可用');
 });

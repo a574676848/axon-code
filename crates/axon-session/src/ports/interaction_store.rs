@@ -147,6 +147,15 @@ pub trait InteractionStore: Send + Sync {
         terminal_kind: DispatchTerminalKind,
         now_ms: u64,
     ) -> Result<(), InteractionStoreError>;
+
+    /// 追加一条直接进入已理解终态的轻量会话交互（如语音前脑对话气泡），不创建 `work_items`。
+    ///
+    /// 若同一来源键已存在，返回 `Ok(false)`；首次写入返回 `Ok(true)`。
+    fn append_settled_interaction(
+        &self,
+        interaction: &InteractionRecord,
+        now_ms: u64,
+    ) -> Result<bool, InteractionStoreError>;
 }
 
 /// 派发轮的终态：与正常入站轮的终态同名，但落在另一个位置。

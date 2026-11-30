@@ -17,7 +17,26 @@ pub(crate) fn validate_config(config: &AxonConfig) -> AxonResult<()> {
     validate_providers(&config.providers)?;
     validate_models(&config.providers, &config.models)?;
     validate_memory_embedding(&config.memory, &config.providers, &config.models)?;
+    validate_voice_front_model(config)?;
     crate::voice::validate_voice(&config.voice)
+}
+
+fn validate_voice_front_model(config: &AxonConfig) -> AxonResult<()> {
+    let Some(front_model) = config.voice.normalized_front_model() else {
+        return Ok(());
+    };
+    if config.models.is_empty() {
+        return Ok(());
+    }
+    let matched = config.models.iter().find(|model| {
+        !model.supports_embedding && (model.name == front_model || model.id == front_model)
+    });
+    if matched.is_some() {
+        return Ok(());
+    }
+    Err(AxonError::config_invalid(
+        "voice.front_model 必须引用已配置的非向量对话模型",
+    ))
 }
 
 fn validate_agent(agent: &AgentConfig) -> AxonResult<()> {
