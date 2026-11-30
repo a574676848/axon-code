@@ -243,7 +243,7 @@ fn running_turn_keeps_the_page_facts_without_a_wider_window() {
     }
 
     let ids = [projected.as_str(), logged.as_str(), running.as_str()];
-    let facts = page_facts(&fixture.root, &fixture.session_id, &ids);
+    let facts = page_facts(&fixture.root, &fixture.session_id, &ids, &settled_of(&ids));
 
     assert_eq!(
         facts.answers.get(&projected).map(String::as_str),
@@ -278,7 +278,13 @@ fn running_turn_keeps_the_page_facts_without_a_wider_window() {
      * 尾扫窗口压到 0：逐轮答案与读数必须一条不少，它们只能来自按交互定向补帧，
      * 与尾扫窗口的宽度无关。这条会话本来就没有计划帧，因此计划快照照旧为空。
      */
-    let no_window = page_facts_within(&fixture.root, &fixture.session_id, &ids, 0);
+    let no_window = page_facts_within(
+        &fixture.root,
+        &fixture.session_id,
+        &ids,
+        &settled_of(&ids),
+        0,
+    );
     assert!(
         no_window.plan.is_none(),
         "这条会话没有计划帧，计划快照恒为空"
@@ -317,6 +323,15 @@ fn append_plan_update(fixture: &mut Fixture, interaction_id: &str, title: &str) 
     );
 }
 
+/// 测试用的已收口集合：除最后一轮外都视为已收口。
+///
+/// 与生产同源：控制面记录里 `understood` 的才是已收口，页内最后一轮常常还在跑。
+fn settled_of<'a>(ids: &[&'a str]) -> std::collections::HashSet<&'a str> {
+    ids.iter()
+        .copied()
+        .take(ids.len().saturating_sub(1))
+        .collect()
+}
 /// 落一条作业启动事件。
 fn append_job_started(fixture: &mut Fixture, job_id: &str, kind: &str, started_at_ms: u64) {
     fixture.append_session_level(
@@ -417,7 +432,7 @@ fn session_facts_come_from_the_projection_however_far_behind_the_tail_window() {
     fixture.append_completed(&tail, "尾部结论", 500);
 
     let ids = [projected.as_str(), tail.as_str()];
-    let facts = page_facts(&fixture.root, &fixture.session_id, &ids);
+    let facts = page_facts(&fixture.root, &fixture.session_id, &ids, &settled_of(&ids));
 
     assert_eq!(
         facts.plan.as_ref().map(|plan| plan.title.as_str()),
@@ -446,7 +461,13 @@ fn missing_session_facts_fall_back_to_the_bounded_tail_scan() {
     append_job_started(&mut fixture, "job-9", "subagent", 2_500);
     append_job_completed(&mut fixture, "job-9", "timeout", 9_000, 124);
 
-    let facts = page_facts(&fixture.root, &fixture.session_id, &[projected.as_str()]);
+    let ids_one = [projected.as_str()];
+    let facts = page_facts(
+        &fixture.root,
+        &fixture.session_id,
+        &ids_one,
+        &settled_of(&ids_one),
+    );
     assert_eq!(
         facts.plan.as_ref().map(|plan| plan.title.as_str()),
         Some("回源的计划"),
@@ -519,25 +540,30 @@ fn session_usage_reads_the_log_only_while_the_projection_lags() {
 }
 
 /// 投影覆盖判据：全部齐了才跳过会话级尾窗，缺一轮就回落。
+/// 投影覆盖判据：已收口的轮次全齐才算覆盖，在途轮次不算缺口。
 ///
-/// 判据保守是刻意的：少扫一次只是快一点，漏一轮是缺陷。
+/// 判据保守的边界只在「已收口」这一侧：少扫一次只是快一点，漏一轮是缺陷。
 #[test]
-fn the_page_counts_as_covered_only_when_every_turn_has_text_and_readings() {
+fn the_page_counts_as_covered_only_when_every_settled_turn_has_text_and_readings() {
     use super::event_repair::page_covered_by_projection;
+
+    fn settled<'a>(ids: &[&'a str]) -> std::collections::HashSet<&'a str> {
+        ids.iter().copied().collect()
+    }
 
     let mut facts = super::PageFacts::default();
     assert!(
-        !page_covered_by_projection(&["i1"], &facts),
+        !page_covered_by_projection(&["i1"], &settled(&["i1"]), &facts),
         "空投影不得算覆盖"
     );
     assert!(
-        !page_covered_by_projection(&[], &facts),
+        !page_covered_by_projection(&[], &settled(&[]), &facts),
         "没有轮次的页不得算覆盖"
     );
 
     facts.answers.insert("i1".to_owned(), "答案".to_owned());
     assert!(
-        !page_covered_by_projection(&["i1"], &facts),
+        !page_covered_by_projection(&["i1"], &settled(&["i1"]), &facts),
         "只有正文没有读数不得算覆盖"
     );
 
@@ -545,11 +571,19 @@ fn the_page_counts_as_covered_only_when_every_turn_has_text_and_readings() {
         .readings
         .insert("i1".to_owned(), super::TurnReadings::default());
     assert!(
-        page_covered_by_projection(&["i1"], &facts),
+        page_covered_by_projection(&["i1"], &settled(&["i1"]), &facts),
         "正文与读数齐了才算覆盖"
     );
+    /*
+     * 在途轮次不算缺口：它本来就还没有收口正文与读数。不这样放宽，运行中的会话每次读
+     * 都要退回整段尾扫；缺失的那一轮仍由定向补帧按轮去补，那是逐轮有界读取。
+     */
     assert!(
-        !page_covered_by_projection(&["i1", "i2"], &facts),
-        "页里只要有一轮没齐就不得算覆盖"
+        page_covered_by_projection(&["i1", "inflight"], &settled(&["i1"]), &facts),
+        "已收口轮次齐了即可覆盖，在途轮次不算缺口"
+    );
+    assert!(
+        !page_covered_by_projection(&["i1", "i2"], &settled(&["i1", "i2"]), &facts),
+        "已收口轮次里任何一轮没齐都不得算覆盖"
     );
 }

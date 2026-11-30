@@ -169,8 +169,17 @@ fn build_page(
         .iter()
         .map(|record| record.interaction_id.as_str())
         .collect();
+    /*
+     * 已收口的轮次：只有它们必须有正文与读数。在途轮次天然还没有收口事实，拿它们当缺口
+     * 会让运行中的会话每次都退回整段尾扫，这一份判定因此由控制面记录给出，不靠猜。
+     */
+    let settled: std::collections::HashSet<&str> = records
+        .iter()
+        .filter(|record| record.status == InteractionStatus::Understood)
+        .map(|record| record.interaction_id.as_str())
+        .collect();
     // 逐轮事实（读数、最终正文、动作摘要）来自同一次有界的尾部读取：代价与会话总长度无关。
-    let facts = session_readings::page_facts(axon_root, session_id, &interaction_ids);
+    let facts = session_readings::page_facts(axon_root, session_id, &interaction_ids, &settled);
     let interactions: Vec<InteractionView> = records
         .iter()
         .filter_map(|record| {

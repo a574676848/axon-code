@@ -150,11 +150,13 @@ pub(super) fn page_facts(
     axon_root: &Path,
     session_id: &str,
     interaction_ids: &[&str],
+    settled: &std::collections::HashSet<&str>,
 ) -> PageFacts {
     page_facts_within(
         axon_root,
         session_id,
         interaction_ids,
+        settled,
         SESSION_TAIL_MAX_FRAMES,
     )
 }
@@ -167,6 +169,7 @@ fn page_facts_within(
     axon_root: &Path,
     session_id: &str,
     interaction_ids: &[&str],
+    settled: &std::collections::HashSet<&str>,
     tail_frames: usize,
 ) -> PageFacts {
     let mut facts = PageFacts::default();
@@ -215,6 +218,7 @@ fn page_facts_within(
             session_id,
             &path,
             interaction_ids,
+            settled,
             tail_frames,
             &mut facts,
         );
