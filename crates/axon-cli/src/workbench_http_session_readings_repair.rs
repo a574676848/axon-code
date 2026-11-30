@@ -39,21 +39,29 @@ pub(super) fn fill(
     facts: &mut PageFacts,
 ) {
     let wanted: HashSet<&str> = interaction_ids.iter().copied().collect();
-    let mut tail_plan: Option<SessionPlanFact> = None;
-    let mut tail_jobs: Vec<SessionJobFact> = Vec::new();
-    collect_tail_window(
-        path,
-        tail_frames,
-        &wanted,
-        facts,
-        &mut tail_plan,
-        &mut tail_jobs,
-    );
     /*
      * 会话级事实的权威来源是投影：一次主键查加一次按会话的区间查，代价与会话跑了多久无关。
      * 只有投影落后、或投影里一条都没有时才回源日志，而且回源窗口有界。
      */
-    match projected_session_facts(axon_root, session_id) {
+    let projected = projected_session_facts(axon_root, session_id);
+    /*
+     * 尾窗的两个产物（页内逐轮事实、会话级事实兜底）都已由投影给出时，扫这一段纯属重复
+     * 劳动：一页冷开最贵的那一项就是它。页内有任何一轮缺正文或缺读数时照旧扫，宁慢不缺。
+     */
+    let covered = projected.is_some() && page_covered_by_projection(interaction_ids, facts);
+    let mut tail_plan: Option<SessionPlanFact> = None;
+    let mut tail_jobs: Vec<SessionJobFact> = Vec::new();
+    if !covered {
+        collect_tail_window(
+            path,
+            tail_frames,
+            &wanted,
+            facts,
+            &mut tail_plan,
+            &mut tail_jobs,
+        );
+    }
+    match projected {
         Some((plan, jobs)) => {
             facts.plan = plan;
             facts.jobs = jobs;
@@ -62,6 +70,18 @@ pub(super) fn fill(
     }
     absorb_fallback(&mut facts.plan, &mut facts.jobs, tail_plan, tail_jobs);
     collect_directed(axon_root, path, interaction_ids, facts);
+}
+
+/// 投影是否已经覆盖这一页：每一轮都既有最终正文、又有逐轮读数。
+///
+/// 判据刻意保守：在途轮次没有收口正文，缺读数的老记录也没有读数，它们都会让这一页回落
+/// 到尾窗。少扫一次是收益，漏一轮是缺陷，两者不对称，因此取「全部齐了才算覆盖」。
+pub(super) fn page_covered_by_projection(interaction_ids: &[&str], facts: &PageFacts) -> bool {
+    !interaction_ids.is_empty()
+        && interaction_ids.iter().all(|interaction_id| {
+            facts.answers.contains_key(*interaction_id)
+                && facts.readings.contains_key(*interaction_id)
+        })
 }
 
 /// 会话级事实的投影读法；投影落后或一条行都没有时返回 `None`，由调用方回源日志。

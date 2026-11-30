@@ -517,3 +517,39 @@ fn session_usage_reads_the_log_only_while_the_projection_lags() {
         Some(900)
     );
 }
+
+/// 投影覆盖判据：全部齐了才跳过会话级尾窗，缺一轮就回落。
+///
+/// 判据保守是刻意的：少扫一次只是快一点，漏一轮是缺陷。
+#[test]
+fn the_page_counts_as_covered_only_when_every_turn_has_text_and_readings() {
+    use super::event_repair::page_covered_by_projection;
+
+    let mut facts = super::PageFacts::default();
+    assert!(
+        !page_covered_by_projection(&["i1"], &facts),
+        "空投影不得算覆盖"
+    );
+    assert!(
+        !page_covered_by_projection(&[], &facts),
+        "没有轮次的页不得算覆盖"
+    );
+
+    facts.answers.insert("i1".to_owned(), "答案".to_owned());
+    assert!(
+        !page_covered_by_projection(&["i1"], &facts),
+        "只有正文没有读数不得算覆盖"
+    );
+
+    facts
+        .readings
+        .insert("i1".to_owned(), super::TurnReadings::default());
+    assert!(
+        page_covered_by_projection(&["i1"], &facts),
+        "正文与读数齐了才算覆盖"
+    );
+    assert!(
+        !page_covered_by_projection(&["i1", "i2"], &facts),
+        "页里只要有一轮没齐就不得算覆盖"
+    );
+}
