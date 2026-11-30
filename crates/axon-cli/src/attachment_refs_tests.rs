@@ -6,6 +6,8 @@ use std::{
     time::{Duration, UNIX_EPOCH},
 };
 
+use super::scan::THREAD_BODY_DIR_NAME;
+use super::sweep_impl::{BLOB_DIR_NAME, DAY_MS, SWEEP_INTERVAL_MS, TRASH_DIR_NAME};
 use super::*;
 
 const NOW_MS: u64 = 1_000_000_000_000;

@@ -185,42 +185,6 @@ pub(super) fn tool_receipt_mirror(
     })
 }
 
-/// 收口时把本轮附件引用登记进附件账本。
-///
-/// 只在收口成功后调用：历史没落盘就没有引用可登记。登记失败只记警告并按「不可回收」处理，
-/// 绝不因为附件账本出问题就让一轮正常收口失败。
-fn record_attachment_refs(record: &RunSessionRecord) {
-    let shas = record
-        .local_images
-        .iter()
-        .filter_map(|image| image.archive_ref.as_deref())
-        .chain(
-            record
-                .local_files
-                .iter()
-                .filter_map(|file| file.archive_ref.as_deref()),
-        )
-        .filter_map(crate::attachment_refs::archive_sha)
-        .map(str::to_owned)
-        .collect::<Vec<_>>();
-    if shas.is_empty() {
-        return;
-    }
-    let Some(archive_root) = axon_agent_runtime::default_attachment_archive_root() else {
-        return;
-    };
-    let owners = [record.session_id.as_str(), record.thread_id.as_str()];
-    if let Err(error) = crate::attachment_refs::record_turn_refs(&archive_root, &owners, &shas) {
-        // 登记失败通常是库被并行写入锁住：落一个不完整标记，让下一次清扫先按全量历史
-        // 补偿回填，补齐之前一个文件都不删。只警告，不阻断收口。
-        crate::attachment_refs::mark_refs_incomplete(&archive_root);
-        axon_logger::warning(&format!(
-            "附件引用登记失败，已标记账本待补偿: session={} error={error}",
-            record.session_id
-        ));
-    }
-}
-
 /// 将一次完成的 run 写入统一 Thread 事件流。
 ///
 /// 采样覆盖整次收口（读整份 thread + 增量落盘）：这是每轮固定发生的 O(语料) 成本，
@@ -238,7 +202,18 @@ pub(super) fn mirror_session_to_thread(
         super::run_thread_facts::record_turn_facts(config_path, record, *sequence);
     }
     if result.is_ok() {
-        record_attachment_refs(record);
+        let archive_refs = record
+            .local_images
+            .iter()
+            .filter_map(|image| image.archive_ref.as_deref())
+            .chain(
+                record
+                    .local_files
+                    .iter()
+                    .filter_map(|file| file.archive_ref.as_deref()),
+            )
+            .collect::<Vec<_>>();
+        crate::attachment_refs::record_turn(&record.session_id, &record.thread_id, &archive_refs);
     }
     if let Ok(root) = resolved_axon_root(config_path) {
         crate::runtime_thread_io_metrics::record(
