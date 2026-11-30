@@ -31,7 +31,14 @@ param(
   [int]$Seconds = 30,
   [string]$Gateway = 'http://127.0.0.1:3143',
   [string]$Prompt = 'reply with the single word OK',
-  [string]$Session = ''
+  [string]$Session = '',
+  # 观察运行中的会话（而不是「最近一条有历史的会话」）。
+  #
+  # 为什么需要它：`axon run` 每次都会新建会话，默认观察的那条因此是**空闲**的，读路径会
+  # 命中索引页缓存，测出来的是缓存命中的数字。要量「一边在写一边在读」的真实代价，必须
+  # 把观测目标换成正在跑的那一条：本开关每个窗口都从会话清单里挑最近在跑的会话，
+  # 配合 `-Session <id>` 可以把观测钉在某条既有大会话上（用 `axon run --session` 压它）。
+  [switch]$TargetRunning
 )
 
 $ErrorActionPreference = 'Stop'
@@ -72,6 +79,9 @@ function Format-Bucket {
     ($array | Measure-Object -Maximum).Maximum)
 }
 
+# `-Session` 是否由调用方显式给出：没给时 `-TargetRunning` 允许挑任意在跑的会话。
+$sessionGiven = $PSBoundParameters.ContainsKey('Session') -and [bool]$Session
+
 $token = Resolve-Token
 $axon = Resolve-AxonCommand
 $api = "$($Gateway.TrimEnd('/'))/api/v1"
@@ -83,7 +93,7 @@ if (-not $Session) {
   if (-not $Session) { throw '没有可观察的会话：请先用 axon run 建一条会话' }
 }
 
-Write-Output "version=$version gateway=$Gateway runs=$Runs seconds=$Seconds session=$Session"
+Write-Output "version=$version gateway=$Gateway runs=$Runs seconds=$Seconds session=$(if ($Session) { $Session } else { '(每个窗口取最近一条)' }) targetRunning=$TargetRunning"
 
 $endpoints = @('sessions', 'interactions', 'jobs', 'live')
 $buckets = @{}
@@ -99,19 +109,37 @@ $walls = New-Object System.Collections.Generic.List[double]
 $activeWindows = 0
 $droppedWindows = 0
 $atLeastRunsWindows = 0
+$runningTargetWindows = 0
 $elapsed = [System.Diagnostics.Stopwatch]::StartNew()
 while ($elapsed.Elapsed.TotalSeconds -lt $Seconds) {
   $state = (& curl.exe -s -H "Authorization: Bearer $token" "$api/sessions") | ConvertFrom-Json
   $running = ($state.sessions | Where-Object { $_.running }).Count
   if ($running -ge 1) {
+    # 观测目标：给了 -Session 就用它，否则默认取清单第一条（最近活跃）；-TargetRunning
+    # 要求目标本身在跑，因此从在跑的会话里按最近活动取一条，一条都没有就跳过本窗口。
+    $observed = $Session
+    $observedRunning = $false
+    if ($TargetRunning) {
+      $pick = $state.sessions |
+        Where-Object { $_.running -and (-not $sessionGiven -or $_.sessionId -eq $Session) } |
+        Sort-Object lastActivityAtMs -Descending |
+        Select-Object -First 1
+      if ($null -eq $pick) {
+        $droppedWindows++
+        Start-Sleep -Milliseconds 350
+        continue
+      }
+      $observed = $pick.sessionId
+      $observedRunning = $true
+    }
     $wall = [System.Diagnostics.Stopwatch]::StartNew()
     # curl 的 -w 按传输完成顺序输出，因此每行带 url_effective，按 URL 归桶而不是按下标。
     $perCall = & curl.exe -s -o NUL -o NUL -o NUL -o NUL -w "%{url_effective} %{time_total}`n" --parallel --parallel-max 4 `
       -H "Authorization: Bearer $token" `
       "$api/sessions" `
-      "$api/sessions/$Session/interactions" `
-      "$api/sessions/$Session/jobs" `
-      "$api/sessions/$Session/live"
+      "$api/sessions/$observed/interactions" `
+      "$api/sessions/$observed/jobs" `
+      "$api/sessions/$observed/live"
     $wall.Stop()
     $walls.Add($wall.Elapsed.TotalMilliseconds)
     $sample = @{}
@@ -122,7 +150,7 @@ while ($elapsed.Elapsed.TotalSeconds -lt $Seconds) {
     }
     $resolved = 0
     foreach ($name in $endpoints) {
-      $key = if ($name -eq 'sessions') { "$api/sessions" } else { "$api/sessions/$Session/$name" }
+      $key = if ($name -eq 'sessions') { "$api/sessions" } else { "$api/sessions/$observed/$name" }
       if ($sample.ContainsKey($key)) {
         $buckets[$name].Add($sample[$key])
         $resolved++
@@ -130,6 +158,7 @@ while ($elapsed.Elapsed.TotalSeconds -lt $Seconds) {
     }
     if ($resolved -ne $endpoints.Count) { $droppedWindows++ }
     if ($running -ge $Runs) { $atLeastRunsWindows++ }
+    if ($observedRunning) { $runningTargetWindows++ }
     $activeWindows++
   }
   if ((Get-Job -State Running).Count -eq 0 -and $activeWindows -gt 0) { break }
@@ -144,10 +173,11 @@ if ($wallArray.Count -eq 0) {
   exit 1
 }
 
-Write-Output ("active_windows={0} dropped_windows={1} at_least_runs_running={2} wall_p50={3:N1}ms wall_p95={4:N1}ms wall_max={5:N1}ms" -f `
+Write-Output ("active_windows={0} dropped_windows={1} at_least_runs_running={2} observed_running={3} wall_p50={4:N1}ms wall_p95={5:N1}ms wall_max={6:N1}ms" -f `
   $activeWindows,
   $droppedWindows,
   $atLeastRunsWindows,
+  $runningTargetWindows,
   (Measure-Percentile $wallArray 0.5),
   (Measure-Percentile $wallArray 0.95),
   ($wallArray | Measure-Object -Maximum).Maximum)
