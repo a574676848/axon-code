@@ -371,6 +371,19 @@ fn pad_beyond_the_tail_window(fixture: &mut Fixture, interaction_id: &str) {
     }
 }
 
+/// 会话级事实投影的水位：写路径把事实与水位放在同一次提交里，种子路径也必须成对写入。
+fn seed_facts_watermark(fixture: &Fixture) {
+    fixture
+        .store
+        .with_read_connection(|connection| {
+            connection.execute(
+                "INSERT INTO projection_state (session_id, last_projected_seq, updated_at_ms) VALUES (?1, 1, 1) ON CONFLICT(session_id) DO UPDATE SET last_projected_seq = 1",
+                rusqlite::params![fixture.session_id],
+            )
+        })
+        .expect("写入投影水位");
+}
+
 /// 落一行会话级计划快照投影。
 fn seed_plan_projection(fixture: &Fixture, title: &str) {
     let steps = serde_json::json!([{ "step": "第一步", "status": "completed" }]);
@@ -388,6 +401,7 @@ fn seed_plan_projection(fixture: &Fixture, title: &str) {
             )
         })
         .expect("写入计划投影");
+    seed_facts_watermark(fixture);
 }
 
 /// 落一行会话级作业投影。
@@ -416,6 +430,7 @@ fn seed_job_projection(
             )
         })
         .expect("写入作业投影");
+    seed_facts_watermark(fixture);
 }
 
 /// 计划与作业由会话级事实投影给全：离尾部再远也不丢，且不再扫事件日志。
@@ -585,5 +600,37 @@ fn the_page_counts_as_covered_only_when_every_settled_turn_has_text_and_readings
     assert!(
         !page_covered_by_projection(&["i1", "i2"], &settled(&["i1", "i2"]), &facts),
         "已收口轮次里任何一轮没齐都不得算覆盖"
+    );
+}
+
+/// 回源下界：投影水位之前的帧不得被回读，水位之后的照旧补。
+///
+/// 这条是目标项「回源只补水位之后」的可执行验收：同一个日志文件，给了水位就只看水位之后，
+/// 不给水位才整窗扫。运行中的会话每批事件都会让投影短暂落后，靠这条把「每次固定扫一个
+/// 窗口」降到「扫刚写进去的那几十帧」。
+#[test]
+fn the_bounded_fallback_stops_at_the_projection_watermark() {
+    let mut fixture = Fixture::new();
+    let interaction = fixture.append_interaction("水位之前的轮次");
+    append_plan_update(&mut fixture, &interaction, "水位之前的计划");
+    for _ in 0..4 {
+        fixture.append_running_frame(&interaction);
+    }
+    let session = axon_domain::DaemonSessionId::new(fixture.session_id.clone()).expect("会话标识");
+    let path = fixture.store.event_log(&session).path();
+
+    // 给了水位：水位之前的计划读不到（它已经由投影负责）。
+    let mut bounded_plan = None;
+    let mut bounded_jobs = Vec::new();
+    super::event_repair::collect_session_facts(&path, &mut bounded_plan, &mut bounded_jobs, 3);
+    assert!(bounded_plan.is_none(), "有下界时不得回读水位之前的计划");
+
+    // 不给水位：同一份日志必须能读到它，证明上面的空不是「日志里本来没有」。
+    let mut full_plan = None;
+    let mut full_jobs = Vec::new();
+    super::event_repair::collect_session_facts(&path, &mut full_plan, &mut full_jobs, 0);
+    assert!(
+        full_plan.is_some(),
+        "没有下界时同一份日志必须能读到这份计划"
     );
 }

@@ -42,15 +42,16 @@ pub(super) fn fill(
     let wanted: HashSet<&str> = interaction_ids.iter().copied().collect();
     /*
      * 会话级事实的权威来源是投影：一次主键查加一次按会话的区间查，代价与会话跑了多久无关。
-     * 只有投影落后、或投影里一条都没有时才回源日志，而且回源窗口有界。
+     * 投影落后时不整体回源，只补它水位之后的那一段：运行中的会话每批事件都会让投影短暂
+     * 落后，这条把「每次固定扫一个窗口」降到「扫刚写进去的几十帧」。
      */
     let projected = projected_session_facts(axon_root, session_id);
     /*
      * 尾窗的两个产物（页内逐轮事实、会话级事实兜底）都已由投影给出时，扫这一段纯属重复
      * 劳动：一页冷开最贵的那一项就是它。页内有任何一轮缺正文或缺读数时照旧扫，宁慢不缺。
      */
-    let covered =
-        projected.is_some() && page_covered_by_projection(interaction_ids, settled, facts);
+    let covered = projected.as_ref().is_some_and(|facts| facts.current)
+        && page_covered_by_projection(interaction_ids, settled, facts);
     let mut tail_plan: Option<SessionPlanFact> = None;
     let mut tail_jobs: Vec<SessionJobFact> = Vec::new();
     if !covered {
@@ -64,11 +65,23 @@ pub(super) fn fill(
         );
     }
     match projected {
-        Some((plan, jobs)) => {
-            facts.plan = plan;
-            facts.jobs = jobs;
+        Some(projected) => {
+            facts.plan = projected.plan;
+            facts.jobs = projected.jobs;
+            if !projected.current {
+                // 只补水位之后：扫描量正比于落后多少，而不是固定窗口宽度。
+                let mut suffix_plan: Option<SessionPlanFact> = None;
+                let mut suffix_jobs: Vec<SessionJobFact> = Vec::new();
+                collect_session_facts(
+                    path,
+                    &mut suffix_plan,
+                    &mut suffix_jobs,
+                    projected.watermark,
+                );
+                merge_suffix(facts, suffix_plan, suffix_jobs);
+            }
         }
-        None => collect_session_facts(path, &mut facts.plan, &mut facts.jobs),
+        None => collect_session_facts(path, &mut facts.plan, &mut facts.jobs, 0),
     }
     absorb_fallback(&mut facts.plan, &mut facts.jobs, tail_plan, tail_jobs);
     collect_directed(axon_root, path, interaction_ids, facts);
@@ -96,28 +109,66 @@ pub(super) fn page_covered_by_projection(
         })
 }
 
-/// 会话级事实的投影读法；投影落后或一条行都没有时返回 `None`，由调用方回源日志。
-fn projected_session_facts(
-    axon_root: &Path,
-    session_id: &str,
-) -> Option<(Option<SessionPlanFact>, Vec<SessionJobFact>)> {
+/// 会话级事实的投影基线。
+struct ProjectedSessionFacts {
+    plan: Option<SessionPlanFact>,
+    jobs: Vec<SessionJobFact>,
+    /// 已投影到的序号：回源只补它之后的那一段。
+    watermark: u64,
+    /// 投影是否已经追上事件水位。
+    current: bool,
+}
+
+/// 会话级事实的投影读法；会话行读不出来时返回 `None`，由调用方整体回源日志。
+///
+/// 投影落后时**不整体回源**，而是带着水位返回：调用方只需补水位之后的那一段，扫描量正比于
+/// 「落后多少」。运行中的会话每批事件都会让投影短暂落后，正是这条把它从「每次固定扫一个
+/// 窗口」变成「扫刚写进去的几十帧」。
+fn projected_session_facts(axon_root: &Path, session_id: &str) -> Option<ProjectedSessionFacts> {
     let store = runtime_store(axon_root);
     let id = axon_domain::DaemonSessionId::new(session_id.to_owned()).ok()?;
-    // 投影是异步的：写返回后立刻读可能读到上一批，落后时必须回源。
-    if !store.session_facts_are_current(&id).ok()? {
-        return None;
-    }
+    let current = store.session_facts_are_current(&id).ok()?;
     let plan = store.session_plan_of(&id).ok()?;
     let jobs = store.session_jobs_of(&id).ok()?;
     /*
-     * 两类行都空有两种可能：这条会话确实没有计划与作业，或这一份库还没补回填。
-     * 前者白花一次有界尾扫（毫秒级），后者若当成「没有」就把计划坞悄悄丢了，
-     * 因此一律回源。
+     * 没有水位行就整体回源：既可能是这一份库还没投影过，也可能水位行与事实行不一致。
+     * 两种情况下都找不到「从哪儿补起」的界，按整窗扫是唯一正确的选择。
      */
-    if plan.is_none() && jobs.is_empty() {
+    let watermark = store.session_facts_watermark(&id).ok().flatten()?;
+    /*
+     * 水位与两类行都空：要么这条会话确实没有计划与作业，要么这一份库还没补回填。
+     * 前者白花一次有界尾扫，后者若当成「没有」就把计划坞悄悄丢了，因此一律整体回源。
+     */
+    if plan.is_none() && jobs.is_empty() && watermark == 0 {
         return None;
     }
-    Some((plan, jobs))
+    Some(ProjectedSessionFacts {
+        plan,
+        jobs,
+        watermark,
+        current,
+    })
+}
+
+/// 把水位之后的会话级事实并进基线：水位之后读到的更新，因此以它们为准。
+fn merge_suffix(
+    facts: &mut PageFacts,
+    suffix_plan: Option<SessionPlanFact>,
+    suffix_jobs: Vec<SessionJobFact>,
+) {
+    if suffix_plan.is_some() {
+        facts.plan = suffix_plan;
+    }
+    for row in suffix_jobs {
+        match facts
+            .jobs
+            .iter_mut()
+            .find(|known| known.job_id == row.job_id)
+        {
+            Some(known) => *known = row,
+            None => facts.jobs.push(row),
+        }
+    }
 }
 
 /// 尾部窗口：窗口内顺带读到的逐轮事实，外加定向取没给出的会话级事实。
@@ -224,14 +275,22 @@ fn collect_tail_window(
 /// 永远是扫满整个预算，把一次翻页拖成上万帧解压。窗口本身已经是有效上界，提前停止只会
 /// 让代码读起来像是省了事。读失败（索引缺失、帧解码失败）时保留已经拿到的部分，
 /// 不报错，也不清空。
-fn collect_session_facts(
+pub(super) fn collect_session_facts(
     path: &Path,
     plan: &mut Option<SessionPlanFact>,
     jobs: &mut Vec<SessionJobFact>,
+    floor_seq: u64,
 ) {
     let mut started: HashSet<String> = HashSet::new();
     let mut completed: HashSet<String> = HashSet::new();
     let _ = axon_eventlog::read_tail_scan(path, SESSION_FACT_TAIL_FRAMES, |record| {
+        /*
+         * 水位之前的事实已经在投影里了：倒扫到水位就收工，扫描量因此正比于「落后多少」，
+         * 而不是每次都重扫一个固定窗口。水位为 0 表示没有可用水位，按整窗扫。
+         */
+        if floor_seq > 0 && record.sequence <= floor_seq {
+            return false;
+        }
         match record.event_type.as_str() {
             "wire_event" => {
                 // 计划只认最近一条：倒扫里第一次读到的就是最新那一份，不必再往后走。

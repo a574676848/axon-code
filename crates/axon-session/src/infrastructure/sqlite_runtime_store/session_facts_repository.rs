@@ -41,6 +41,23 @@ pub(super) fn is_current(
     projection_covers_session(store, session_id)
 }
 
+/// 会话级事实投影已投影到的序号；没有水位行时为空。
+pub(super) fn watermark_of(
+    store: &SqliteRuntimeStore,
+    session_id: &DaemonSessionId,
+) -> Result<Option<u64>, RuntimeStoreError> {
+    let connection = store.connection()?;
+    let value = connection
+        .query_row(
+            "SELECT last_projected_seq FROM projection_state WHERE session_id = ?1",
+            params![session_id.as_str()],
+            |row| row.get::<_, i64>(0),
+        )
+        .optional()
+        .map_err(|error| RuntimeStoreError::Storage(error.to_string()))?;
+    Ok(value.and_then(|raw| u64::try_from(raw).ok()))
+}
+
 /// 计划快照的主键读。
 fn plan_in(
     connection: &Connection,
@@ -127,6 +144,17 @@ impl SqliteRuntimeStore {
         session_id: &DaemonSessionId,
     ) -> Result<bool, RuntimeStoreError> {
         is_current(self, session_id)
+    }
+
+    /// 会话级事实投影已投影到的序号；没有水位行时为空。
+    ///
+    /// 读路径用它给回源加下界：投影落后时只补水位之后的那一段，扫描量正比于「落后多少」，
+    /// 而不是每次都重扫一个固定窗口。
+    pub fn session_facts_watermark(
+        &self,
+        session_id: &DaemonSessionId,
+    ) -> Result<Option<u64>, RuntimeStoreError> {
+        watermark_of(self, session_id)
     }
 }
 
