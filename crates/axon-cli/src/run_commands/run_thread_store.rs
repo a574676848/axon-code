@@ -211,8 +211,11 @@ fn record_attachment_refs(record: &RunSessionRecord) {
     };
     let owners = [record.session_id.as_str(), record.thread_id.as_str()];
     if let Err(error) = crate::attachment_refs::record_turn_refs(&archive_root, &owners, &shas) {
+        // 登记失败通常是库被并行写入锁住：落一个不完整标记，让下一次清扫先按全量历史
+        // 补偿回填，补齐之前一个文件都不删。只警告，不阻断收口。
+        crate::attachment_refs::mark_refs_incomplete(&archive_root);
         axon_logger::warning(&format!(
-            "附件引用登记失败，本轮附件按不可回收处理: session={} error={error}",
+            "附件引用登记失败，已标记账本待补偿: session={} error={error}",
             record.session_id
         ));
     }

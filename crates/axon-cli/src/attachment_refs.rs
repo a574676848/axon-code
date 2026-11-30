@@ -34,6 +34,10 @@ use rusqlite::{Connection, params_from_iter};
 
 /// 账本文件名，与 `blobs/`、`previews/` 同级。
 const LEDGER_FILE_NAME: &str = "refs.sqlite3";
+/// 登记失败标记：存在即表示账本不完整，清扫前必须先按全量历史补偿回填。
+const INCOMPLETE_MARKER_FILE: &str = ".refs-incomplete";
+/// 回填合并的分批行数：一批一个事务，避免一次超长写事务把并行轮次的登记锁在后面。
+const MERGE_BATCH_ROWS: usize = 500;
 /// 回收站目录名。
 const TRASH_DIR_NAME: &str = "trash";
 /// 内容归档子目录名；与 `AttachmentBlobStore` 同源口径。
@@ -201,7 +205,9 @@ pub(crate) fn sweep(
     }
     outcome.purged = purge_trash(archive_root, now_ms)?;
     let mut connection = open_ledger(archive_root)?;
-    if state_get(&connection, STATE_BACKFILLED)?.is_none() {
+    let incomplete = incomplete_marker_path(archive_root).is_file();
+    let backfilled = state_get(&connection, STATE_BACKFILLED)?.is_some();
+    if incomplete || !backfilled {
         let failed_at = state_get(&connection, STATE_BACKFILL_FAILED)?
             .and_then(|value| value.parse::<u64>().ok())
             .unwrap_or(0);
@@ -213,6 +219,8 @@ pub(crate) fn sweep(
             Ok(rows) => {
                 merge_all(&mut connection, &rows)?;
                 state_set(&connection, STATE_BACKFILLED, now_ms)?;
+                // 账本补齐之后才摘标记：标记还在，清扫就一直不做回收。
+                let _ = fs::remove_file(incomplete_marker_path(archive_root));
                 outcome.backfilled_rows = rows.len();
             }
             Err(error) => {
@@ -238,6 +246,21 @@ pub(crate) fn ledger_path(archive_root: &Path) -> PathBuf {
     archive_root.join(LEDGER_FILE_NAME)
 }
 
+/// 标记账本不完整：有轮次登记失败时由调用方落一个标记文件。
+///
+/// 写文件而不是写库：登记失败的原因通常就是库被锁或不可写，往同一个库写状态必然也失败。
+/// 标记存在期间清扫会先按全量历史补偿回填，成功之前不删除任何文件。
+pub(crate) fn mark_refs_incomplete(archive_root: &Path) {
+    let path = archive_root.join(INCOMPLETE_MARKER_FILE);
+    if let Err(error) = fs::write(&path, b"1") {
+        axon_logger::warning(&format!("附件账本不完整标记写入失败：{error}"));
+    }
+}
+
+fn incomplete_marker_path(archive_root: &Path) -> PathBuf {
+    archive_root.join(INCOMPLETE_MARKER_FILE)
+}
+
 fn open_ledger(archive_root: &Path) -> Result<Connection, String> {
     fs::create_dir_all(archive_root).map_err(|error| format!("创建附件归档目录失败：{error}"))?;
     let connection = Connection::open(ledger_path(archive_root))
@@ -246,8 +269,14 @@ fn open_ledger(archive_root: &Path) -> Result<Connection, String> {
         .busy_timeout(SQLITE_BUSY_TIMEOUT)
         .map_err(|error| format!("附件引用账本 busy timeout 配置失败：{error}"))?;
     // 记账是「每轮一次的小写入」：WAL 让读不挡写，NORMAL 让提交不必落 fsync。
-    // 设不上（网络盘、只读挂载等）就退回默认日志模式，记账功能不受影响。
-    let _ = connection.pragma_update(None, "journal_mode", "WAL");
+    // 只有当前不是 WAL 时才切模式：切模式要拿排他锁，已 WAL 的库再切一次反而变贵。
+    let mode = connection
+        .query_row("PRAGMA journal_mode", [], |row| row.get::<_, String>(0))
+        .ok();
+    if !mode.is_some_and(|mode| mode.eq_ignore_ascii_case("wal")) {
+        // 设不上（网络盘、只读挂载等）就退回默认日志模式，记账功能不受影响。
+        let _ = connection.pragma_update(None, "journal_mode", "WAL");
+    }
     let _ = connection.pragma_update(None, "synchronous", "NORMAL");
     connection
         .execute_batch(LEDGER_DDL)
@@ -302,29 +331,36 @@ fn referenced_shas(connection: &Connection) -> Result<HashSet<String>, String> {
         .map_err(|error| format!("附件引用读取失败：{error}"))
 }
 
-/// 把回填结果并进账本。
+/// 把回填结果并进账本，按批提交。
 ///
 /// 只插入不清空：回填是全量扫描，但扫描开始之后仍可能有在途轮次登记了新引用（那一轮
 /// 的历史文件还没写完）。清表会把这些行抹掉，进而让刚写入的 blob 被判成孤儿。
+///
+/// 分批的理由是并发：多个会话同时收口时也在这个库上写，一个上万行的大事务会把它们的
+/// 登记锁在 busy_timeout 里；每批一个事务把写锁持有时间压到毫秒级。
 fn merge_all(connection: &mut Connection, rows: &BTreeSet<(String, String)>) -> Result<(), String> {
-    let transaction = connection
-        .transaction()
-        .map_err(|error| format!("附件账本回填事务启动失败：{error}"))?;
-    {
-        let mut statement = transaction
-            .prepare_cached(
-                "INSERT OR IGNORE INTO attachment_refs(owner_id, sha256) VALUES(?1, ?2)",
-            )
-            .map_err(|error| format!("附件账本回填准备写入失败：{error}"))?;
-        for (owner, sha) in rows {
-            statement
-                .execute((owner.as_str(), sha.as_str()))
-                .map_err(|error| format!("附件账本回填失败：{error}"))?;
+    let rows = rows.iter().collect::<Vec<_>>();
+    for chunk in rows.chunks(MERGE_BATCH_ROWS) {
+        let transaction = connection
+            .transaction()
+            .map_err(|error| format!("附件账本回填事务启动失败：{error}"))?;
+        {
+            let mut statement = transaction
+                .prepare_cached(
+                    "INSERT OR IGNORE INTO attachment_refs(owner_id, sha256) VALUES(?1, ?2)",
+                )
+                .map_err(|error| format!("附件账本回填准备写入失败：{error}"))?;
+            for (owner, sha) in chunk {
+                statement
+                    .execute((owner.as_str(), sha.as_str()))
+                    .map_err(|error| format!("附件账本回填失败：{error}"))?;
+            }
         }
+        transaction
+            .commit()
+            .map_err(|error| format!("附件账本回填提交失败：{error}"))?;
     }
-    transaction
-        .commit()
-        .map_err(|error| format!("附件账本回填提交失败：{error}"))
+    Ok(())
 }
 
 /// 把不被引用且超过宽限期的 blob 移入回收站；非内容寻址文件一律不动。

@@ -341,6 +341,63 @@ fn ledger_uses_wal_and_normal_sync() {
     assert_eq!(synchronous, 1, "NORMAL 对应 1，避免每轮提交落 fsync");
 }
 
+#[test]
+fn incomplete_ledger_reconciles_before_trashing() {
+    let root = axon_test_support::test_temp_dir();
+    let archive = archive_root(root.path());
+    let sha = sha('8');
+    write_blob(&archive, &sha, true);
+    record_turn_refs(&archive, &["session-x"], &refs(&sha)).expect("引用应可登记");
+    // 并行轮次登记失败留下的标记：清扫必须先按全量历史补偿回填，再决定删不删。
+    mark_refs_incomplete(&archive);
+    assert!(incomplete_marker_path(&archive).is_file());
+
+    let outcome = sweep(root.path(), &archive, NOW_MS).expect("清扫应成功");
+
+    assert!(
+        !incomplete_marker_path(&archive).exists(),
+        "补偿回填成功后必须摘掉标记"
+    );
+    assert!(
+        archive
+            .join(BLOB_DIR_NAME)
+            .join(format!("{sha}.blob"))
+            .is_file(),
+        "被引用的 blob 在补偿回填后仍须保留"
+    );
+    assert_eq!(outcome.trashed, 0);
+}
+
+#[test]
+fn failed_reconciliation_keeps_marker_and_deletes_nothing() {
+    let root = axon_test_support::test_temp_dir();
+    let archive = archive_root(root.path());
+    let sha = sha('7');
+    write_blob(&archive, &sha, true);
+    mark_refs_incomplete(&archive);
+    let broken = root
+        .path()
+        .join("data")
+        .join("sessions")
+        .join("threads")
+        .join("broken.jsonl");
+    fs::create_dir_all(&broken).expect("故障分片目录应可创建");
+
+    let outcome = sweep(root.path(), &archive, NOW_MS);
+    assert!(outcome.is_err(), "补偿回填失败必须整轮放弃");
+    assert!(
+        incomplete_marker_path(&archive).is_file(),
+        "补偿失败时标记必须保留，下一轮才能继续补齐"
+    );
+    assert!(
+        archive
+            .join(BLOB_DIR_NAME)
+            .join(format!("{sha}.blob"))
+            .is_file(),
+        "账本不完整期间不得删除任何文件"
+    );
+}
+
 /// 性能验收：打印每轮登记与单轮清扫的固定成本（需显式运行，CI 不跑）。
 ///
 /// 用法：`cargo test -p axon-cli --lib -- --ignored perf_probe_ledger_hot_paths --nocapture`
