@@ -376,7 +376,7 @@ fn count_ids_in(
     let sql = format!("SELECT COUNT(*) FROM {table} WHERE session_id IN ({placeholders})");
     let count: i64 = connection
         .query_row(&sql, params_from_iter(ids.iter()), |row| row.get(0))
-        .map_err(|_| format!("Daemon runtime {table} Session family 统计失败"))?;
+        .map_err(|error| format!("Daemon runtime {table} Session family 统计失败：{error}"))?;
     Ok(usize::try_from(count).unwrap_or(usize::MAX))
 }
 
@@ -460,10 +460,10 @@ pub(super) fn delete_ids_in(
     let sql = format!("DELETE FROM {table} WHERE {column} IN ({placeholders})");
     let mut statement = transaction
         .prepare_cached(&sql)
-        .map_err(|_| format!("Daemon runtime {table} 清理失败"))?;
+        .map_err(|error| format!("Daemon runtime {table} 清理失败：{error}"))?;
     statement
         .execute(params_from_iter(ids.iter()))
-        .map_err(|_| format!("Daemon runtime {table} 清理失败"))
+        .map_err(|error| format!("Daemon runtime {table} 清理失败：{error}"))
 }
 
 pub(super) fn count_rows(

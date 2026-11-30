@@ -254,6 +254,24 @@ pub(super) fn delete_expired_upgrade_admissions(
 /// 事务提交之后逐个回收该会话的外置事件正文目录：行确认没了，正文文件才有资格删；
 /// 反过来先删文件再提交，一旦回滚事实就永久丢失。`.jsonl.zst` 离线归档由
 /// `reclaim_session_archive_dir` 保留，运维仍可解压回看。
+/// 会话族里带 `session_id` 列的子表清单，删除顺序即此顺序；`sessions` 永远排在它们之后。
+///
+/// 清单规则：凡是有 `session_id` 外键指向 `sessions` 的表，都必须先在这里删干净，
+/// 否则 `sessions` 那一行会被外键拦住，整族事务回滚且整轮 Cron 记为失败
+/// （真机回执：`context_snapshots` 漏在清单外，`brain-cleanup` 每小时报
+/// `Daemon runtime sessions 清理失败`，会话族一张都没回收）。
+/// `runtime_cleanup_tests` 有一条按 schema 反查外键的守卫用例，新增外键表会直接失败。
+pub(super) const SESSION_FAMILY_CHILD_TABLES: &[&str] = &[
+    "session_metrics",
+    "inbox",
+    "turn_activity",
+    "context_snapshots",
+    "resume_pointer",
+    "schedules",
+    "work_items",
+    "work_item_history",
+];
+
 pub(super) fn delete_session_families_by_ids(
     connection: &mut Connection,
     ids: &[String],
@@ -264,7 +282,7 @@ pub(super) fn delete_session_families_by_ids(
     }
     let transaction = connection
         .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
-        .map_err(|_| "Daemon runtime Session family 清理事务启动失败".to_owned())?;
+        .map_err(|error| format!("Daemon runtime Session family 清理事务启动失败：{error}"))?;
     let placeholders = placeholders(ids.len());
     let active_sql = format!(
         "SELECT COUNT(*) FROM sessions
@@ -291,12 +309,21 @@ pub(super) fn delete_session_families_by_ids(
     }
     // 派生投影与入站事实同样属于会话族：留着就是指向已删会话的孤儿行，
     // 既算进积压统计，也会让「已收到」的派生状态永远不收敛。
-    // 这三张表不在报告分项里，只删不计数（dry-run 口径与真实删除保持一致）。
+    // 除 `schedules` 与两份执行历史外都不在报告分项里，只删不计数
+    // （dry-run 口径与真实删除保持一致）。
     //
     // `turn_activity` 与 `thread_turn_facts` 是 B1/B2 两张投影表：它们按会话/线程累积
     // 全部轮次的事实，本身没有保留期判定，只能跟着会话族一起删，否则会单调增长。
-    for table in ["session_metrics", "inbox", "turn_activity"] {
-        delete_ids_in(&transaction, table, "session_id", &placeholders, ids)?;
+    let mut executions = 0usize;
+    let mut schedules = 0usize;
+    for table in SESSION_FAMILY_CHILD_TABLES {
+        let deleted = delete_ids_in(&transaction, table, "session_id", &placeholders, ids)?;
+        match *table {
+            // 执行历史先于会话删除：终态行已迁出在途表，漏删会留下无主历史。
+            "work_items" | "work_item_history" => executions = executions.saturating_add(deleted),
+            "schedules" => schedules = schedules.saturating_add(deleted),
+            _ => {}
+        }
     }
     // `thread_turn_facts.thread_id` 存的是运行窗口（`sessions.current_run_id`），而候选里
     // 一半是会话 ULID、一半本来就是 thread id：两个键空间都要试。映射必须在删 `sessions`
@@ -320,35 +347,25 @@ pub(super) fn delete_session_families_by_ids(
             ),
             params_from_iter(ids.iter().chain(ids.iter()).chain(ids.iter())),
         )
-        .map_err(|_| "Daemon runtime 轮次事实侧车清理失败".to_owned())?;
+        .map_err(|error| format!("Daemon runtime 轮次事实侧车清理失败：{error}"))?;
     // 恢复指针指向已删会话时一并清掉：指针只是「下次接续谁」的缓存，不构成事实。
     transaction
         .execute(
             &format!("DELETE FROM resume_pointer WHERE session_id IN ({placeholders})"),
             params_from_iter(ids.iter()),
         )
-        .map_err(|_| "Daemon runtime 恢复指针清理失败".to_owned())?;
+        .map_err(|error| format!("Daemon runtime 恢复指针清理失败：{error}"))?;
     let counts = RuntimeCleanupCounts {
         // 事件已随会话目录删除，这里不再按表计数。
         session_events: 0,
-        schedules: delete_ids_in(&transaction, "schedules", "session_id", &placeholders, ids)?,
-        // 执行历史先于会话删除：终态行已迁出在途表，不删会留下无主历史。
-        // 在途表里残留的终态行必须同步回收：`work_items.session_id` 有外键指向
-        // `sessions`，漏删会让整个事务因外键约束回滚。
-        executions: delete_ids_in(&transaction, "work_items", "session_id", &placeholders, ids)?
-            + delete_ids_in(
-                &transaction,
-                "work_item_history",
-                "session_id",
-                &placeholders,
-                ids,
-            )?,
+        schedules,
+        executions,
         sessions: delete_ids_in(&transaction, "sessions", "session_id", &placeholders, ids)?,
         ..RuntimeCleanupCounts::default()
     };
     transaction
         .commit()
-        .map_err(|_| "Daemon runtime Session family 清理事务提交失败".to_owned())?;
+        .map_err(|error| format!("Daemon runtime Session family 清理事务提交失败：{error}"))?;
     for id in ids {
         super::runtime_event_archive::reclaim_session_archive_dir(archive_root, id);
     }

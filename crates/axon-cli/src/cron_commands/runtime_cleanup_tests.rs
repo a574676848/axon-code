@@ -1,8 +1,9 @@
 use axon_session::{NotificationDeliveryState, RuntimeStore};
 
 use crate::cron_commands::runtime_cleanup_families::{
-    expired_daemon_instances_selection_sql, expired_decisions_selection_sql,
-    expired_events_selection_sql, expired_upgrade_admissions_selection_sql,
+    SESSION_FAMILY_CHILD_TABLES, expired_daemon_instances_selection_sql,
+    expired_decisions_selection_sql, expired_events_selection_sql,
+    expired_upgrade_admissions_selection_sql,
     retention::{
         expired_agent_messages_selection_sql, expired_continuations_selection_sql,
         expired_user_questions_selection_sql,
@@ -169,7 +170,9 @@ fn explicit_session_family_cleanup_reclaims_terminal_work_items() {
              INSERT INTO inbox(interaction_id,source_channel,source_message_id,scope_json,audience_json,reply_route_json,content,received_at_ms,updated_at_ms,attachments_json,session_id)
                  VALUES('i-stale','tui','m-stale','{}','{}','{}','hi',1,1,'[]','stale');
              INSERT INTO resume_pointer(singleton_key,session_id,updated_at_ms)
-                 VALUES('default','stale',1);",
+                 VALUES('default','stale',1);
+             INSERT INTO context_snapshots(session_id,current_context_tokens,context_window,source,updated_at_ms)
+                 VALUES('stale',1,200000,'test',1);",
         )
         .expect("过期会话数据应可写入");
     drop(connection);
@@ -192,6 +195,9 @@ fn explicit_session_family_cleanup_reclaims_terminal_work_items() {
         ("session_metrics", "session_id"),
         ("inbox", "session_id"),
         ("resume_pointer", "session_id"),
+        // 会话级上下文快照用 `session_id` 外键指向 sessions：漏删会让整族事务
+        // 被外键拦住回滚，现场只看到「Daemon runtime sessions 清理失败」。
+        ("context_snapshots", "session_id"),
     ] {
         let retained: i64 = connection
             .query_row(
@@ -202,6 +208,62 @@ fn explicit_session_family_cleanup_reclaims_terminal_work_items() {
             .unwrap_or_else(|_| panic!("{table} 应可查询"));
         assert_eq!(retained, 0, "{table} 必须随会话族一并回收");
     }
+}
+
+/// 守卫：凡是用 `session_id` 外键指向 `sessions` 的表，都必须在会话族删除清单里。
+///
+/// 漏一张就会让整族事务被外键拦住回滚。清理链此前把存储错误正文吞掉了，
+/// 现场只剩「Daemon runtime sessions 清理失败」：`context_snapshots` 就是这样让
+/// `brain-cleanup` 每小时失败、会话族一张都没回收。新增外键表时这条用例直接失败，
+/// 提示把它加进 `SESSION_FAMILY_CHILD_TABLES`。
+#[test]
+fn every_table_with_a_sessions_foreign_key_is_in_the_family_delete_list() {
+    let root = axon_test_support::test_temp_dir();
+    let connection = open_fixture(root.path());
+    let mut referencing = Vec::new();
+    for table in control_tables(&connection) {
+        if references_table(&connection, &table, "sessions") {
+            referencing.push(table);
+        }
+    }
+    assert!(
+        !referencing.is_empty(),
+        "schema 里必须至少有一张表用外键指向 sessions，否则这条守卫形同虚设"
+    );
+    for table in referencing {
+        assert!(
+            SESSION_FAMILY_CHILD_TABLES.contains(&table.as_str()),
+            "{table} 用外键指向 sessions，必须加进 SESSION_FAMILY_CHILD_TABLES，否则会话族清理会被外键拦住"
+        );
+    }
+}
+
+fn control_tables(connection: &Connection) -> Vec<String> {
+    connection
+        .prepare(
+            "SELECT name FROM sqlite_master
+             WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name",
+        )
+        .expect("枚举控制面表")
+        .query_map([], |row| row.get::<_, String>(0))
+        .expect("查询控制面表")
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .expect("读取控制面表名")
+}
+
+fn references_table(connection: &Connection, table: &str, target_table: &str) -> bool {
+    let mut statement = connection
+        .prepare(&format!("PRAGMA foreign_key_list('{table}')"))
+        .expect("读取外键清单");
+    let mut rows = statement.query([]).expect("查询外键清单");
+    while let Some(row) = rows.next().expect("读取外键行") {
+        // `foreign_key_list` 第 3 列是被引用的表名。
+        let target: String = row.get(2).expect("读取被引用表名");
+        if target == target_table {
+            return true;
+        }
+    }
+    false
 }
 
 #[test]
