@@ -235,6 +235,7 @@ pub(super) fn cleanup_session_family_data(
         // 下一轮清理还能凭它重新定位整个家族，不会留下无人认领的孤儿数据。
         remove_session_context_files(root, ids, report)?;
         remove_thread_files(root, &thread_keys, report)?;
+        release_attachment_refs(ids, &thread_keys);
         processed.extend(ids.iter().cloned());
     }
     report.deleted_session_count = processed.len();
@@ -433,6 +434,23 @@ fn remove_thread_files(
         }
     }
     Ok(())
+}
+
+/// 会话族删除后释放它在附件账本里的引用。
+///
+/// 两个键空间都要放：候选 id 里既有会话 ULID 也有 thread 身份，轮次登记时两者都记过。
+/// 释放失败只记警告，文件会多留到下一次清扫，绝不会因此误删。
+fn release_attachment_refs(session_ids: &[String], thread_keys: &[String]) {
+    let Some(archive_root) = axon_agent_runtime::default_attachment_archive_root() else {
+        return;
+    };
+    let mut owners = session_ids.to_vec();
+    owners.extend(thread_keys.iter().cloned());
+    owners.sort();
+    owners.dedup();
+    if let Err(error) = crate::attachment_refs::drop_owners(&archive_root, &owners) {
+        axon_logger::warning(&format!("附件引用释放失败，文件保留到下一次清扫: {error}"));
+    }
 }
 
 fn count_session_context_files(

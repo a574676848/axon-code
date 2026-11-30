@@ -1,4 +1,5 @@
 //! Axon CLI 参数解析与命令注册。
+mod attachment_refs;
 pub mod attachments_http_adapter;
 mod attachments_policy;
 #[path = "args/cli_args.rs"]

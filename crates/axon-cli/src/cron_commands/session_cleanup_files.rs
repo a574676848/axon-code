@@ -110,7 +110,7 @@ fn run_file_cleanup(
                 cutoff_ms,
                 dry_run,
             )?);
-    Ok(FileCleanupCounts {
+    let counts = FileCleanupCounts {
         log_files,
         temp_entries: cleanup_expired_temp_entries(
             &data_root.join(TMP_DIRECTORY),
@@ -131,7 +131,34 @@ fn run_file_cleanup(
             Some(axon_session::SESSION_EVENT_ARCHIVE_SUBDIR),
         )?,
         shell_artifact_files,
-    })
+    };
+    if !dry_run {
+        reclaim_attachment_archives(root);
+    }
+    Ok(counts)
+}
+
+/// 附件归档按引用回收。
+///
+/// 这里只是每日一次的入口：是否真的回收由账本决定（每日最多一轮，其余时间只清回收站）。
+/// 失败只记警告，绝不因为附件回收出问题让整轮清理报错；回填读不到历史时模块内部直接放弃，
+/// 一个文件都不会删。
+fn reclaim_attachment_archives(root: &Path) {
+    let Some(archive_root) = axon_agent_runtime::default_attachment_archive_root() else {
+        return;
+    };
+    match crate::attachment_refs::sweep(root, &archive_root, axon_time::unix_now_ms()) {
+        Ok(outcome) if outcome.trashed > 0 || outcome.purged > 0 => {
+            axon_logger::info(&format!(
+                "附件归档回收: trashed={} purged={} backfilled_rows={}",
+                outcome.trashed, outcome.purged, outcome.backfilled_rows
+            ));
+        }
+        Ok(_) => {}
+        Err(error) => {
+            axon_logger::warning(&format!("附件归档回收失败，本轮不删除任何文件: {error}"))
+        }
+    }
 }
 
 /// 递归回收目录下所有超出保留期的文件，目录本身保留。
