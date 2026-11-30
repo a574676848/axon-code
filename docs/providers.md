@@ -143,14 +143,14 @@ api_key_env = "DASHSCOPE_API_KEY"
 
 ### 关闭思考的厂商写法
 
-`none` 在 OpenAI 系里是 effort 档位，在 DeepSeek 与火山方舟上却是另一个字段：Chat Completions 与 Anthropic 端点要求显式下发 `thinking.type=disabled`，Responses 端点按方舟口径改用 `reasoning.effort=minimal`。Axon 默认按协议默认值下发；供应商用 `thinking` 开关表达关闭时，在该 Provider 上声明 `thinking_off_wire = "thinking_type"`：
+`none` 在 OpenAI 系里是 effort 档位，在 DeepSeek 与火山方舟上却是另一个字段：Chat Completions 与 Anthropic 端点要求显式下发 `thinking.type=disabled`，Responses 端点按方舟口径改用 `reasoning.effort=minimal`。Axon 默认按协议默认值下发；模型用 `thinking` 开关表达关闭时，在该模型上声明 `thinking_off_wire = "thinking_type"`（按模型而不是按供应商声明：同一供应商下不同模型的关思考写法可能不同）：
 
 ```toml
-[[providers]]
-name = "volcengine-ark"
-protocol = "openai-chatcompletions"
-base_url = "https://ark.cn-beijing.volces.com/api/v3"
-api_key_env = "ARK_API_KEY"
+[[models]]
+name = "doubao-seed"
+id = "doubao-seed-1-6-250615"
+provider = "volcengine-ark"
+context_window = 262144
 thinking_off_wire = "thinking_type"
 ```
 
@@ -159,7 +159,7 @@ thinking_off_wire = "thinking_type"
 | `protocol_default`（默认） | `reasoning.effort=none` | `reasoning_effort=none` | 不下发思考参数 |
 | `thinking_type` | `reasoning.effort=minimal` | `thinking.type=disabled` | `thinking.type=disabled` |
 
-该声明只改写「关闭思考」这一档的线上形状：`minimal` 及以上仍按协议字段下发，未声明时保持原有请求形状不变。它只在 `config.toml` 维护，桌面端编辑供应商档案时保持原值，不会把已有声明重置为默认值。
+该声明只改写「关闭思考」这一档的线上形状：`minimal` 及以上仍按协议字段下发，未声明时保持原有请求形状不变。它只在 `config.toml` 维护，桌面端编辑模型档案时保持原值，不会把已有声明重置为默认值。
 
 ### 思考内容来源
 

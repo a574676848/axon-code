@@ -104,7 +104,7 @@ impl VoiceFrontBrain for CliVoiceFrontBrain {
             build_model_messages(&system_prompt, &request.history, &request.user_utterance);
         let model_tools = build_model_tools(&front_brain_tools());
         let reasoning_effort =
-            front_brain_reasoning_effort(protocol, balanced.provider.thinking_off_wire);
+            front_brain_reasoning_effort(protocol, balanced.model.thinking_off_wire);
 
         let mut transport_input =
             agent_run_provider_streaming_transport_input::<()>(AgentRunProviderTransportInput {

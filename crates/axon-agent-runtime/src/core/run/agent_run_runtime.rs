@@ -296,7 +296,8 @@ pub fn agent_run_provider_streaming_transport_input<ToolReceipt>(
         .capabilities()
         .with_model_reasoning_content_passback(
             input.model.requires_reasoning_content_on_assistant_messages,
-        );
+        )
+        .with_thinking_off_wire(input.model.thinking_off_wire);
     let prompt_cache_plan = ProviderPromptCachePlanRuntime
         .plan(ProviderPromptCachePlanInput {
             provider_name: input.provider.name.clone(),

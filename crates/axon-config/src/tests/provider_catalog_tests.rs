@@ -74,6 +74,7 @@ fn provider_and_model_catalog_validates_references() {
         supports_embedding: false,
         embedding_dimension: 0,
         requires_reasoning_content_on_assistant_messages: false,
+        thinking_off_wire: crate::ThinkingOffWire::ProtocolDefault,
     });
     config.agent.default_model = "local-chat".to_owned();
     config.agent.fast_model = "local-chat".to_owned();
@@ -142,6 +143,7 @@ fn anthropic_model_allows_omitted_output_tokens_and_rejects_zero() {
         supports_embedding: false,
         embedding_dimension: 0,
         requires_reasoning_content_on_assistant_messages: false,
+        thinking_off_wire: crate::ThinkingOffWire::ProtocolDefault,
     });
     config.agent.default_model = "claude".to_owned();
     config.agent.fast_model = "claude".to_owned();
@@ -235,6 +237,7 @@ fn memory_embedding_resolves_provider_from_model_catalog() {
         supports_embedding: true,
         embedding_dimension: 1_536,
         requires_reasoning_content_on_assistant_messages: false,
+        thinking_off_wire: crate::ThinkingOffWire::ProtocolDefault,
     });
     config.agent.default_model = "text-embedding-3-small".to_owned();
     config.agent.fast_model = "text-embedding-3-small".to_owned();
@@ -290,6 +293,7 @@ fn memory_embedding_accepts_bailian_and_ark_provider_protocols() {
         supports_embedding: true,
         embedding_dimension: 1_536,
         requires_reasoning_content_on_assistant_messages: false,
+        thinking_off_wire: crate::ThinkingOffWire::ProtocolDefault,
     });
     config.models.push(ModelConfig {
         name: "doubao-embedding-vision-251215".to_owned(),
@@ -301,6 +305,7 @@ fn memory_embedding_accepts_bailian_and_ark_provider_protocols() {
         supports_embedding: true,
         embedding_dimension: 2_048,
         requires_reasoning_content_on_assistant_messages: false,
+        thinking_off_wire: crate::ThinkingOffWire::ProtocolDefault,
     });
     config.models.push(ModelConfig {
         name: "qwen3-vl-embedding".to_owned(),
@@ -312,6 +317,7 @@ fn memory_embedding_accepts_bailian_and_ark_provider_protocols() {
         supports_embedding: true,
         embedding_dimension: 1_024,
         requires_reasoning_content_on_assistant_messages: false,
+        thinking_off_wire: crate::ThinkingOffWire::ProtocolDefault,
     });
     config.agent.default_model = "text-embedding-v4".to_owned();
     config.agent.fast_model = "text-embedding-v4".to_owned();
@@ -349,6 +355,7 @@ fn provider_model_protocol_capability_gate_matches_model_kind() {
         supports_embedding: false,
         embedding_dimension: 0,
         requires_reasoning_content_on_assistant_messages: false,
+        thinking_off_wire: crate::ThinkingOffWire::ProtocolDefault,
     });
     chat_on_dashscope_provider.agent.default_model = "qwen-chat".to_owned();
     chat_on_dashscope_provider.agent.fast_model = "qwen-chat".to_owned();
@@ -373,6 +380,7 @@ fn provider_model_protocol_capability_gate_matches_model_kind() {
         supports_embedding: true,
         embedding_dimension: 1_536,
         requires_reasoning_content_on_assistant_messages: false,
+        thinking_off_wire: crate::ThinkingOffWire::ProtocolDefault,
     });
     embedding_on_chat_only_provider.agent.default_model = "embedding-on-chat-provider".to_owned();
     embedding_on_chat_only_provider.agent.fast_model = "embedding-on-chat-provider".to_owned();
@@ -527,4 +535,67 @@ requires_reasoning_content_on_assistant_messages = true
     });
     let serialized = to_toml_string(&config).unwrap();
     assert!(!serialized.contains("requires_reasoning_content_on_assistant_messages"));
+}
+
+#[test]
+fn model_thinking_off_wire_defaults_to_protocol_and_round_trips() {
+    assert_eq!(
+        ModelConfig::default().thinking_off_wire,
+        crate::ThinkingOffWire::ProtocolDefault
+    );
+    // 默认声明不改变既有请求形状：能力投影仍按协议默认值。
+    let capabilities = ProviderConfig::new(
+        "vendor-thinking",
+        super::PROVIDER_PROTOCOL_OPENAI_CHAT,
+        "https://provider.example/v1",
+    )
+    .capabilities()
+    .with_thinking_off_wire(ModelConfig::default().thinking_off_wire);
+    assert_eq!(
+        capabilities.thinking_off_wire,
+        crate::ThinkingOffWire::ProtocolDefault
+    );
+
+    let path = axon_test_support::test_temp_root().join(format!(
+        "axon-model-thinking-off-wire-{}.toml",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_file(&path);
+    std::fs::write(
+        &path,
+        r#"
+[agent]
+default_model = "doubao"
+fast_model = "doubao"
+
+[[providers]]
+name = "volcengine-ark"
+protocol = "openai-chatcompletions"
+base_url = "https://ark.cn-beijing.volces.com/api/v3"
+
+[[models]]
+name = "doubao"
+id = "doubao-seed-1-6-250615"
+provider = "volcengine-ark"
+context_window = 262144
+thinking_off_wire = "thinking_type"
+"#,
+    )
+    .unwrap();
+
+    let loaded = ConfigLoader::load_from_path(&path).unwrap();
+    let model = loaded
+        .config
+        .models
+        .iter()
+        .find(|model| model.name == "doubao")
+        .expect("model 已加载");
+    assert_eq!(
+        model.thinking_off_wire,
+        crate::ThinkingOffWire::ThinkingType
+    );
+
+    let serialized = to_toml_string(&loaded.config).unwrap();
+    assert!(serialized.contains("thinking_off_wire = \"thinking_type\""));
+    let _ = std::fs::remove_file(path);
 }

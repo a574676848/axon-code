@@ -104,7 +104,6 @@ fn setup_quick_preserves_existing_provider_model_and_overwrites_explicit_secret(
         enable_request_compression: false,
         priority: 0,
         weight: 1,
-        thinking_off_wire: axon_config::ThinkingOffWire::ProtocolDefault,
     });
     config.models.push(ModelConfig {
         name: "alias".to_owned(),
@@ -116,6 +115,7 @@ fn setup_quick_preserves_existing_provider_model_and_overwrites_explicit_secret(
         supports_embedding: false,
         embedding_dimension: 0,
     requires_reasoning_content_on_assistant_messages: false,
+    thinking_off_wire: axon_config::ThinkingOffWire::ProtocolDefault,
     });
     config.agent.default_model = "alias".to_owned();
     config.agent.fast_model = "alias".to_owned();
@@ -397,7 +397,6 @@ fn setup_reset_provider_removes_provider_and_models() {
         enable_request_compression: false,
         priority: 0,
         weight: 1,
-        thinking_off_wire: axon_config::ThinkingOffWire::ProtocolDefault,
     });
     config.models.push(ModelConfig {
         name: "target-m".to_owned(),
@@ -409,6 +408,7 @@ fn setup_reset_provider_removes_provider_and_models() {
         supports_embedding: false,
         embedding_dimension: 0,
     requires_reasoning_content_on_assistant_messages: false,
+    thinking_off_wire: axon_config::ThinkingOffWire::ProtocolDefault,
     });
     config.agent.default_model = "target-m".to_owned();
     config.agent.fast_model = "target-m".to_owned();

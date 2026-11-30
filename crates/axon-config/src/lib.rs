@@ -343,8 +343,6 @@ pub struct ProviderConfig {
     pub priority: i32,
     /// 渠道权重，同优先级组内加权负载均衡的相对配额；运行时按 max(weight, 1) 兜底。
     pub weight: u32,
-    /// 关闭思考时的线上写法；默认按协议默认值，供应商用 `thinking` 开关时显式声明。
-    pub thinking_off_wire: ThinkingOffWire,
 }
 
 impl ProviderConfig {
@@ -368,7 +366,6 @@ impl ProviderConfig {
             enable_request_compression: false,
             priority: DEFAULT_CHANNEL_PRIORITY,
             weight: DEFAULT_CHANNEL_WEIGHT,
-            thinking_off_wire: ThinkingOffWire::ProtocolDefault,
         }
     }
 
@@ -376,7 +373,6 @@ impl ProviderConfig {
     #[must_use]
     pub fn capabilities(&self) -> ProviderCapabilities {
         ProviderCapabilities::for_protocol(&self.protocol)
-            .with_thinking_off_wire(self.thinking_off_wire)
     }
 }
 
@@ -394,7 +390,6 @@ impl Default for ProviderConfig {
             enable_request_compression: false,
             priority: DEFAULT_CHANNEL_PRIORITY,
             weight: DEFAULT_CHANNEL_WEIGHT,
-            thinking_off_wire: ThinkingOffWire::ProtocolDefault,
         }
     }
 }
@@ -432,6 +427,11 @@ pub struct ModelConfig {
     /// 仅对思考模式下强制回传推理正文的 OpenAI-compatible 网关开启；
     /// 未保存推理正文的历史消息会补空串，避免上游以 400 拒绝整条请求。
     pub requires_reasoning_content_on_assistant_messages: bool,
+    /// 关闭思考时的线上写法。
+    ///
+    /// 按模型声明：同一供应商下不同模型可能用不同的关闭写法（例如同一方舟账号里
+    /// 按 DeepSeek 兼容协议与豆包各自取值），因此不挂在供应商配置上。
+    pub thinking_off_wire: ThinkingOffWire,
 }
 
 impl Default for ModelConfig {
@@ -446,6 +446,7 @@ impl Default for ModelConfig {
             supports_embedding: false,
             embedding_dimension: 0,
             requires_reasoning_content_on_assistant_messages: false,
+            thinking_off_wire: ThinkingOffWire::ProtocolDefault,
         }
     }
 }

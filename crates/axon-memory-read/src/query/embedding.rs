@@ -429,6 +429,7 @@ mod tests {
             supports_embedding: true,
             embedding_dimension: 2,
             requires_reasoning_content_on_assistant_messages: false,
+            thinking_off_wire: axon_config::ThinkingOffWire::ProtocolDefault,
         });
         config.memory.embedding.enabled = true;
         config.memory.embedding.model = TEST_EMBEDDING_MODEL.to_owned();

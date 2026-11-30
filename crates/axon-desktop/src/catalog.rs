@@ -175,6 +175,7 @@ fn build_model(input: &ModelInput, provider_name: &str) -> Result<ModelConfig, S
         embedding_dimension: input.embedding_dimension,
         requires_reasoning_content_on_assistant_messages: input
             .requires_reasoning_content_on_assistant_messages,
+        thinking_off_wire: axon_config::ThinkingOffWire::ProtocolDefault,
     })
 }
 
@@ -242,7 +243,7 @@ fn upsert_into(
     models: Vec<ModelInput>,
     original_name: Option<String>,
 ) -> Result<(), String> {
-    let mut provider = build_provider(&input)?;
+    let provider = build_provider(&input)?;
     let final_name = provider.name.clone();
     let previous_name = original_name
         .map(|value| value.trim().to_string())
@@ -282,7 +283,6 @@ fn upsert_into(
             }
             // 关闭思考写法只在 config.toml 维护：档案表单整体替换供应商时保持原值，
             // 否则在桌面端改一次 base_url 就会把用户声明的厂商写法悄悄抹掉。
-            provider.thinking_off_wire = config.providers[index].thinking_off_wire;
             config.providers[index] = provider;
         }
         None => {
@@ -309,13 +309,18 @@ fn upsert_into(
     config
         .models
         .retain(|model| !(model.provider == final_name && !keep.contains(&model.name)));
-    for model in built_models {
+    for mut model in built_models {
         match config
             .models
             .iter()
             .position(|existing| existing.provider == final_name && existing.name == model.name)
         {
-            Some(index) => config.models[index] = model,
+            Some(index) => {
+                // 关闭思考写法只在 config.toml 维护：表格整体替换模型时保持原值，
+                // 否则在桌面端改一次上下文窗口就会把模型级声明悄悄抹回默认。
+                model.thinking_off_wire = config.models[index].thinking_off_wire;
+                config.models[index] = model;
+            }
             None => config.models.push(model),
         }
     }

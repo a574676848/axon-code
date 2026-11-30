@@ -374,6 +374,7 @@ impl SetupPlanner {
                     supports_embedding: embedding,
                     embedding_dimension: dimension,
                     requires_reasoning_content_on_assistant_messages: false,
+                    thinking_off_wire: crate::ThinkingOffWire::ProtocolDefault,
                 });
                 changed.push("model.added".to_owned());
             }

@@ -20,6 +20,7 @@ fn planner_changes_only_novice_choices() {
         supports_embedding: false,
         embedding_dimension: 0,
         requires_reasoning_content_on_assistant_messages: false,
+        thinking_off_wire: crate::ThinkingOffWire::ProtocolDefault,
     });
     let plan = SetupPlanner
         .plan(

@@ -29,6 +29,7 @@ fn run_request_uses_configured_control_limits() {
         supports_embedding: false,
         embedding_dimension: 0,
         requires_reasoning_content_on_assistant_messages: false,
+        thinking_off_wire: axon_config::ThinkingOffWire::ProtocolDefault,
     });
     config.agent.default_model = "fixture-chat".to_owned();
     config.agent.fast_model = "fixture-chat".to_owned();
@@ -109,6 +110,7 @@ fn background_fast_subagent_runs_fast_model_without_main_turn_reasoning() {
             supports_embedding: false,
             embedding_dimension: 0,
             requires_reasoning_content_on_assistant_messages: false,
+            thinking_off_wire: axon_config::ThinkingOffWire::ProtocolDefault,
         });
     }
     config.agent.default_model = "main-model".to_owned();
@@ -316,6 +318,7 @@ fn subagent_graph_store_uses_session_root_thread_id() {
         supports_embedding: false,
         embedding_dimension: 0,
         requires_reasoning_content_on_assistant_messages: false,
+        thinking_off_wire: axon_config::ThinkingOffWire::ProtocolDefault,
     });
     config.agent.default_model = "fixture-chat".to_owned();
     config.agent.fast_model = "fixture-chat".to_owned();
@@ -489,6 +492,7 @@ fn pinned_model_fixture() -> (
             supports_embedding: false,
             embedding_dimension: 0,
             requires_reasoning_content_on_assistant_messages: false,
+            thinking_off_wire: axon_config::ThinkingOffWire::ProtocolDefault,
         });
     }
     config.agent.default_model = "default-model".to_owned();

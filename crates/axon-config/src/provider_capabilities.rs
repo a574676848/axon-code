@@ -31,7 +31,7 @@ pub struct ProviderCapabilities {
     pub supports_server_conversation_state: bool,
     /// 是否要求每条历史 assistant 消息回传 `reasoning_content`。
     pub requires_reasoning_content_on_assistant_messages: bool,
-    /// 关闭思考时向该 Provider 下发的线上写法。
+    /// 关闭思考时下发的线上写法（由模型级声明投影而来）。
     pub thinking_off_wire: ThinkingOffWire,
 }
 
@@ -77,7 +77,7 @@ impl ProviderCapabilities {
         self
     }
 
-    /// 应用供应商声明的关闭思考写法。
+    /// 应用模型声明的关闭思考写法。
     #[must_use]
     pub fn with_thinking_off_wire(mut self, wire: ThinkingOffWire) -> Self {
         self.thinking_off_wire = wire;
