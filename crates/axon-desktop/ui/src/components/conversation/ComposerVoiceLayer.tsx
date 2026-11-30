@@ -46,8 +46,8 @@ const PHASE_FOCUS: Record<Exclude<VoicePhase, 'idle'>, VoiceFocus> = {
 export const ComposerVoiceBar: React.FC<{ voice: ComposerVoice }> = ({ voice }) => {
   if (voice.phase === 'idle') return null;
   const focus = PHASE_FOCUS[voice.phase];
-  const partial = voice.partial.trim();
-  const assistant = voice.assistant.trim();
+  const partial = (voice.partial ?? '').trim();
+  const assistant = (voice.assistant ?? '').trim();
   const primary =
     voice.phase === 'listening' && partial.length > 0
       ? partial

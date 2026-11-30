@@ -11,22 +11,23 @@ import {
 } from '../../speech/devices';
 import { readVoiceRuntime, type VoiceRuntime } from '../../speech/voicePermission';
 import { IconButton } from '../ui/controls';
-import { Text } from '../ui/surfaces';
+import { Panel, Text } from '../ui/surfaces';
 import { Select, type SelectOption } from '../ui/overlays';
 import { VoiceWave } from '../conversation/VoiceWave';
 
 /*
  * 语音输入设备：用哪一路麦克风，以及「这一路现在有没有声音」。
  *
- * 与成熟语音输入产品同一条原则：设备是用户自己的选择，选过就记住；候选来自
- * 系统真实枚举，不编造列表。右侧的电平预览用 Web Audio 实时读数，按一下开始、
- * 再按一下停止；离开这一页会自动释放设备，不会在后台一直开着麦克风。
- *
- * 未授权时浏览器会把设备名擦掉，界面只说清「授权后才会显示名称」，
- * 不假装列出了一份完整清单。
+ * 候选来自系统真实枚举，选过即记住；右侧电平预览用 Web Audio 实时读数，
+ * 离开这一页自动释放设备。未授权时浏览器会隐藏设备名，界面如实说明。
  */
 
-export const VoiceInputSettings: React.FC = () => {
+export interface VoiceInputSettingsProps {
+  /** 外部配置变更时递增，用于触发重新探测提供方运行态。 */
+  refreshKey?: number;
+}
+
+export const VoiceInputSettings: React.FC<VoiceInputSettingsProps> = ({ refreshKey = 0 }) => {
   const [devices, setDevices] = useState<InputDevice[]>([
     { id: SYSTEM_DEFAULT_DEVICE, label: '系统默认麦克风' },
   ]);
@@ -41,16 +42,24 @@ export const VoiceInputSettings: React.FC = () => {
     const list = await listInputDevices();
     setDevices(list);
     // 选过的设备若已不在列表里（拔掉了），如实回落到系统默认。
-    setDeviceId((current) => (list.some((item) => item.id === current) ? current : SYSTEM_DEFAULT_DEVICE));
+    setDeviceId((current) =>
+      list.some((item) => item.id === current) ? current : SYSTEM_DEFAULT_DEVICE,
+    );
   }, []);
 
   useEffect(() => {
     void readVoiceRuntime().then(setRuntime);
+  }, [refreshKey]);
+
+  useEffect(() => {
     void refresh();
     const media = typeof navigator === 'undefined' ? undefined : navigator.mediaDevices;
-    media?.addEventListener?.('devicechange', () => void refresh());
+    const handleDeviceChange = () => {
+      void refresh();
+    };
+    media?.addEventListener?.('devicechange', handleDeviceChange);
     return () => {
-      media?.removeEventListener?.('devicechange', () => void refresh());
+      media?.removeEventListener?.('devicechange', handleDeviceChange);
     };
   }, [refresh]);
 
@@ -90,19 +99,25 @@ export const VoiceInputSettings: React.FC = () => {
   }));
 
   return (
-    <div className="px-3.5 py-3 hairline-b border-border-hairline">
+    <Panel className="px-3.5 py-3">
       <div className="flex items-start justify-between gap-4">
         <div className="min-w-0 space-y-0.5">
-          <Text size="sm">语音输入设备</Text>
+          <Text size="sm" strong>
+            语音输入设备
+          </Text>
           <Text tone="secondary" size="xs" className="block">
             选中哪一路就用哪一路，不会退回到别的麦克风；设备名在首次授权后才会显示。
           </Text>
-          <Text size="xs" tone={runtime?.available === false ? 'danger' : 'tertiary'} className="block">
+          <Text
+            size="xs"
+            tone={runtime?.available === false ? 'danger' : 'tertiary'}
+            className="block"
+          >
             {runtime === null
-              ? '读取语音提供方状态中'
+              ? '正在读取语音服务状态'
               : runtime.available
-                ? '语音提供方已就绪'
-                : '语音提供方尚未接入：配置阿里百炼或火山引擎的 ASR 与 TTS 后可用'}
+                ? '语音服务已就绪'
+                : '语音服务未就绪：配置语音渠道、模型与密钥并重启后台服务后生效'}
           </Text>
         </div>
         <div className="flex shrink-0 items-center gap-2">
@@ -140,6 +155,6 @@ export const VoiceInputSettings: React.FC = () => {
           </Text>
         </div>
       )}
-    </div>
+    </Panel>
   );
 };

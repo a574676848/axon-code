@@ -1,7 +1,7 @@
 use std::{collections::BTreeMap, path::Path};
 
 use axon_config::setup::{SETUP_SECRET_PRESENT, secret_status};
-use axon_config::{AxonConfig, ConfigLoader};
+use axon_config::{AxonConfig, ConfigLoader, VoiceConfig};
 use axon_display::display_path;
 
 use super::{
@@ -66,6 +66,7 @@ fn is_commit_choice(choice: &str) -> bool {
 
 pub(super) fn print_dashboard(
     config: &AxonConfig,
+    voice: &VoiceConfig,
     env_path: &Path,
     prompt: &str,
     focus: usize,
@@ -111,6 +112,15 @@ pub(super) fn print_dashboard(
         (SetupStyle::Warning, format!("[MISSING] (需配置 {key_env})"))
     };
 
+    let voice_summary = if voice.channels.is_empty() && voice.models.is_empty() {
+        "未配置".to_owned()
+    } else {
+        format!(
+            "{} 渠道 / {} 模型",
+            voice.channels.len(),
+            voice.models.len()
+        )
+    };
     let mut lines = vec![
         paint(SetupStyle::Muted, format!("配置文件: {cfg_status_desc}")),
         paint(SetupStyle::Muted, format!("密钥文件: {env_path_display}")),
@@ -118,6 +128,7 @@ pub(super) fn print_dashboard(
         paint(SetupStyle::Accent, "系统当前状态"),
         format!("  Providers : {prov_count} 已配置 ({prov_summary})"),
         format!("  Models    : {model_count} 已绑定 ({model_summary})"),
+        format!("  Voice     : {voice_summary}"),
         format!("  API Key   : {}", paint(key_style, key_display)),
         String::new(),
         paint(SetupStyle::Muted, "方向键移动；回车确认；Esc 放弃退出"),
@@ -215,7 +226,7 @@ pub(super) fn collect_advanced_config_input(
 
 pub(super) fn collect_reset_menu_input(reset_actions: &mut SetupResetInteractiveInput) {
     loop {
-        let choices = ["1", "2"]
+        let choices = ["1", "2", "3"]
             .into_iter()
             .map(str::to_owned)
             .collect::<Vec<_>>();
@@ -226,6 +237,7 @@ pub(super) fn collect_reset_menu_input(reset_actions: &mut SetupResetInteractive
                     &[
                         "[1] 删除 Provider 及其模型".to_owned(),
                         "[2] 清空 Agent 模型槽位".to_owned(),
+                        "[3] 清空全部语音配置".to_owned(),
                     ],
                     focus,
                     selected,
@@ -261,6 +273,12 @@ pub(super) fn collect_reset_menu_input(reset_actions: &mut SetupResetInteractive
                     false,
                 ) {
                     reset_actions.reset_agent_models = true;
+                }
+            }
+            "3" => {
+                if prompt_yes_no("影响：清空全部语音渠道与语音模型配置。确认重置?", false)
+                {
+                    reset_actions.reset_voice = true;
                 }
             }
             "0" | "" | ESCAPE_CHOICE => break,

@@ -1,0 +1,286 @@
+use super::{VOICE_ROLE_ASR, VOICE_ROLE_TTS, VoiceChannelConfig, VoiceConfig, VoiceModelConfig};
+
+fn sample_config() -> VoiceConfig {
+    VoiceConfig {
+        channels: vec![VoiceChannelConfig {
+            name: "volc-tts".to_owned(),
+            ..VoiceChannelConfig::default()
+        }],
+        models: vec![VoiceModelConfig {
+            name: "volc-tts-seed20".to_owned(),
+            channel: "volc-tts".to_owned(),
+            role: VOICE_ROLE_TTS.to_owned(),
+            voice: "zh_female_shuangkuaisisi_uranus_bigtts".to_owned(),
+            speech_rate: 20,
+            ..VoiceModelConfig::default()
+        }],
+    }
+}
+
+#[test]
+fn default_voice_config_is_empty_and_valid() {
+    let config = VoiceConfig::default();
+    assert!(!config.is_available(), "没有模型时不算可用");
+    assert!(config.validate().is_ok());
+}
+
+#[test]
+fn ranked_models_orders_by_channel_then_model_priority() {
+    let config = VoiceConfig {
+        channels: vec![
+            VoiceChannelConfig {
+                name: "backup".to_owned(),
+                priority: 10,
+                ..VoiceChannelConfig::default()
+            },
+            VoiceChannelConfig {
+                name: "primary".to_owned(),
+                priority: 100,
+                ..VoiceChannelConfig::default()
+            },
+        ],
+        models: vec![
+            VoiceModelConfig {
+                name: "backup-tts".to_owned(),
+                channel: "backup".to_owned(),
+                role: VOICE_ROLE_TTS.to_owned(),
+                voice: "speaker".to_owned(),
+                priority: 100,
+                ..VoiceModelConfig::default()
+            },
+            VoiceModelConfig {
+                name: "primary-tts".to_owned(),
+                channel: "primary".to_owned(),
+                role: VOICE_ROLE_TTS.to_owned(),
+                voice: "speaker".to_owned(),
+                ..VoiceModelConfig::default()
+            },
+        ],
+    };
+    let ranked: Vec<&str> = config
+        .ranked_models(VOICE_ROLE_TTS)
+        .into_iter()
+        .map(|(model, _)| model.name.as_str())
+        .collect();
+    assert_eq!(
+        ranked,
+        ["primary-tts", "backup-tts"],
+        "渠道优先级压过模型优先级"
+    );
+}
+
+#[test]
+fn ranked_models_skips_disabled_channel_and_other_roles() {
+    let mut config = sample_config();
+    assert_eq!(config.ranked_models(VOICE_ROLE_TTS).len(), 1);
+    assert!(
+        config.ranked_models(VOICE_ROLE_ASR).is_empty(),
+        "角色不同不混用"
+    );
+    config.channels[0].enabled = false;
+    assert!(
+        config.ranked_models(VOICE_ROLE_TTS).is_empty(),
+        "停用渠道的模型不参与选择"
+    );
+}
+
+#[test]
+fn toml_roundtrip_preserves_all_voice_fields() {
+    let config = sample_config();
+    let text = toml::to_string(&config).expect("序列化应成功");
+    let restored: VoiceConfig = toml::from_str(&text).expect("反序列化应成功");
+    assert_eq!(config, restored);
+}
+
+#[test]
+fn sample_config_validates() {
+    assert!(sample_config().validate().is_ok());
+}
+
+#[test]
+fn tts_model_requires_voice() {
+    let mut config = sample_config();
+    config.models[0].voice.clear();
+    assert!(config.validate().is_err());
+}
+
+#[test]
+fn model_channel_must_exist() {
+    let mut config = sample_config();
+    config.models[0].channel = "missing".to_owned();
+    assert!(config.validate().is_err());
+}
+
+#[test]
+fn speech_rate_bounds_are_enforced() {
+    let mut config = sample_config();
+    config.models[0].speech_rate = 101;
+    assert!(config.validate().is_err());
+    config.models[0].speech_rate = -51;
+    assert!(config.validate().is_err());
+}
+
+#[test]
+fn duplicate_model_names_and_bad_transport_are_rejected() {
+    let mut config = sample_config();
+    let duplicate = config.models[0].clone();
+    config.models.push(duplicate);
+    assert!(config.validate().is_err(), "段内模型重名必须拒绝");
+
+    let mut bad_transport = sample_config();
+    bad_transport.channels[0].wire_transport = "grpc".to_owned();
+    assert!(bad_transport.validate().is_err(), "非法传输链路必须拒绝");
+}
+
+#[test]
+fn upsert_channel_profile_renames_preserves_key_and_model_order() {
+    let mut config = VoiceConfig {
+        channels: vec![
+            VoiceChannelConfig {
+                name: "alpha".to_owned(),
+                api_key: Some("secret-alpha".to_owned()),
+                ..VoiceChannelConfig::default()
+            },
+            VoiceChannelConfig {
+                name: "beta".to_owned(),
+                ..VoiceChannelConfig::default()
+            },
+        ],
+        models: vec![
+            VoiceModelConfig {
+                name: "alpha-first".to_owned(),
+                channel: "alpha".to_owned(),
+                role: VOICE_ROLE_TTS.to_owned(),
+                voice: "v1".to_owned(),
+                ..VoiceModelConfig::default()
+            },
+            VoiceModelConfig {
+                name: "beta-only".to_owned(),
+                channel: "beta".to_owned(),
+                role: VOICE_ROLE_ASR.to_owned(),
+                ..VoiceModelConfig::default()
+            },
+            VoiceModelConfig {
+                name: "alpha-second".to_owned(),
+                channel: "alpha".to_owned(),
+                role: VOICE_ROLE_TTS.to_owned(),
+                voice: "v2".to_owned(),
+                ..VoiceModelConfig::default()
+            },
+        ],
+    };
+
+    let renamed = VoiceChannelConfig {
+        name: "alpha-v2".to_owned(),
+        api_key: None,
+        ..VoiceChannelConfig::default()
+    };
+    let models = vec![
+        VoiceModelConfig {
+            name: "alpha-second".to_owned(),
+            id: "id-2".to_owned(),
+            role: VOICE_ROLE_TTS.to_owned(),
+            voice: "v2-updated".to_owned(),
+            ..VoiceModelConfig::default()
+        },
+        VoiceModelConfig {
+            name: "alpha-first".to_owned(),
+            id: "id-1".to_owned(),
+            role: VOICE_ROLE_TTS.to_owned(),
+            voice: "v1-updated".to_owned(),
+            ..VoiceModelConfig::default()
+        },
+    ];
+
+    config
+        .upsert_channel_profile(renamed, models, Some("alpha"))
+        .expect("改名与更新必须成功");
+
+    assert_eq!(config.channels[0].name, "alpha-v2");
+    assert_eq!(
+        config.channels[0].api_key.as_deref(),
+        Some("secret-alpha"),
+        "渠道改名必须继承原明文 api_key"
+    );
+    let names: Vec<&str> = config.models.iter().map(|m| m.name.as_str()).collect();
+    assert_eq!(
+        names,
+        ["alpha-first", "beta-only", "alpha-second"],
+        "既有模型的声明顺序必须保持不变"
+    );
+    assert_eq!(config.models[0].channel, "alpha-v2");
+    assert_eq!(config.models[2].voice, "v2-updated");
+    assert_eq!(config.models[1].channel, "beta");
+
+    let removed = config
+        .remove_channel_profile("alpha-v2")
+        .expect("移除渠道必须成功");
+    assert_eq!(removed, 2, "移除渠道必须连带移除其名下 2 条模型");
+    assert_eq!(config.channels.len(), 1);
+    assert_eq!(config.models.len(), 1);
+    assert_eq!(config.models[0].name, "beta-only");
+}
+
+#[test]
+fn voice_endpoint_and_resource_id_resolution_and_strict_roles() {
+    use super::{
+        VOICE_ROLE_ASR, VOICE_ROLE_TTS, default_voice_base_url, resolve_voice_endpoint,
+        resolve_voice_resource_id,
+    };
+
+    let volc = crate::PROVIDER_PROTOCOL_VOLCENGINE_ARK_MULTIMODAL;
+    let dashscope = crate::PROVIDER_PROTOCOL_DASHSCOPE;
+
+    assert_eq!(
+        default_voice_base_url(volc),
+        Some("wss://openspeech.bytedance.com")
+    );
+    assert_eq!(
+        resolve_voice_endpoint(volc, "wss://openspeech.bytedance.com", VOICE_ROLE_TTS),
+        "wss://openspeech.bytedance.com/api/v3/plan/tts/unidirectional/stream"
+    );
+    assert_eq!(
+        resolve_voice_endpoint(volc, "wss://openspeech.bytedance.com/", VOICE_ROLE_ASR),
+        "wss://openspeech.bytedance.com/api/v3/plan/sauc/bigmodel_nostream"
+    );
+    assert_eq!(
+        resolve_voice_endpoint(
+            volc,
+            "wss://openspeech.bytedance.com/api/v3/plan/tts/bidirection",
+            VOICE_ROLE_TTS
+        ),
+        "wss://openspeech.bytedance.com/api/v3/plan/tts/bidirection",
+        "用户显式指定完整流式端点时必须原样保留"
+    );
+
+    assert_eq!(
+        resolve_voice_resource_id(volc, "doubao-seed-tts-2.0"),
+        "seed-tts-2.0"
+    );
+    assert_eq!(
+        resolve_voice_resource_id(volc, "seed-tts-2.0"),
+        "seed-tts-2.0"
+    );
+    assert_eq!(
+        resolve_voice_resource_id(volc, "doubao-seed-asr-2.0"),
+        "volc.seedasr.sauc.duration"
+    );
+    assert_eq!(
+        resolve_voice_resource_id(dashscope, "qwen-audio-3.1-tts-plus"),
+        "qwen-audio-3.1-tts-plus"
+    );
+
+    let mut invalid_role = sample_config();
+    invalid_role.models[0].role = "realtime".to_owned();
+    assert!(
+        invalid_role.validate().is_err(),
+        "仅支持 asr / tts 角色，realtime 应被拒绝"
+    );
+
+    let mut invalid_protocol = sample_config();
+    invalid_protocol.channels[0].protocol = "openai".to_owned();
+    assert!(
+        invalid_protocol.validate().is_err(),
+        "一期仅支持火山引擎与阿里百炼，其余协议应被拒绝"
+    );
+}

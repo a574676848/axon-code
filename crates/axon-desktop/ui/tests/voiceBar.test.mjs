@@ -14,6 +14,7 @@ function voice(overrides = {}) {
     available: true,
     phase: 'listening',
     partial: '',
+    assistant: '',
     error: null,
     active: true,
     elapsedMs: 0,

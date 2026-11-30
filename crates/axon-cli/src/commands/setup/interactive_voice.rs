@@ -1,63 +1,112 @@
-//! `axon setup` TUI 语音页：读取并编辑独立 `[voice]` 段。
+//! `axon setup` TUI 语音页：目录式管理多渠道与多模型，体验对齐 LLM Providers / Models。
 //!
-//! 本模块只做输入层：收集到的参数填进 [`VoiceSetupCommand`]，交回 `run_setup`
-//! 走同一条 plan / confirm / SetupTransaction 链路，落盘逻辑始终只有一份。
+//! 本模块维护一份内存草稿 [`VoiceInteractiveState`]（含 `VoiceConfig` 草稿与 `.env` 密钥变更），
+//! 允许用户在同一轮 `axon setup` 中自由新增、编辑、改名、启停、配置密钥或移除多条语音渠道与模型；
+//! 按 `[S]` 时统一校验并交由 `SetupTransaction` 原子提交，按 `Esc` / `[Q]` 取消则零写入。
 
-use axon_config::{AxonConfig, VoiceChannelConfig, VoiceModelConfig};
+use std::path::Path;
 
-use crate::{VoiceRoleArg, VoiceSetupCommand, VoiceTurnDetectionArg};
+use axon_config::setup::EnvKeyChange;
+use axon_config::{AxonConfig, VoiceChannelConfig, VoiceConfig, VoiceModelConfig};
 
 use super::{
-    setup_interactive_canvas::render_setup_frame,
-    setup_interactive_prompts::{prompt_choice, prompt_i32, prompt_string},
+    setup_interactive_canvas::{
+        ESCAPE_CHOICE, menu_rows, read_frame_choice, read_single_column_menu_choice,
+        render_setup_frame,
+    },
+    setup_interactive_prompts::prompt_yes_no,
     setup_interactive_style::{SetupStyle, paint},
+    setup_interactive_voice_editors::{
+        edit_voice_channel, edit_voice_model, next_unique_name, summarize_voice_diff,
+    },
 };
 
-const ROLES: &[&str] = &["asr", "tts", "realtime"];
-const TURNS: &[&str] = &["server_vad", "smart_turn_v2", "manual"];
+const NEW_ITEM_CHOICE: &str = "N";
 
-/// Esc 或非候选值一律回落到当前值，避免误改。
-fn pick(current: &str, next: String, allowed: &[&str]) -> String {
-    if allowed.contains(&next.as_str()) {
-        next
-    } else {
-        current.to_owned()
+/// TUI 会话期间暂存的语音配置草稿与 `.env` 密钥变更。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct VoiceInteractiveState {
+    /// 暂存的 `[voice]` 段草稿；`None` 表示本轮尚未修改。
+    pub(crate) draft: Option<VoiceConfig>,
+    /// 暂存的语音渠道密钥变更（写入或清除相邻 `.env`）。
+    pub(crate) env_changes: Vec<EnvKeyChange>,
+}
+
+impl VoiceInteractiveState {
+    /// 本轮是否存在未保存的语音配置或密钥变更。
+    #[must_use]
+    pub(crate) fn has_pending_changes(&self, original: &VoiceConfig) -> bool {
+        !self.env_changes.is_empty() || self.draft.as_ref().is_some_and(|draft| draft != original)
+    }
+
+    /// 返回当前面向展示的语音配置快照（有草稿看草稿，无草稿看原始配置）。
+    #[must_use]
+    pub(crate) fn effective<'a>(&'a self, original: &'a VoiceConfig) -> &'a VoiceConfig {
+        self.draft.as_ref().unwrap_or(original)
+    }
+
+    /// 生成面向预览与事务报告的中文变更摘要（绝不含密钥明文）。
+    #[must_use]
+    pub(crate) fn summarize_changes(&self, original: &VoiceConfig) -> Vec<String> {
+        let mut summary = match &self.draft {
+            Some(draft) if draft != original => summarize_voice_diff(original, draft),
+            _ => Vec::new(),
+        };
+        for change in &self.env_changes {
+            match change {
+                EnvKeyChange::Set(key, _) => summary.push(format!("已更新语音密钥 {key}")),
+                EnvKeyChange::Clear(key) => summary.push(format!("已清除语音密钥 {key}")),
+            }
+        }
+        summary
     }
 }
 
-fn role_arg(value: &str) -> VoiceRoleArg {
-    match value {
-        "tts" => VoiceRoleArg::Tts,
-        "realtime" => VoiceRoleArg::Realtime,
-        _ => VoiceRoleArg::Asr,
+/// 进入 TUI 语音主菜单：管理渠道目录、模型目录或整段重置。
+pub(super) fn collect_voice_input(
+    config: &AxonConfig,
+    env_path: &Path,
+    state: &mut VoiceInteractiveState,
+) {
+    let draft = state.draft.get_or_insert_with(|| config.voice.clone());
+    loop {
+        let channels_count = draft.channels.len();
+        let models_count = draft.models.len();
+        let choices = ["1", "2", "R"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect::<Vec<_>>();
+        let choice = read_single_column_menu_choice(
+            |prompt, focus, selected| {
+                render_voice_home(draft, prompt, focus, selected);
+            },
+            "选择操作",
+            &choices,
+            0,
+            false,
+        );
+        match choice.to_ascii_uppercase().as_str() {
+            "1" => collect_voice_channel_catalog(draft, env_path, &mut state.env_changes),
+            "2" => collect_voice_model_catalog(draft),
+            "R" => {
+                if (channels_count > 0 || models_count > 0)
+                    && prompt_yes_no(
+                        "影响：清空全部语音渠道与语音模型配置。确认重置语音配置?",
+                        false,
+                    )
+                {
+                    *draft = VoiceConfig::default();
+                }
+            }
+            "0" | "" | ESCAPE_CHOICE => break,
+            _ => {}
+        }
     }
 }
 
-fn turn_arg(value: &str) -> VoiceTurnDetectionArg {
-    match value {
-        "smart_turn_v2" => VoiceTurnDetectionArg::SmartTurn,
-        "manual" => VoiceTurnDetectionArg::Manual,
-        _ => VoiceTurnDetectionArg::ServerVad,
-    }
-}
-
-fn ensure_channel(cmd: &mut VoiceSetupCommand, name: &str) {
-    if cmd.channel.is_none() && !name.is_empty() {
-        cmd.channel = Some(name.to_owned());
-    }
-}
-
-fn ensure_model(cmd: &mut VoiceSetupCommand, name: &str) {
-    if cmd.model.is_none() && !name.is_empty() {
-        cmd.model = Some(name.to_owned());
-    }
-}
-
-/// 语音页仪表盘：一屏看清当前 `[voice]` 段。
-pub(super) fn print_voice_dashboard(config: &AxonConfig) {
-    let voice = &config.voice;
+fn render_voice_home(voice: &VoiceConfig, prompt: &str, focus: usize, selected: Option<usize>) {
     let mut lines = vec![
-        paint(SetupStyle::Muted, "主菜单  ›  语音"),
+        paint(SetupStyle::Muted, "主菜单  ›  Voice"),
         String::new(),
         format!(
             "  状态   : {}",
@@ -67,217 +116,219 @@ pub(super) fn print_voice_dashboard(config: &AxonConfig) {
                 "未配置"
             }
         ),
-        format!("  渠道   : {}", voice.channels.len()),
-        format!("  模型   : {}", voice.models.len()),
+        format!("  渠道   : {} 个", voice.channels.len()),
+        format!("  模型   : {} 个", voice.models.len()),
     ];
-    if let Some(channel) = voice.channels.first() {
+    for channel in voice.channels.iter().take(4) {
+        let flag = if channel.enabled { "启用" } else { "停用" };
         lines.push(format!(
-            "    - {} @ {} ({})",
-            channel.name, channel.base_url, channel.wire_transport
+            "    - {} [{} / {}]",
+            channel.name, channel.protocol, flag
         ));
     }
-    if let Some(model) = voice.models.first() {
-        lines.push(format!(
-            "    - {} [{}] voice={} rate={}",
-            model.name, model.role, model.voice, model.speech_rate
-        ));
+    if voice.channels.len() > 4 {
+        lines.push(format!("    ... 共 {} 个语音渠道", voice.channels.len()));
     }
+    lines.push(String::new());
+    lines.extend(menu_rows(
+        &[
+            format!("[1] 语音渠道目录 ({})", voice.channels.len()),
+            format!("[2] 语音模型目录 ({})", voice.models.len()),
+            paint(SetupStyle::Warning, "[R] 重置全部语音配置"),
+        ],
+        focus,
+        selected,
+    ));
     lines.extend([
         String::new(),
-        paint(SetupStyle::Muted, "逐项回车保留原值；Esc 返回主菜单"),
+        paint(SetupStyle::Muted, "方向键移动；回车确认；Esc 返回主菜单"),
+        paint(SetupStyle::Accent, prompt),
     ]);
-    render_setup_frame(&paint(SetupStyle::Accent, "VOICE CONFIG"), &lines);
+    render_setup_frame(&paint(SetupStyle::Accent, "VOICE CONFIGURATION"), &lines);
 }
 
-/// 渠道级输入。仅当值真正变化才写 `cmd`，并保证同时带上渠道名。
-fn collect_channel_input(current: Option<&VoiceChannelConfig>, cmd: &mut VoiceSetupCommand) {
-    let name_now = current.map_or_else(String::new, |c| c.name.clone());
-    let name = prompt_string("渠道名称", "语音渠道名，如 volc-tts；回车保留", &name_now);
-    if name != name_now && !name.is_empty() {
-        cmd.channel = Some(name.clone());
-    }
+fn collect_voice_channel_catalog(
+    draft: &mut VoiceConfig,
+    env_path: &Path,
+    env_changes: &mut Vec<EnvKeyChange>,
+) {
+    loop {
+        let mut labels = draft
+            .channels
+            .iter()
+            .enumerate()
+            .map(|(index, channel)| {
+                let owned = draft
+                    .models
+                    .iter()
+                    .filter(|model| model.channel == channel.name)
+                    .count();
+                let flag = if channel.enabled { "启用" } else { "停用" };
+                format!(
+                    "[{}] {} / {} ({flag} · {owned} 条模型)",
+                    index + 1,
+                    channel.name,
+                    channel.protocol
+                )
+            })
+            .collect::<Vec<_>>();
+        labels.push("[N] 新增语音渠道".to_owned());
 
-    let base_now = current.map_or_else(String::new, |c| c.base_url.clone());
-    let base = prompt_string("API 地址", "语音服务基址；回车保留", &base_now);
-    if base != base_now && !name.is_empty() {
-        ensure_channel(cmd, &name);
-        cmd.base_url = Some(base);
-    }
-
-    let ws_now = current
-        .and_then(|c| c.websocket_url.clone())
-        .unwrap_or_default();
-    let ws = prompt_string("WebSocket 地址", "留空则由 API 地址推导；回车保留", &ws_now);
-    if ws != ws_now && !name.is_empty() {
-        ensure_channel(cmd, &name);
-        cmd.websocket_url = Some(ws);
-    }
-
-    let env_now = current
-        .and_then(|c| c.api_key_env.clone())
-        .unwrap_or_default();
-    let env = prompt_string(
-        "密钥环境变量名",
-        "仅变量名，不收密钥明文；回车保留",
-        &env_now,
-    );
-    if env != env_now && !name.is_empty() {
-        ensure_channel(cmd, &name);
-        cmd.api_key_env = Some(env);
-    }
-
-    let priority_now = current.map_or(0, |c| c.priority);
-    let priority = prompt_i32("渠道优先级", "数值越大越优先；回车保留", priority_now);
-    if priority != priority_now && !name.is_empty() {
-        ensure_channel(cmd, &name);
-        cmd.channel_priority = Some(priority);
-    }
-
-    let weight_now = current.map_or(1, |c| c.weight);
-    let weight_now_i32 = i32::try_from(weight_now).unwrap_or(i32::MAX);
-    let weight = prompt_i32(
-        "渠道权重",
-        "同优先级内越大越优先（≥1）；回车保留",
-        weight_now_i32,
-    );
-    if weight != weight_now_i32 && !name.is_empty() {
-        ensure_channel(cmd, &name);
-        cmd.channel_weight = u32::try_from(weight.max(1)).ok();
-    }
-}
-
-/// 模型级输入。仅当值真正变化才写 `cmd`，并保证同时带上模型名。
-fn collect_model_input(current: Option<&VoiceModelConfig>, cmd: &mut VoiceSetupCommand) {
-    let name_now = current.map_or_else(String::new, |m| m.name.clone());
-    let name = prompt_string("模型名称", "语音模型路由名；回车保留", &name_now);
-    if name != name_now && !name.is_empty() {
-        cmd.model = Some(name.clone());
-    }
-
-    let id_now = current.map_or_else(String::new, |m| m.id.clone());
-    let id = prompt_string("上游模型标识", "供应商侧模型 id；回车保留", &id_now);
-    if id != id_now && !name.is_empty() {
-        ensure_model(cmd, &name);
-        cmd.id = Some(id);
-    }
-
-    let role_now = current.map_or("asr", |m| m.role.as_str());
-    let role = pick(
-        role_now,
-        prompt_choice(
-            "模型角色",
-            "asr 识别 / tts 合成 / realtime 实时",
-            ROLES,
-            role_now,
-        ),
-        ROLES,
-    );
-    if role != role_now && !name.is_empty() {
-        ensure_model(cmd, &name);
-        cmd.role = Some(role_arg(&role));
-    }
-
-    let speaker_now = current.map_or_else(String::new, |m| m.voice.clone());
-    let speaker = prompt_string("音色标识", "tts/realtime 必填；回车保留", &speaker_now);
-    if speaker != speaker_now && !name.is_empty() {
-        ensure_model(cmd, &name);
-        cmd.speaker = Some(speaker);
-    }
-
-    let rate_now = current.map_or(0, |m| m.speech_rate);
-    let rate = prompt_i32("语速", "-50 到 100；回车保留", rate_now);
-    if rate != rate_now && !name.is_empty() {
-        ensure_model(cmd, &name);
-        cmd.rate = Some(rate);
-    }
-
-    let turn_now = current.map_or("server_vad", |m| m.turn_detection.as_str());
-    let turn = pick(
-        turn_now,
-        prompt_choice("轮次检测", "服务端 VAD / 语义轮次 / 手动", TURNS, turn_now),
-        TURNS,
-    );
-    if turn != turn_now && !name.is_empty() {
-        ensure_model(cmd, &name);
-        cmd.turn_detection = Some(turn_arg(&turn));
-    }
-
-    let priority_now = current.map_or(0, |m| m.priority);
-    let priority = prompt_i32("模型优先级", "数值越大越优先；回车保留", priority_now);
-    if priority != priority_now && !name.is_empty() {
-        ensure_model(cmd, &name);
-        cmd.model_priority = Some(priority);
-    }
-
-    let weight_now = current.map_or(1, |m| m.weight);
-    let weight_now_i32 = i32::try_from(weight_now).unwrap_or(i32::MAX);
-    let weight = prompt_i32(
-        "模型权重",
-        "同优先级内越大越优先（≥1）；回车保留",
-        weight_now_i32,
-    );
-    if weight != weight_now_i32 && !name.is_empty() {
-        ensure_model(cmd, &name);
-        cmd.model_weight = u32::try_from(weight.max(1)).ok();
-    }
-}
-
-/// 进入 TUI 语音页，收集参数后返回可被 `run_setup` 复用的命令。
-pub(super) fn collect_voice_input(config: &AxonConfig) -> VoiceSetupCommand {
-    print_voice_dashboard(config);
-    let voice = &config.voice;
-    let mut cmd = VoiceSetupCommand::default();
-
-    collect_channel_input(voice.channels.first(), &mut cmd);
-    collect_model_input(voice.models.first(), &mut cmd);
-    cmd
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use axon_config::voice::{
-        VOICE_ROLE_TTS, VOICE_TURN_MANUAL, VOICE_TURN_SERVER_VAD, VOICE_TURN_SMART_TURN,
-    };
-
-    #[test]
-    fn escape_and_unknown_values_fall_back_to_current() {
-        assert_eq!(pick("asr", "escape".to_owned(), ROLES), "asr");
-        assert_eq!(pick("tts", "bogus".to_owned(), ROLES), "tts");
-        assert_eq!(pick("realtime", "tts".to_owned(), ROLES), "tts");
-    }
-
-    #[test]
-    fn enum_mapping_matches_config_constants() {
-        assert_eq!(role_arg("tts").as_config_value(), VOICE_ROLE_TTS);
-        assert_eq!(
-            turn_arg("server_vad").as_config_value(),
-            VOICE_TURN_SERVER_VAD
+        let values = (1..=draft.channels.len())
+            .map(|index| index.to_string())
+            .chain(std::iter::once(NEW_ITEM_CHOICE.to_owned()))
+            .collect::<Vec<_>>();
+        let choice = read_single_column_menu_choice(
+            |prompt, focus, selected| {
+                let mut lines = vec![
+                    paint(SetupStyle::Muted, "主菜单  ›  Voice  ›  语音渠道"),
+                    String::new(),
+                ];
+                lines.extend(menu_rows(&labels, focus, selected));
+                lines.extend([
+                    String::new(),
+                    paint(SetupStyle::Muted, "方向键移动；回车确认；Esc 返回语音菜单"),
+                    paint(SetupStyle::Accent, prompt),
+                ]);
+                render_setup_frame(&paint(SetupStyle::Accent, "VOICE CHANNELS CATALOG"), &lines);
+            },
+            "选择语音渠道",
+            &values,
+            0,
+            false,
         );
-        assert_eq!(
-            turn_arg("smart_turn_v2").as_config_value(),
-            VOICE_TURN_SMART_TURN
+        match choice.as_str() {
+            NEW_ITEM_CHOICE => {
+                let existing: Vec<&str> = draft
+                    .channels
+                    .iter()
+                    .map(|item| item.name.as_str())
+                    .collect();
+                let name = next_unique_name("volcengine", &existing);
+                let mut created = VoiceChannelConfig {
+                    name,
+                    ..VoiceChannelConfig::default()
+                };
+                if let Some(url) = axon_config::voice::default_voice_base_url(&created.protocol) {
+                    created.base_url = url.to_owned();
+                }
+                if let Some(env) = axon_config::voice::default_voice_api_key_env(&created.protocol)
+                {
+                    created.api_key_env = Some(env.to_owned());
+                }
+                draft.channels.push(created);
+                let index = draft.channels.len() - 1;
+                edit_voice_channel(draft, env_path, env_changes, index);
+            }
+            "" | ESCAPE_CHOICE => break,
+            _ => {
+                let Some(index) = choice
+                    .parse::<usize>()
+                    .ok()
+                    .and_then(|value| value.checked_sub(1))
+                else {
+                    continue;
+                };
+                if index < draft.channels.len() {
+                    edit_voice_channel(draft, env_path, env_changes, index);
+                }
+            }
+        }
+    }
+}
+
+fn collect_voice_model_catalog(draft: &mut VoiceConfig) {
+    loop {
+        let mut labels = draft
+            .models
+            .iter()
+            .enumerate()
+            .map(|(index, model)| {
+                format!(
+                    "[{}] {} [{}] / {}",
+                    index + 1,
+                    model.name,
+                    model.role,
+                    model.channel
+                )
+            })
+            .collect::<Vec<_>>();
+        labels.push("[N] 新增语音模型".to_owned());
+
+        let values = (1..=draft.models.len())
+            .map(|index| index.to_string())
+            .chain(std::iter::once(NEW_ITEM_CHOICE.to_owned()))
+            .collect::<Vec<_>>();
+        let choice = read_single_column_menu_choice(
+            |prompt, focus, selected| {
+                let mut lines = vec![
+                    paint(SetupStyle::Muted, "主菜单  ›  Voice  ›  语音模型"),
+                    String::new(),
+                ];
+                lines.extend(menu_rows(&labels, focus, selected));
+                lines.extend([
+                    String::new(),
+                    paint(SetupStyle::Muted, "方向键移动；回车确认；Esc 返回语音菜单"),
+                    paint(SetupStyle::Accent, prompt),
+                ]);
+                render_setup_frame(&paint(SetupStyle::Accent, "VOICE MODELS CATALOG"), &lines);
+            },
+            "选择语音模型",
+            &values,
+            0,
+            false,
         );
-        assert_eq!(turn_arg("manual").as_config_value(), VOICE_TURN_MANUAL);
+        match choice.as_str() {
+            NEW_ITEM_CHOICE => {
+                let Some(default_channel) = draft.channels.first().map(|item| item.name.clone())
+                else {
+                    show_notice_frame(
+                        "需要先配置语音渠道",
+                        "请先在「语音渠道目录」中新增至少一个语音渠道，再添加语音模型。",
+                    );
+                    continue;
+                };
+                let existing: Vec<&str> =
+                    draft.models.iter().map(|item| item.name.as_str()).collect();
+                let name = next_unique_name("voice-model", &existing);
+                draft.models.push(VoiceModelConfig {
+                    name,
+                    channel: default_channel,
+                    ..VoiceModelConfig::default()
+                });
+                let index = draft.models.len() - 1;
+                edit_voice_model(draft, index);
+            }
+            "" | ESCAPE_CHOICE => break,
+            _ => {
+                let Some(index) = choice
+                    .parse::<usize>()
+                    .ok()
+                    .and_then(|value| value.checked_sub(1))
+                else {
+                    continue;
+                };
+                if index < draft.models.len() {
+                    edit_voice_model(draft, index);
+                }
+            }
+        }
     }
+}
 
-    #[test]
-    fn channel_and_model_name_are_set_once() {
-        let mut cmd = VoiceSetupCommand::default();
-        ensure_channel(&mut cmd, "volc-tts");
-        ensure_channel(&mut cmd, "other");
-        assert_eq!(cmd.channel.as_deref(), Some("volc-tts"));
-        ensure_model(&mut cmd, "seed-tts");
-        ensure_model(&mut cmd, "other");
-        assert_eq!(cmd.model.as_deref(), Some("seed-tts"));
-    }
-
-    #[test]
-    fn empty_name_never_creates_a_channel_or_model() {
-        let mut cmd = VoiceSetupCommand::default();
-        ensure_channel(&mut cmd, "");
-        ensure_model(&mut cmd, "");
-        assert!(cmd.channel.is_none());
-        assert!(cmd.model.is_none());
-    }
+/// 在交互画布内展示一条提示并返回。
+pub(super) fn show_notice_frame(title: &str, message: &str) {
+    let _ = read_frame_choice(
+        |prompt| {
+            let lines = vec![
+                paint(SetupStyle::Warning, message),
+                String::new(),
+                paint(SetupStyle::Muted, "按 Enter 或 Esc 返回继续编辑。"),
+                String::new(),
+                paint(SetupStyle::Accent, prompt),
+            ];
+            render_setup_frame(&paint(SetupStyle::Accent, title), &lines);
+        },
+        "返回 ❯",
+    );
 }

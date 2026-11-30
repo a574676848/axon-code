@@ -16,13 +16,11 @@ Axon 的语音把「说话」当作输入方式，把「朗读」当作输出方
 
 ## 2. 当前状态
 
-**语音界面入口**：桌面端保留麦克风按钮、录音条与设置里的语音配置页。语音配置页先列渠道卡片，点「编辑」进弹窗同时改渠道字段与它名下的模型：保存时整段写回，渠道改名会同步模型归属，删渠道连带删掉名下模型；输入设备在同页顶部。旧「文本朗读」那套自动朗读开关、消息朗读按钮与人设页音色选择已整体下线，不再有第二套并行的朗读能力。
+**语音界面入口**：桌面端保留麦克风按钮、录音条与设置里的语音配置页。语音配置页与「模型」设置页同构：顶部为语音输入设备面板，下方逐张展示语音供应商卡片，右上角「添加供应商」就地新建，点击卡片「编辑」就地展开供应商连接参数与名下 ASR / TTS 语音产品清单，密钥通过统一弹窗写入 `.env`，保存时整卡原子落盘；供应商改名会同步名下产品归属，移除供应商连带移除其名下产品。旧「文本朗读」那套自动朗读开关、消息朗读按钮与人设页音色选择已整体下线，不再有第二套并行的朗读能力。
 
-**端到端 realtime 车道已接入**：daemon 用一条 WebSocket 直连阿里百炼 realtime 服务，上行 16 kHz PCM，下行 24 kHz PCM 在 daemon 内降到 16 kHz 后交给桌面端播放。端点与模型来自 `[voice]` 段里 `role = "realtime"` 的模型；没有配置时按进程环境兜底（`AXON_VOICE_REALTIME_API_KEY` 或 `DASHSCOPE_API_KEY`），仍缺凭据就如实回落，不假装就绪。
+**合成已接入火山引擎 Agent Plan**：支持单向流式、双向流式与 HTTP 端点，默认走 `wss://openspeech.bytedance.com/api/v3/plan/tts/unidirectional/stream`，文本进、WAV 出；`/tts`、`/cue`、`/preview` 三个接口按裸 WAV 下发，桌面端沿用既有播放模型。端点、资源标识与音色来自 `[voice]` 段里 `role = "tts"` 的语音产品，凭据按供应商的 `api_key_env` 解析（火山引擎默认 `ARK_KEY`）。
 
-**合成已接入火山方舟 Agent Plan**：daemon 直连 `wss://openspeech.bytedance.com/api/v3/plan/tts/unidirectional/stream`，文本进、WAV 出；`/tts`、`/cue`、`/preview` 三个接口按裸 WAV 下发，桌面端沿用既有播放模型。端点、资源标识与音色来自 `[voice]` 段里 `role = "tts"` 的模型，凭据按渠道的 `api_key_env` 解析（方舟填 `ARK_KEY`）。
-
-**级联识别已接入火山方舟 Agent Plan**：daemon 直连 `wss://openspeech.bytedance.com/api/v3/plan/sauc/bigmodel_nostream`，上行 16 kHz PCM 按帧封装、末帧收尾，服务端 `result.text` 与 `utterances` 时间戳翻成既有 `partial`/`final` 事件。端点与资源标识来自 `[voice]` 段里 `role = "asr"` 的模型（`id` 填 `volc.seedasr.sauc.duration`），凭据按渠道的 `api_key_env` 解析（方舟填 `ARK_KEY`）；缺凭据时建会话如实回 `provider_unavailable`。两条车道互斥：realtime 配置齐全优先走 realtime，否则回落级联。
+**识别已接入火山引擎 Agent Plan**：默认走 `wss://openspeech.bytedance.com/api/v3/plan/sauc/bigmodel_nostream`，上行 16 kHz PCM 按帧封装、末帧收尾，服务端 `result.text` 与 `utterances` 时间戳翻成既有 `partial`/`final` 事件。端点与资源标识来自 `[voice]` 段里 `role = "asr"` 的语音产品（`id` 填 `volc.seedasr.sauc.duration` 或 `doubao-seed-asr-2.0`），凭据按供应商的 `api_key_env` 解析；火山引擎供应商填写根域名 `wss://openspeech.bytedance.com` 即可同时承载 ASR 与 TTS，也可以按控制台填写完整流式端点覆盖。缺凭据时建会话如实回 `provider_unavailable`。
 
 ---
 
@@ -82,9 +80,9 @@ Axon 的语音把「说话」当作输入方式，把「朗读」当作输出方
 
 ## 6. 配置面
 
-`[voice]` 段是唯一真值源：daemon 启动时把它映射成运行参数注入网关，识别、合成与会话三条能力都从这一份快照读取；桌面设置页与 `axon setup voice` 改的是同一段。字段与校验见[配置参考指南](./configuration.md)。
+`[voice]` 段是唯一真值源：daemon 启动时把它映射成运行参数注入网关，识别与合成能力都从这一份快照读取；桌面设置页、`axon setup` 交互式配置与 `axon setup voice` 子命令改的是同一段。字段与校验见[配置参考指南](./configuration.md)。
 
-角色分工：`role = "realtime"` 的模型决定会话车道，`role = "tts"` 的模型决定合成渠道，`role = "asr"` 的模型决定级联识别渠道。同一角色的候选按「渠道优先级 → 模型优先级 → 渠道权重 × 模型权重 → 声明顺序」排序，运行时取第一个凭据齐全的候选，后面的候选就是天然的失败回退；没有总开关、默认模型或车道开关这一类配置。缺配置或凭据时该能力如实报不可用，不拿空值去连。
+角色分工：一期支持火山引擎（`volcengine-ark-multimodal`）与阿里百炼（`dashscope`）两家语音供应商；名下语音产品按 `role` 分为 `asr`（语音识别）与 `tts`（语音合成）两类。同一角色的候选按「渠道优先级 → 模型优先级 → 渠道权重 × 模型权重 → 声明顺序」排序，运行时取第一个凭据齐全的候选，后面的候选自然作为失败回退；没有总开关也没有默认模型槽位。缺配置或凭据时该能力如实报不可用，不拿空值去连。
 
 语音人格只有一份真源：`~/.axon/SOUL.md`。daemon 每次建会话时从它抽茧出语音版骨架（身份、性情、语气与语音红线：短句、不列点、不用 markdown），再下发给 realtime 模型；`[voice]` 段不承载人格文本，不存在第二份可漂移的配置。整份 SOUL 不进语音通道——`instructions` 每轮随会话重发，长提示会拖慢首包并稀释指令。改 SOUL 不用重启、不用同步，下一次会话即生效；SOUL 缺失或解析失败时回落到内置兜底人格。
 

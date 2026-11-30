@@ -280,6 +280,8 @@ pub fn run() {
             voice_presets,
             voice_config::voice_config_read,
             voice_config::voice_config_apply,
+            voice_config::voice_channel_profile_upsert,
+            voice_config::voice_channel_profile_remove,
             voice_runtime_status,
             voice_tts,
             voice_preview,

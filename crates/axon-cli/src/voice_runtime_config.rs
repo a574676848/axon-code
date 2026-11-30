@@ -1,13 +1,13 @@
 //! 用户层 `[voice]` 段 → daemon 语音运行参数的映射。
 //!
-//! 只做字段搬运与凭据解析，不做协议决策：渠道协议、端点与资源标识怎么填，
-//! 由 `[voice]` 段决定；daemon 收到什么就用什么。缺凭据的能力一律留空，
-//! 由 daemon 如实报 `provider_unavailable`，这里不编造默认值、不猜厂商。
+//! 只做字段搬运、火山端点/Resource-Id 归一与凭据解析，不做隐式兜底：
+//! 缺凭据的能力一律留空，由 daemon 如实报 `provider_unavailable`。
 
 use axon_config::voice::{
-    VOICE_ROLE_ASR, VOICE_ROLE_REALTIME, VOICE_ROLE_TTS, VoiceChannelConfig, VoiceConfig,
+    VOICE_ROLE_ASR, VOICE_ROLE_TTS, VoiceChannelConfig, VoiceConfig, resolve_voice_endpoint,
+    resolve_voice_resource_id,
 };
-use axon_daemon::{RealtimeEndpoint, RealtimeProtocol, VoiceRuntime, VolcAsrConfig, VolcTtsConfig};
+use axon_daemon::{VoiceRuntime, VolcAsrConfig, VolcTtsConfig};
 use std::path::Path;
 
 /// 默认转写语言：与协议缺省一致。
@@ -19,12 +19,8 @@ const DEFAULT_LANGUAGE: &str = "zh";
 /// 不承载人格文本，避免出现第二份可漂移的真源。
 #[must_use]
 pub fn voice_runtime_from_config(voice: &VoiceConfig, axon_root: &Path) -> VoiceRuntime {
-    VoiceRuntime::new(
-        realtime_endpoint(voice),
-        tts_config(voice),
-        asr_config(voice),
-    )
-    .with_soul(axon_root.join("SOUL.md"))
+    VoiceRuntime::new(None, tts_config(voice), asr_config(voice))
+        .with_soul(axon_root.join("SOUL.md"))
 }
 
 /// 解析渠道凭据：直填优先，其次按环境变量名取，最后读凭据库。
@@ -40,8 +36,9 @@ fn credential(channel: &VoiceChannelConfig) -> Option<String> {
     })
 }
 
-/// 渠道的完整 WS 地址：显式 `websocket_url` 优先，否则用 `base_url`。
-fn endpoint_of(channel: &VoiceChannelConfig) -> Option<String> {
+/// 渠道的完整 WS 地址：显式 `websocket_url` 优先，否则用 `base_url`；
+/// 火山引擎只填根域名时按角色自动补齐默认流式端点，填完整路径时原样保留。
+fn endpoint_of(channel: &VoiceChannelConfig, role: &str) -> Option<String> {
     let base = channel
         .websocket_url
         .clone()
@@ -49,44 +46,25 @@ fn endpoint_of(channel: &VoiceChannelConfig) -> Option<String> {
     if base.trim().is_empty() {
         return None;
     }
-    Some(base)
-}
-
-/// 端到端车道：`realtime` 角色，按渠道/模型的优先级与权重取第一个凭据齐全的候选。
-fn realtime_endpoint(voice: &VoiceConfig) -> Option<RealtimeEndpoint> {
-    voice
-        .ranked_models(VOICE_ROLE_REALTIME)
-        .into_iter()
-        .find_map(|(model, channel)| {
-            let api_key = credential(channel)?;
-            let base = endpoint_of(channel)?;
-            Some(RealtimeEndpoint::from_config(
-                &base,
-                api_key,
-                model.id.clone(),
-                model.voice.clone(),
-                DEFAULT_LANGUAGE,
-                &model.turn_detection,
-                RealtimeProtocol::from_code(&channel.protocol),
-            ))
-        })
+    Some(resolve_voice_endpoint(&channel.protocol, &base, role))
 }
 
 /// 合成渠道：`tts` 角色，按渠道/模型的优先级与权重取第一个凭据齐全的候选。
 ///
-/// `id` 承载上游资源标识（方舟的 `seed-tts-2.0`），模型名只出现在文档口径里，
-/// 协议不上送；`voice` 是音色标识，`speech_rate` 是合成语速。
+/// `id` 同时接受产品名（如 `doubao-seed-tts-2.0`）与上游资源标识（如 `seed-tts-2.0`），
+/// 在此处归一为上游协议所需的 Resource-Id。
 fn tts_config(voice: &VoiceConfig) -> Option<VolcTtsConfig> {
     voice
         .ranked_models(VOICE_ROLE_TTS)
         .into_iter()
         .find_map(|(model, channel)| {
             let api_key = credential(channel)?;
-            let endpoint = endpoint_of(channel)?;
+            let endpoint = endpoint_of(channel, VOICE_ROLE_TTS)?;
+            let resource_id = resolve_voice_resource_id(&channel.protocol, &model.id);
             Some(VolcTtsConfig {
                 endpoint,
                 api_key,
-                resource_id: model.id.clone(),
+                resource_id,
                 speaker: model.voice.clone(),
                 speech_rate: model.speech_rate,
             })
@@ -95,20 +73,26 @@ fn tts_config(voice: &VoiceConfig) -> Option<VolcTtsConfig> {
 
 /// 识别渠道：`asr` 角色，按渠道/模型的优先级与权重取第一个凭据齐全的候选。
 ///
-/// `id` 承载上游资源标识（方舟的 `volc.seedasr.sauc.duration`）；协议上送的
-/// 模型名由实现内置，内部路由名不冒充模型编号。
+/// `id` 同时接受产品名（如 `doubao-seed-asr-2.0`）与上游资源标识（如 `volc.seedasr.sauc.duration`），
+/// 在此处归一为上游协议所需的 Resource-Id。
 fn asr_config(voice: &VoiceConfig) -> Option<VolcAsrConfig> {
     voice
         .ranked_models(VOICE_ROLE_ASR)
         .into_iter()
         .find_map(|(model, channel)| {
             let api_key = credential(channel)?;
-            let endpoint = endpoint_of(channel)?;
+            let endpoint = endpoint_of(channel, VOICE_ROLE_ASR)?;
+            let resource_id = resolve_voice_resource_id(&channel.protocol, &model.id);
+            let display_model = if resource_id != model.id.trim() {
+                model.id.trim()
+            } else {
+                ""
+            };
             Some(VolcAsrConfig::new(
                 endpoint,
                 api_key,
-                model.id.clone(),
-                "",
+                resource_id,
+                display_model,
                 DEFAULT_LANGUAGE,
             ))
         })
@@ -117,12 +101,10 @@ fn asr_config(voice: &VoiceConfig) -> Option<VolcAsrConfig> {
 #[cfg(test)]
 mod tests {
     use axon_config::voice::{
-        VOICE_ROLE_ASR, VOICE_ROLE_REALTIME, VOICE_ROLE_TTS, VoiceChannelConfig, VoiceConfig,
-        VoiceModelConfig,
+        VOICE_ROLE_ASR, VOICE_ROLE_TTS, VoiceChannelConfig, VoiceConfig, VoiceModelConfig,
     };
     use axon_daemon::VoiceRuntime;
 
-    /// 测试用包装：提示词文件按当前目录解析，用例只关心直填、读盘与缺文件三条路径。
     fn voice_runtime_from_config(voice: &VoiceConfig) -> VoiceRuntime {
         super::voice_runtime_from_config(voice, std::path::Path::new("."))
     }
@@ -145,7 +127,7 @@ mod tests {
     }
 
     #[test]
-    fn tts_role_maps_into合成渠道() {
+    fn tts_role_maps_into_tts_config() {
         let voice = VoiceConfig {
             channels: vec![channel("volc-tts")],
             models: vec![VoiceModelConfig {
@@ -163,30 +145,7 @@ mod tests {
         assert_eq!(tts.resource_id, "seed-tts-2.0");
         assert_eq!(tts.speech_rate, 20);
         assert_eq!(tts.endpoint, "wss://example.invalid/voice");
-        assert!(
-            runtime.realtime().is_none(),
-            "没配 realtime 角色就不该有车道"
-        );
-    }
-
-    #[test]
-    fn realtime_role_maps_into车道参数() {
-        let voice = VoiceConfig {
-            channels: vec![channel("bailian")],
-            models: vec![VoiceModelConfig {
-                name: "qwen-realtime".to_owned(),
-                channel: "bailian".to_owned(),
-                id: "qwen-audio-3.1-realtime-flash".to_owned(),
-                role: VOICE_ROLE_REALTIME.to_owned(),
-                voice: "longanlingxin_v3.1".to_owned(),
-                ..VoiceModelConfig::default()
-            }],
-        };
-        let runtime = voice_runtime_from_config(&voice);
-        let endpoint = runtime.realtime().expect("realtime 车道必须装配出来");
-        assert!(endpoint.url.contains("model=qwen-audio-3.1-realtime-flash"));
-        assert_eq!(endpoint.session.voice, "longanlingxin_v3.1");
-        assert!(runtime.tts().is_none());
+        assert!(runtime.realtime().is_none());
     }
 
     #[test]
@@ -211,7 +170,7 @@ mod tests {
     }
 
     #[test]
-    fn asr_role_maps_into识别渠道() {
+    fn asr_role_maps_into_asr_config() {
         let voice = VoiceConfig {
             channels: vec![channel("volc-asr")],
             models: vec![VoiceModelConfig {
@@ -227,6 +186,53 @@ mod tests {
         assert_eq!(asr.resource_id, "volc.seedasr.sauc.duration");
         assert_eq!(asr.endpoint, "wss://example.invalid/voice");
         assert_eq!(asr.language, "zh");
-        assert!(runtime.realtime().is_none(), "asr 角色不等于 realtime 车道");
+        assert!(runtime.realtime().is_none());
+    }
+
+    #[test]
+    fn single_volc_channel_with_origin_url_serves_both_tts_and_asr() {
+        let voice = VoiceConfig {
+            channels: vec![VoiceChannelConfig {
+                name: "volcengine".to_owned(),
+                protocol: axon_config::PROVIDER_PROTOCOL_VOLCENGINE_ARK_MULTIMODAL.to_owned(),
+                base_url: "wss://openspeech.bytedance.com".to_owned(),
+                api_key: Some("ark-secret".to_owned()),
+                ..VoiceChannelConfig::default()
+            }],
+            models: vec![
+                VoiceModelConfig {
+                    name: "doubao-seed-tts-2.0".to_owned(),
+                    channel: "volcengine".to_owned(),
+                    id: "doubao-seed-tts-2.0".to_owned(),
+                    role: VOICE_ROLE_TTS.to_owned(),
+                    voice: "zh_female_shuangkuaisisi_uranus_bigtts".to_owned(),
+                    speech_rate: 10,
+                    ..VoiceModelConfig::default()
+                },
+                VoiceModelConfig {
+                    name: "doubao-seed-asr-2.0".to_owned(),
+                    channel: "volcengine".to_owned(),
+                    id: "doubao-seed-asr-2.0".to_owned(),
+                    role: VOICE_ROLE_ASR.to_owned(),
+                    ..VoiceModelConfig::default()
+                },
+            ],
+        };
+        let runtime = voice_runtime_from_config(&voice);
+        let tts = runtime.tts().expect("单渠道应同时装配 TTS");
+        assert_eq!(
+            tts.endpoint,
+            "wss://openspeech.bytedance.com/api/v3/plan/tts/unidirectional/stream"
+        );
+        assert_eq!(tts.resource_id, "seed-tts-2.0");
+        assert_eq!(tts.speaker, "zh_female_shuangkuaisisi_uranus_bigtts");
+
+        let asr = runtime.asr().expect("单渠道应同时装配 ASR");
+        assert_eq!(
+            asr.endpoint,
+            "wss://openspeech.bytedance.com/api/v3/plan/sauc/bigmodel_nostream"
+        );
+        assert_eq!(asr.resource_id, "volc.seedasr.sauc.duration");
+        assert_eq!(asr.model, "doubao-seed-asr-2.0");
     }
 }

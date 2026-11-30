@@ -1,11 +1,11 @@
 /*
- * 语音配置 DTO：与 `[voice]` 段一一对应，读写共用。
+ * 语音配置 DTO 与写入入参：与 `[voice]` 段一一对应，安全边界对齐供应商档案。
  *
  * 单独成册的原因有两条：`types.ts` 受 700 行上限约束（tools/verify-architecture.ps1），
- * 而语音这段本身与模型管理同构，独立出来更好对照。
+ * 而语音配置与模型管理同构，独立成篇更便于对照维护。
  */
 
-/** 语音渠道 DTO：密钥只以变量名与是否已配置出现，绝无明文。 */
+/** 语音供应商渠道 DTO：密钥只以变量名与真实配置状态出现，绝无明文。 */
 export interface VoiceChannelDto {
   name: string;
   enabled: boolean;
@@ -19,7 +19,7 @@ export interface VoiceChannelDto {
   weight: number;
 }
 
-/** 语音模型 DTO。 */
+/** 语音产品（模型）DTO。 */
 export interface VoiceModelDto {
   name: string;
   channel: string;
@@ -27,15 +27,41 @@ export interface VoiceModelDto {
   role: string;
   voice: string;
   speechRate: number;
-  turnDetection: string;
   /** 模型优先级，数值越大越优先。 */
   priority: number;
   /** 同优先级模型的权重。 */
   weight: number;
 }
 
-/** 独立 `[voice]` 段 DTO，读写共用。 */
+/** 独立 `[voice]` 段 DTO：读取时附带后端权威候选清单，写回时忽略只读候选。 */
 export interface VoiceConfigDto {
   channels: VoiceChannelDto[];
   models: VoiceModelDto[];
+  protocols?: string[];
+  wireTransports?: string[];
+  roles?: string[];
+}
+
+/** 语音供应商档案写入入参（不含明文密钥字段）。 */
+export interface VoiceChannelInput {
+  name: string;
+  enabled: boolean;
+  protocol: string;
+  baseUrl: string;
+  apiKeyEnv?: string | null;
+  wireTransport: string;
+  websocketUrl?: string | null;
+  priority: number;
+  weight: number;
+}
+
+/** 语音产品写入入参（归属由所在供应商统一写入）。 */
+export interface VoiceModelInput {
+  name: string;
+  id: string;
+  role: string;
+  voice: string;
+  speechRate: number;
+  priority: number;
+  weight: number;
 }

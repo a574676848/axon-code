@@ -1,0 +1,154 @@
+use super::*;
+
+fn temp_config() -> (std::path::PathBuf, std::path::PathBuf) {
+    let nonce = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let dir = std::env::temp_dir().join(format!("axon-voice-config-{nonce}"));
+    std::fs::create_dir_all(&dir).unwrap();
+    (dir.clone(), dir.join("config.toml"))
+}
+
+#[test]
+fn dto_roundtrip_never_carries_api_key_plaintext_and_probes_real_secret() {
+    let mut config = VoiceConfig::default();
+    config.channels.push(VoiceChannelConfig {
+        name: "volcengine".to_owned(),
+        api_key: Some("secret-value".to_owned()),
+        api_key_env: Some("ARK_KEY".to_owned()),
+        ..VoiceChannelConfig::default()
+    });
+    config.channels.push(VoiceChannelConfig {
+        name: "unconfigured".to_owned(),
+        api_key: None,
+        api_key_env: Some("MISSING_VOICE_KEY".to_owned()),
+        ..VoiceChannelConfig::default()
+    });
+
+    let dto = to_dto_with_probe(&config, |name| name == "ARK_KEY");
+    let json = serde_json::to_string(&dto).expect("DTO 应可序列化");
+    assert!(!json.contains("secret-value"), "密钥明文不得穿越 IPC");
+    assert!(dto.channels[0].api_key_configured);
+    assert!(
+        !dto.channels[1].api_key_configured,
+        "仅填写变量名但未配置真实密钥时必须如实报告 false"
+    );
+    assert_eq!(
+        dto.protocols,
+        vec![
+            "volcengine-ark-multimodal".to_owned(),
+            "dashscope".to_owned()
+        ]
+    );
+    assert_eq!(dto.roles, vec!["asr".to_owned(), "tts".to_owned()]);
+
+    let mut keys = BTreeMap::new();
+    keys.insert("volcengine".to_owned(), Some("secret-value".to_owned()));
+    let restored = from_dto(dto, &keys);
+    assert_eq!(
+        restored.channels[0].api_key.as_deref(),
+        Some("secret-value")
+    );
+    assert_eq!(restored, config);
+}
+
+#[test]
+fn voice_channel_profile_lifecycle_add_edit_rename_and_remove() {
+    let (dir, config_path) = temp_config();
+
+    let volc = VoiceChannelInput {
+        name: "volcengine".to_owned(),
+        enabled: true,
+        protocol: "volcengine-ark-multimodal".to_owned(),
+        base_url: "wss://openspeech.bytedance.com".to_owned(),
+        api_key_env: Some("VOICE_TEST_UNSET_KEY".to_owned()),
+        wire_transport: "websocket".to_owned(),
+        websocket_url: None,
+        priority: 100,
+        weight: 1,
+    };
+    let tts_model = VoiceModelInput {
+        name: "doubao-tts".to_owned(),
+        id: "seed-tts-2.0".to_owned(),
+        role: "tts".to_owned(),
+        voice: "zh_female_shuangkuaisisi_uranus_bigtts".to_owned(),
+        speech_rate: 0,
+        priority: 10,
+        weight: 1,
+    };
+    let asr_model = VoiceModelInput {
+        name: "doubao-asr".to_owned(),
+        id: "volc.seedasr.sauc.duration".to_owned(),
+        role: "asr".to_owned(),
+        voice: String::new(),
+        speech_rate: 0,
+        priority: 10,
+        weight: 1,
+    };
+
+    // 1. 单张供应商卡片同时新增 TTS 与 ASR 产品
+    voice_channel_profile_upsert_at(
+        &config_path,
+        volc.clone(),
+        vec![tts_model.clone(), asr_model.clone()],
+        None,
+    )
+    .expect("新增语音供应商档案必须成功");
+    let after_add = voice_config_read_at(&config_path).unwrap();
+    assert_eq!(after_add.channels.len(), 1);
+    assert_eq!(after_add.models.len(), 2);
+    assert!(!after_add.channels[0].api_key_configured);
+
+    // 2. 编辑并改名：名下模型归属同步跟随
+    let mut renamed = volc.clone();
+    renamed.name = "volc-main".to_owned();
+    renamed.priority = 200;
+    let mut edited_tts = tts_model.clone();
+    edited_tts.voice = "zh_male_m191_uranus_bigtts".to_owned();
+    voice_channel_profile_upsert_at(
+        &config_path,
+        renamed,
+        vec![edited_tts, asr_model],
+        Some("volcengine".to_owned()),
+    )
+    .expect("改名更新必须成功");
+    let after_edit = voice_config_read_at(&config_path).unwrap();
+    assert_eq!(after_edit.channels[0].name, "volc-main");
+    assert_eq!(after_edit.channels[0].priority, 200);
+    assert!(
+        after_edit
+            .models
+            .iter()
+            .all(|item| item.channel == "volc-main")
+    );
+    assert_eq!(after_edit.models[0].voice, "zh_male_m191_uranus_bigtts");
+
+    // 3. 缺音色的 TTS 必须被拒绝且不改磁盘
+    let mut broken = tts_model;
+    broken.voice.clear();
+    assert!(
+        voice_channel_profile_upsert_at(
+            &config_path,
+            volc,
+            vec![broken],
+            Some("volc-main".to_owned()),
+        )
+        .is_err()
+    );
+    assert_eq!(
+        voice_config_read_at(&config_path).unwrap().channels[0].name,
+        "volc-main"
+    );
+
+    // 4. 移除供应商：连带删除名下全部产品
+    voice_channel_profile_remove_at(&config_path, "volc-main").expect("移除必须成功");
+    let after_remove = voice_config_read_at(&config_path).unwrap();
+    assert!(after_remove.channels.is_empty());
+    assert!(after_remove.models.is_empty());
+
+    // 5. 重复移除报错
+    assert!(voice_channel_profile_remove_at(&config_path, "volc-main").is_err());
+
+    let _ = std::fs::remove_dir_all(dir);
+}

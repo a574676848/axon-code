@@ -98,11 +98,19 @@ pub(super) fn option_detail(context: &str, value: &str) -> Option<&'static str> 
     match (context, value) {
         (_, "true") => Some("启用"),
         (_, "false") => Some("关闭"),
-        ("Provider 协议", "openai") => Some("OpenAI 协议（默认 Responses API）"),
-        ("Provider 协议", "openai-chatcompletions") => Some("OpenAI Chat Completions 协议"),
-        ("Provider 协议", "anthropic") => Some("Anthropic Claude Messages 协议"),
-        ("Provider 协议", "dashscope") => Some("阿里云百炼多模态 embedding 协议"),
-        ("Provider 协议", "volcengine-ark-multimodal") => Some("火山方舟多模态 embedding 协议"),
+        ("Provider 协议" | "语音协议", "openai") => Some("OpenAI 协议（默认 Responses API）"),
+        ("Provider 协议" | "语音协议", "openai-chatcompletions") => {
+            Some("OpenAI Chat Completions 协议")
+        }
+        ("Provider 协议" | "语音协议", "anthropic") => Some("Anthropic Claude Messages 协议"),
+        ("Provider 协议" | "语音供应商", "dashscope") => {
+            Some("阿里百炼协议（支持语音识别 ASR、语音合成 TTS 与多模态能力）")
+        }
+        ("Provider 协议" | "语音供应商", "volcengine-ark-multimodal") => {
+            Some("火山引擎方舟协议（支持豆包流式识别 ASR 与豆包语音合成 TTS）")
+        }
+        ("语音能力", "asr") => Some("语音识别（ASR，语音转文本）"),
+        ("语音能力", "tts") => Some("语音合成（TTS，文本转语音）"),
         ("传输方式", "http") => Some("通过 HTTP 请求调用 provider，适合绝大多数模型服务"),
         ("传输方式", "websocket") => {
             Some("通过 WebSocket 长连接调用 provider，仅在供应商明确要求时使用")

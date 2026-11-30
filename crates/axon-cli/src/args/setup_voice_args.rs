@@ -1,20 +1,36 @@
 //! `axon setup voice` 参数定义。
 
-use super::{Args, OutputFormat, SetupProviderProtocol, SetupWireTransport, ValueEnum};
-use axon_config::voice::{
-    VOICE_ROLE_ASR, VOICE_ROLE_REALTIME, VOICE_ROLE_TTS, VOICE_TURN_MANUAL, VOICE_TURN_SERVER_VAD,
-    VOICE_TURN_SMART_TURN,
-};
+use super::{Args, OutputFormat, SetupWireTransport, ValueEnum};
+use axon_config::voice::{VOICE_ROLE_ASR, VOICE_ROLE_TTS};
+use axon_config::{PROVIDER_PROTOCOL_DASHSCOPE, PROVIDER_PROTOCOL_VOLCENGINE_ARK_MULTIMODAL};
 
-/// `axon setup voice` 语音模型角色取值。
+/// `axon setup voice` 支持的语音供应商协议（一期：火山引擎与阿里百炼）。
+#[derive(Debug, Clone, Copy, ValueEnum, PartialEq, Eq)]
+pub enum VoiceProviderProtocolArg {
+    /// 火山引擎（豆包流式 ASR / TTS）。
+    #[value(name = "volcengine-ark-multimodal")]
+    VolcengineArkMultimodal,
+    /// 阿里百炼（Qwen / CosyVoice / Paraformer 语音服务）。
+    #[value(name = "dashscope")]
+    Dashscope,
+}
+
+impl VoiceProviderProtocolArg {
+    pub(crate) const fn as_config_value(self) -> &'static str {
+        match self {
+            Self::VolcengineArkMultimodal => PROVIDER_PROTOCOL_VOLCENGINE_ARK_MULTIMODAL,
+            Self::Dashscope => PROVIDER_PROTOCOL_DASHSCOPE,
+        }
+    }
+}
+
+/// `axon setup voice` 语音产品能力角色取值（仅 ASR / TTS）。
 #[derive(Debug, Clone, Copy, ValueEnum, PartialEq, Eq)]
 pub enum VoiceRoleArg {
-    /// 语音识别。
+    /// 语音识别（ASR）。
     Asr,
-    /// 语音合成。
+    /// 语音合成（TTS）。
     Tts,
-    /// 端到端实时。
-    Realtime,
 }
 
 impl VoiceRoleArg {
@@ -22,111 +38,125 @@ impl VoiceRoleArg {
         match self {
             Self::Asr => VOICE_ROLE_ASR,
             Self::Tts => VOICE_ROLE_TTS,
-            Self::Realtime => VOICE_ROLE_REALTIME,
         }
     }
 }
 
-/// `axon setup voice` 轮次检测策略取值。
-#[derive(Debug, Clone, Copy, ValueEnum, PartialEq, Eq)]
-pub enum VoiceTurnDetectionArg {
-    /// 服务端 VAD。
-    ServerVad,
-    /// 语义轮次。
-    SmartTurn,
-    /// 手动按键说话。
-    Manual,
-}
-
-impl VoiceTurnDetectionArg {
-    pub(crate) const fn as_config_value(self) -> &'static str {
-        match self {
-            Self::ServerVad => VOICE_TURN_SERVER_VAD,
-            Self::SmartTurn => VOICE_TURN_SMART_TURN,
-            Self::Manual => VOICE_TURN_MANUAL,
-        }
-    }
-}
-
-/// `axon setup voice` 参数，可读写独立 `[voice]` 段。
+/// `axon setup voice` 参数，可读写独立 `[voice]` 段与相邻 `.env` 密钥。
 #[derive(Debug, Clone, Default, Args, PartialEq, Eq)]
 pub struct VoiceSetupCommand {
     /// 输出格式；省略时继承上层 setup 设置。
     #[arg(long, value_enum)]
     pub format: Option<OutputFormat>,
-    /// 渠道名称；给出渠道级参数时必须指定。
+    /// 语音供应商标识名称；新增或编辑供应商参数时必须指定。
     #[arg(long)]
     pub channel: Option<String>,
-    /// 新增渠道的协议；已知供应商自动推导。
+    /// 将 `--channel` 指定的语音供应商重命名为新名称，并同步名下语音产品归属。
+    #[arg(long)]
+    pub rename_channel: Option<String>,
+    /// 启用或停用指定语音供应商（true / false）。
+    #[arg(long)]
+    pub channel_enabled: Option<bool>,
+    /// 供应商协议（volcengine-ark-multimodal 或 dashscope）。
     #[arg(long, value_enum)]
-    pub protocol: Option<SetupProviderProtocol>,
-    /// 新增渠道的 API 地址。
+    pub protocol: Option<VoiceProviderProtocolArg>,
+    /// 供应商接口地址；新建省略时按协议自动填入默认地址。
     #[arg(long)]
     pub base_url: Option<String>,
-    /// 新增渠道的传输链路。
+    /// 供应商底层传输链路（高级选项，默认 websocket）。
     #[arg(long, value_enum)]
     pub wire_transport: Option<SetupWireTransport>,
-    /// 新增渠道的 WebSocket 地址。
+    /// 自定义 WebSocket 覆盖地址（高级选项）。
     #[arg(long)]
     pub websocket_url: Option<String>,
-    /// 新增渠道的 API key 环境变量名。
+    /// 清除供应商的 WebSocket 覆盖地址。
+    #[arg(long, conflicts_with = "websocket_url")]
+    pub clear_websocket_url: bool,
+    /// API Key 环境变量名；新建省略时按协议自动填入 ARK_KEY 或 DASHSCOPE_API_KEY。
     #[arg(long)]
     pub api_key_env: Option<String>,
-    /// 渠道优先级，数值越大越优先；与模型优先级一起决定选择顺序。
+    /// 写入相邻 `.env` 的供应商 API Key 密钥。
+    #[arg(long)]
+    pub api_key: Option<String>,
+    /// 从相邻 `.env` 清除该供应商对应的 API Key 密钥。
+    #[arg(long, conflicts_with = "api_key")]
+    pub clear_api_key: bool,
+    /// 供应商调度优先级（高级选项），数值越大越优先。
     #[arg(long)]
     pub channel_priority: Option<i32>,
-    /// 渠道权重，同优先级内权重越大越优先。
+    /// 供应商调度权重（高级选项），同优先级内权重越大越优先（至少为 1）。
     #[arg(long)]
     pub channel_weight: Option<u32>,
-    /// 模型路由名称；给出模型级参数时必须指定。
+    /// 移除指定语音供应商及其名下全部语音产品。
+    #[arg(long)]
+    pub remove_channel: Option<String>,
+    /// 语音产品路由名称；新增或编辑产品参数时必须指定。
     #[arg(long)]
     pub model: Option<String>,
-    /// 上游模型标识。
+    /// 上游语音产品 ID 或 Resource-Id；新建省略时默认与 `--model` 相同。
     #[arg(long)]
     pub id: Option<String>,
-    /// 语音模型角色：asr / tts / realtime。
+    /// 语音产品能力类型：asr（识别）或 tts（合成）。
     #[arg(long, value_enum)]
     pub role: Option<VoiceRoleArg>,
-    /// 音色标识；tts / realtime 角色必填。
+    /// 音色标识；tts 角色必填。
     #[arg(long)]
     pub speaker: Option<String>,
-    /// 语速，范围 -50..=100。
+    /// 语速，范围 -50..=100（仅 tts 使用）。
     #[arg(long)]
     pub rate: Option<i32>,
-    /// 轮次检测策略。
-    #[arg(long, value_enum)]
-    pub turn_detection: Option<VoiceTurnDetectionArg>,
-    /// 模型优先级，数值越大越优先。
+    /// 产品调度优先级（高级选项），数值越大越优先。
     #[arg(long)]
     pub model_priority: Option<i32>,
-    /// 模型权重，同优先级内权重越大越优先。
+    /// 产品调度权重（高级选项），同优先级内权重越大越优先（至少为 1）。
     #[arg(long)]
     pub model_weight: Option<u32>,
+    /// 移除指定语音产品。
+    #[arg(long)]
+    pub remove_model: Option<String>,
     /// 重置整个 `[voice]` 段为默认值。
     #[arg(long)]
     pub reset: bool,
 }
 
 impl VoiceSetupCommand {
+    /// 是否包含需要依赖 `--channel` 的供应商字段修改。
+    #[must_use]
+    pub fn has_channel_field_mutation(&self) -> bool {
+        self.rename_channel.is_some()
+            || self.channel_enabled.is_some()
+            || self.protocol.is_some()
+            || self.base_url.is_some()
+            || self.wire_transport.is_some()
+            || self.websocket_url.is_some()
+            || self.clear_websocket_url
+            || self.api_key_env.is_some()
+            || self.api_key.is_some()
+            || self.clear_api_key
+            || self.channel_priority.is_some()
+            || self.channel_weight.is_some()
+    }
+
+    /// 是否包含需要依赖 `--model` 的产品字段修改。
+    #[must_use]
+    pub fn has_model_field_mutation(&self) -> bool {
+        self.id.is_some()
+            || self.role.is_some()
+            || self.speaker.is_some()
+            || self.rate.is_some()
+            || self.model_priority.is_some()
+            || self.model_weight.is_some()
+    }
+
     /// 是否带有任何写入意图。
     #[must_use]
     pub fn has_mutation(&self) -> bool {
         self.reset
             || self.channel.is_some()
-            || self.protocol.is_some()
-            || self.base_url.is_some()
-            || self.wire_transport.is_some()
-            || self.websocket_url.is_some()
-            || self.api_key_env.is_some()
+            || self.remove_channel.is_some()
             || self.model.is_some()
-            || self.id.is_some()
-            || self.role.is_some()
-            || self.speaker.is_some()
-            || self.rate.is_some()
-            || self.turn_detection.is_some()
-            || self.channel_priority.is_some()
-            || self.channel_weight.is_some()
-            || self.model_priority.is_some()
-            || self.model_weight.is_some()
+            || self.remove_model.is_some()
+            || self.has_channel_field_mutation()
+            || self.has_model_field_mutation()
     }
 }

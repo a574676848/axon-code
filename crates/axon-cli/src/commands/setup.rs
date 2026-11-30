@@ -23,6 +23,8 @@ mod setup_interactive_style;
 mod setup_interactive_views;
 #[path = "setup/interactive_voice.rs"]
 mod setup_interactive_voice;
+#[path = "setup/interactive_voice_editors.rs"]
+mod setup_interactive_voice_editors;
 #[path = "setup/option_help.rs"]
 mod setup_option_help;
 #[path = "setup/plan.rs"]
@@ -121,15 +123,42 @@ pub(crate) fn run_setup(
                 return format_error_result(out_format, &e, Vec::new());
             }
         };
-        // TUI 语音页收集的参数并入同一份候选配置，走同一条确认与事务链路。
-        if let Some(voice) = &interactive_input.voice {
-            match setup_voice::apply_voice_mutation(&mut plan_result.candidate_config, voice) {
-                Ok(changes) => plan_result.changed_summary.extend(changes),
-                Err(e) => {
-                    transaction.cleanup();
-                    return format_error_result(out_format, &e, Vec::new());
-                }
+        // TUI 语音页与 Reset 菜单的语音变更并入同一份候选配置与 .env 变更集，走同一条确认与事务链路。
+        if interactive_input.reset_voice {
+            plan_result.candidate_config.voice = axon_config::VoiceConfig::default();
+            if current_loaded.config.voice != plan_result.candidate_config.voice {
+                plan_result
+                    .changed_summary
+                    .push("已清空全部语音配置".to_owned());
             }
+        } else if interactive_input
+            .voice
+            .has_pending_changes(&current_loaded.config.voice)
+        {
+            if let Some(draft) = &interactive_input.voice.draft {
+                if let Err(error) = draft.validate() {
+                    let message = axon_config::voice::describe_voice_error(&error);
+                    if interactive {
+                        setup_interactive_voice::show_notice_frame("语音配置校验未通过", &message);
+                        continue;
+                    }
+                    transaction.cleanup();
+                    return format_error_result(
+                        out_format,
+                        &format!("语音配置校验失败：{message}"),
+                        Vec::new(),
+                    );
+                }
+                plan_result.candidate_config.voice = draft.clone();
+            }
+            plan_result
+                .env_changes
+                .extend(interactive_input.voice.env_changes.clone());
+            plan_result.changed_summary.extend(
+                interactive_input
+                    .voice
+                    .summarize_changes(&current_loaded.config.voice),
+            );
         }
         let gateway_token_env = plan_result
             .candidate_config

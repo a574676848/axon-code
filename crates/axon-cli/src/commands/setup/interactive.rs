@@ -4,8 +4,8 @@ use std::{
     path::Path,
 };
 
-use crate::{OutputFormat, SetupCommand, VoiceSetupCommand};
-use axon_config::{AxonConfig, ModelConfig};
+use crate::{OutputFormat, SetupCommand};
+use axon_config::{AxonConfig, ModelConfig, VoiceConfig};
 
 use super::setup_interactive_canvas::{
     ESCAPE_CHOICE, read_frame_choice, read_menu_choice, render_setup_frame,
@@ -17,7 +17,7 @@ use super::setup_interactive_style::{SetupStyle, paint};
 use super::setup_interactive_views::{
     collect_advanced_config_input, collect_remote_input, collect_reset_menu_input, print_dashboard,
 };
-use super::setup_interactive_voice::collect_voice_input;
+use super::setup_interactive_voice::{VoiceInteractiveState, collect_voice_input};
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct InteractiveSetupInput {
@@ -53,9 +53,10 @@ pub(crate) struct InteractiveSetupInput {
     pub configure_model: Option<bool>,
     pub reset_provider: Option<String>,
     pub reset_agent_models: bool,
+    pub reset_voice: bool,
     pub config_values: BTreeMap<String, String>,
-    /// TUI 语音页收集的参数；None 表示未进入语音页。
-    pub voice: Option<VoiceSetupCommand>,
+    /// TUI 语音页暂存的草稿与密钥变更。
+    pub voice: VoiceInteractiveState,
 }
 
 #[derive(Default)]
@@ -98,6 +99,7 @@ pub(super) struct ProviderInteractiveInput {
 pub(super) struct SetupResetInteractiveInput {
     pub(super) reset_provider: Option<String>,
     pub(super) reset_agent_models: bool,
+    pub(super) reset_voice: bool,
 }
 
 pub(crate) fn collect_interactive_setup_input(
@@ -118,7 +120,7 @@ pub(crate) fn collect_interactive_setup_input(
     let mut model = ModelInteractiveInput::default();
     let mut reset_actions = SetupResetInteractiveInput::default();
     let mut config_values = BTreeMap::new();
-    let mut voice: Option<VoiceSetupCommand> = None;
+    let mut voice = VoiceInteractiveState::default();
     let mut cancelled = false;
 
     loop {
@@ -126,8 +128,15 @@ pub(crate) fn collect_interactive_setup_input(
             .into_iter()
             .map(str::to_owned)
             .collect::<Vec<_>>();
+        let effective_voice = if reset_actions.reset_voice {
+            VoiceConfig::default()
+        } else {
+            voice.effective(&config.voice).clone()
+        };
         let choice = read_menu_choice(
-            |prompt, focus, selected| print_dashboard(config, env_path, prompt, focus, selected),
+            |prompt, focus, selected| {
+                print_dashboard(config, &effective_voice, env_path, prompt, focus, selected)
+            },
             "选择操作",
             &choices,
             7,
@@ -152,10 +161,14 @@ pub(crate) fn collect_interactive_setup_input(
                 collect_remote_input(config, &mut config_values);
             }
             "5" | "5." | "ADVANCED" => {
-                collect_advanced_config_input(config, &mut config_values);
+                collect_advanced_config_values_dispatch(config, &mut config_values);
             }
             "V" | "V." | "VOICE" => {
-                voice = Some(collect_voice_input(config));
+                if reset_actions.reset_voice {
+                    voice.draft = Some(VoiceConfig::default());
+                    reset_actions.reset_voice = false;
+                }
+                collect_voice_input(config, env_path, &mut voice);
             }
             "R" | "RESET" => {
                 collect_reset_menu_input(&mut reset_actions);
@@ -172,6 +185,7 @@ pub(crate) fn collect_interactive_setup_input(
                     &reset_actions,
                     &config_values,
                     &voice,
+                    &config.voice,
                 ) =>
             {
                 cancelled = true;
@@ -214,9 +228,17 @@ pub(crate) fn collect_interactive_setup_input(
         configure_model: model.configure_model.then_some(true),
         reset_provider: reset_actions.reset_provider,
         reset_agent_models: reset_actions.reset_agent_models,
+        reset_voice: reset_actions.reset_voice,
         config_values,
         voice,
     }
+}
+
+fn collect_advanced_config_values_dispatch(
+    config: &AxonConfig,
+    config_values: &mut BTreeMap<String, String>,
+) {
+    collect_advanced_config_input(config, config_values);
 }
 
 fn should_discard_pending_changes(
@@ -224,9 +246,17 @@ fn should_discard_pending_changes(
     model: &ModelInteractiveInput,
     reset_actions: &SetupResetInteractiveInput,
     config_values: &BTreeMap<String, String>,
-    voice: &Option<VoiceSetupCommand>,
+    voice: &VoiceInteractiveState,
+    original_voice: &VoiceConfig,
 ) -> bool {
-    if !has_pending_changes(provider, model, reset_actions, config_values, voice) {
+    if !has_pending_changes(
+        provider,
+        model,
+        reset_actions,
+        config_values,
+        voice,
+        original_voice,
+    ) {
         return true;
     }
     read_frame_choice(
@@ -250,7 +280,8 @@ fn has_pending_changes(
     model: &ModelInteractiveInput,
     reset_actions: &SetupResetInteractiveInput,
     config_values: &BTreeMap<String, String>,
-    voice: &Option<VoiceSetupCommand>,
+    voice: &VoiceInteractiveState,
+    original_voice: &VoiceConfig,
 ) -> bool {
     provider.configure_provider
         || model.configure_model
@@ -258,8 +289,9 @@ fn has_pending_changes(
         || provider.clear_api_key
         || reset_actions.reset_provider.is_some()
         || reset_actions.reset_agent_models
+        || reset_actions.reset_voice
         || !config_values.is_empty()
-        || voice.as_ref().is_some_and(VoiceSetupCommand::has_mutation)
+        || voice.has_pending_changes(original_voice)
 }
 
 pub(crate) fn provider_protocol_summary(config: &AxonConfig, provider_name: &str) -> String {
@@ -321,7 +353,8 @@ mod tests {
             &ModelInteractiveInput::default(),
             &SetupResetInteractiveInput::default(),
             &BTreeMap::new(),
-            &None,
+            &VoiceInteractiveState::default(),
+            &VoiceConfig::default(),
         ));
     }
 
@@ -332,7 +365,8 @@ mod tests {
             &ModelInteractiveInput::default(),
             &SetupResetInteractiveInput::default(),
             &BTreeMap::new(),
-            &None,
+            &VoiceInteractiveState::default(),
+            &VoiceConfig::default(),
         ));
     }
 }

@@ -80,8 +80,8 @@ const SECTIONS: SectionSpec[] = [
   {
     id: 'voice',
     label: '语音',
-    description: '语音渠道、模型音色与车道',
-    footer: '每一项改动即时写入 config.toml 的独立 voice 段',
+    description: '语音供应商、语音产品与输入设备',
+    footer: '每一项改动即时写入 config.toml',
     icon: PulseIcon,
     prefixes: [],
   },
@@ -459,7 +459,7 @@ export const BasicSettingsPanel: React.FC<BasicSettingsPanelProps> = ({
 
                     {section === 'connection' && <ConnectionSettings />}
 
-                    {section === 'voice' && <VoiceSettings />}
+                    {section === 'voice' && <VoiceSettings onChanged={onConfigChanged} />}
 
                     {section === 'mcp' && <McpSettings />}
 

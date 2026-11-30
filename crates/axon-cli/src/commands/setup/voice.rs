@@ -1,10 +1,22 @@
-//! `axon setup voice` 实现：读写独立 `[voice]` 段，复用 setup 的受锁事务。
+//! `axon setup voice` 实现：读写独立 `[voice]` 段与相邻 `.env` 密钥，复用 setup 受锁事务。
+//!
+//! 能力面与 LLM 供应商/模型配置对齐：聚焦火山引擎与阿里百炼两家语音供应商及名下
+//! ASR / TTS 语音产品，支持新增、编辑、改名同步、启停、清除可选字段、写入/清除
+//! `.env` 密钥、移除供应商（连带移除其名下产品）、移除单产品以及整段重置。
+//!
+//! 安全红线：JSON 与文本报告均对渠道凭据脱敏，只呈现环境变量名与配置状态，绝不回显明文。
 
+use std::fs;
 use std::path::Path;
 
+use axon_config::setup::{EnvKeyChange, SETUP_SECRET_PRESENT, render_env_from, secret_status};
+use axon_config::voice::{
+    VOICE_ROLE_ASR, default_voice_api_key_env, default_voice_base_url, describe_voice_error,
+};
 use axon_config::{
     AxonConfig, ConfigLoader, VoiceChannelConfig, VoiceConfig, VoiceModelConfig, to_toml_string,
 };
+use axon_display::display_path;
 use serde::Serialize;
 
 use super::bootstrap::SetupTransaction;
@@ -12,105 +24,230 @@ use super::{env_path_for_config, format_error_result, resolved_setup_config_path
 use crate::management_commands::json_result;
 use crate::{OutputFormat, VoiceSetupCommand};
 
-/// 把参数意图落到候选配置上，并返回变更摘要。
+/// 校验环境变量名：只允许字母、数字与下划线，且不以数字开头。
+fn validate_env_name(name: &str) -> Result<&str, String> {
+    let trimmed = name.trim();
+    if trimmed.is_empty() {
+        return Err("环境变量名不能为空".to_owned());
+    }
+    let mut chars = trimmed.chars();
+    let first_ok = chars
+        .next()
+        .is_some_and(|ch| ch.is_ascii_alphabetic() || ch == '_');
+    if !first_ok || !chars.all(|ch| ch.is_ascii_alphanumeric() || ch == '_') {
+        return Err(format!(
+            "环境变量名非法：{trimmed}（只能包含字母、数字与下划线且不能以数字开头）"
+        ));
+    }
+    Ok(trimmed)
+}
+
+/// 把参数意图落到候选配置上，返回变更摘要与待写入 `.env` 的密钥变更。
 pub(super) fn apply_voice_mutation(
     config: &mut AxonConfig,
     command: &VoiceSetupCommand,
-) -> Result<Vec<String>, String> {
+) -> Result<(Vec<String>, Vec<EnvKeyChange>), String> {
     let mut changed = Vec::new();
+    let mut env_changes = Vec::new();
+
+    if command.channel.is_none() && command.has_channel_field_mutation() {
+        return Err("修改语音供应商参数时必须使用 --channel 指定供应商名称".to_owned());
+    }
+    if command.model.is_none() && command.has_model_field_mutation() {
+        return Err("修改语音产品参数时必须使用 --model 指定产品名称".to_owned());
+    }
 
     if command.reset {
         config.voice = VoiceConfig::default();
         changed.push("voice.reset".to_owned());
     }
 
-    if let Some(name) = &command.channel {
-        let index = match config
+    if let Some(raw_remove_channel) = &command.remove_channel {
+        let name = raw_remove_channel.trim();
+        let removed_models = config
+            .voice
+            .remove_channel_profile(name)
+            .map_err(|error| format!("移除语音供应商失败：{}", describe_voice_error(&error)))?;
+        changed.push(format!(
+            "voice.channel.removed:{name} (连带移除 {removed_models} 条产品)"
+        ));
+    }
+
+    if let Some(raw_remove_model) = &command.remove_model {
+        let name = raw_remove_model.trim();
+        config
+            .voice
+            .remove_model(name)
+            .map_err(|error| format!("移除语音产品失败：{}", describe_voice_error(&error)))?;
+        changed.push(format!("voice.model.removed:{name}"));
+    }
+
+    let mut effective_channel_name: Option<String> = None;
+    if let Some(raw_channel_name) = &command.channel {
+        let name = raw_channel_name.trim();
+        if name.is_empty() {
+            return Err("语音供应商名称不能为空".to_owned());
+        }
+        let (index, created_channel) = match config
             .voice
             .channels
             .iter()
-            .position(|item| item.name == *name)
+            .position(|item| item.name == name)
         {
-            Some(index) => index,
+            Some(index) => (index, false),
             None => {
                 config.voice.channels.push(VoiceChannelConfig {
-                    name: name.clone(),
+                    name: name.to_owned(),
                     ..VoiceChannelConfig::default()
                 });
-                config.voice.channels.len() - 1
+                (config.voice.channels.len() - 1, true)
             }
         };
+
+        let mut target_name = name.to_owned();
+        if let Some(raw_new_name) = &command.rename_channel {
+            let new_name = raw_new_name.trim();
+            if new_name.is_empty() {
+                return Err("新的语音供应商名称不能为空".to_owned());
+            }
+            if new_name != name
+                && config
+                    .voice
+                    .channels
+                    .iter()
+                    .enumerate()
+                    .any(|(at, item)| at != index && item.name == new_name)
+            {
+                return Err(format!("语音供应商名称重复：{new_name}"));
+            }
+            config.voice.channels[index].name = new_name.to_owned();
+            for model in &mut config.voice.models {
+                if model.channel == name {
+                    model.channel = new_name.to_owned();
+                }
+            }
+            target_name = new_name.to_owned();
+            changed.push(format!("voice.channel.renamed:{name}->{new_name}"));
+        }
+
         let channel = &mut config.voice.channels[index];
+        if let Some(enabled) = command.channel_enabled {
+            channel.enabled = enabled;
+        }
         if let Some(protocol) = command.protocol {
             channel.protocol = protocol.as_config_value().to_owned();
         }
         if let Some(base_url) = &command.base_url {
-            channel.base_url = base_url.clone();
+            channel.base_url = base_url.trim().to_owned();
+        } else if created_channel
+            && channel.base_url.trim().is_empty()
+            && let Some(default_url) = default_voice_base_url(&channel.protocol)
+        {
+            channel.base_url = default_url.to_owned();
         }
         if let Some(transport) = command.wire_transport {
             channel.wire_transport = transport.as_config_value().to_owned();
         }
-        if let Some(url) = &command.websocket_url {
-            channel.websocket_url = Some(url.clone());
+        if command.clear_websocket_url {
+            channel.websocket_url = None;
+        } else if let Some(url) = &command.websocket_url {
+            let trimmed = url.trim();
+            channel.websocket_url = (!trimmed.is_empty()).then(|| trimmed.to_owned());
         }
         if let Some(env) = &command.api_key_env {
-            channel.api_key_env = Some(env.clone());
+            let trimmed = env.trim();
+            if trimmed.is_empty() {
+                channel.api_key_env = None;
+            } else {
+                let valid = validate_env_name(trimmed)?;
+                channel.api_key_env = Some(valid.to_owned());
+            }
+        } else if created_channel
+            && channel.api_key_env.is_none()
+            && let Some(default_env) = default_voice_api_key_env(&channel.protocol)
+        {
+            channel.api_key_env = Some(default_env.to_owned());
         }
         if let Some(priority) = command.channel_priority {
             channel.priority = priority;
         }
         if let Some(weight) = command.channel_weight {
-            channel.weight = weight;
+            channel.weight = weight.max(1);
         }
-        changed.push(format!("voice.channel.{name}"));
+
+        if let Some(secret) = &command.api_key {
+            let trimmed_secret = secret.trim();
+            if trimmed_secret.is_empty() {
+                return Err("API key 密钥值不能为空".to_owned());
+            }
+            let env_name = resolve_channel_env_name(channel)?;
+            env_changes.push(EnvKeyChange::Set(
+                env_name.clone(),
+                trimmed_secret.to_owned(),
+            ));
+            changed.push(format!("voice.secret.set:{env_name}"));
+        } else if command.clear_api_key {
+            let env_name = resolve_channel_env_name(channel)?;
+            env_changes.push(EnvKeyChange::Clear(env_name.clone()));
+            changed.push(format!("voice.secret.cleared:{env_name}"));
+        }
+
+        effective_channel_name = Some(target_name.clone());
+        changed.push(format!("voice.channel.{target_name}"));
     }
 
-    if let Some(name) = &command.model {
-        let channel = command
-            .channel
-            .clone()
-            .or_else(|| config.voice.channels.first().map(|item| item.name.clone()))
-            .ok_or_else(|| "配置语音模型前必须先用 --channel 指定渠道".to_owned())?;
-        let index = match config
+    if let Some(raw_model_name) = &command.model {
+        let name = raw_model_name.trim();
+        if name.is_empty() {
+            return Err("语音产品名称不能为空".to_owned());
+        }
+        let existing_index = config
             .voice
             .models
             .iter()
-            .position(|item| item.name == *name)
-        {
-            Some(index) => index,
+            .position(|item| item.name == name);
+        let (index, created_model) = match existing_index {
+            Some(index) => (index, false),
             None => {
+                let channel = effective_channel_name
+                    .clone()
+                    .or_else(|| config.voice.channels.first().map(|item| item.name.clone()))
+                    .ok_or_else(|| "配置语音产品前必须先用 --channel 指定供应商".to_owned())?;
                 config.voice.models.push(VoiceModelConfig {
-                    name: name.clone(),
-                    channel: channel.clone(),
+                    name: name.to_owned(),
+                    channel,
                     ..VoiceModelConfig::default()
                 });
-                config.voice.models.len() - 1
+                (config.voice.models.len() - 1, true)
             }
         };
         let model = &mut config.voice.models[index];
-        if command.channel.is_some() {
-            model.channel = channel.clone();
+        if let Some(channel_name) = &effective_channel_name {
+            model.channel = channel_name.clone();
         }
         if let Some(id) = &command.id {
-            model.id = id.clone();
+            model.id = id.trim().to_owned();
+        } else if created_model && model.id.trim().is_empty() {
+            model.id = name.to_owned();
         }
         if let Some(role) = command.role {
             model.role = role.as_config_value().to_owned();
         }
         if let Some(speaker) = &command.speaker {
-            model.voice = speaker.clone();
+            model.voice = speaker.trim().to_owned();
         }
         if let Some(rate) = command.rate {
             model.speech_rate = rate;
         }
-        if let Some(detection) = command.turn_detection {
-            model.turn_detection = detection.as_config_value().to_owned();
+        if model.role == VOICE_ROLE_ASR {
+            model.voice.clear();
+            model.speech_rate = 0;
         }
         if let Some(priority) = command.model_priority {
             model.priority = priority;
         }
         if let Some(weight) = command.model_weight {
-            model.weight = weight;
+            model.weight = weight.max(1);
         }
         changed.push(format!("voice.model.{name}"));
     }
@@ -118,8 +255,24 @@ pub(super) fn apply_voice_mutation(
     config
         .voice
         .validate()
-        .map_err(|error| format!("语音配置校验失败：{error:?}"))?;
-    Ok(changed)
+        .map_err(|error| format!("语音配置校验失败：{}", describe_voice_error(&error)))?;
+    Ok((changed, env_changes))
+}
+
+fn resolve_channel_env_name(channel: &mut VoiceChannelConfig) -> Result<String, String> {
+    if let Some(existing) = channel
+        .api_key_env
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        return Ok(validate_env_name(existing)?.to_owned());
+    }
+    if let Some(default_env) = default_voice_api_key_env(&channel.protocol) {
+        channel.api_key_env = Some(default_env.to_owned());
+        return Ok(default_env.to_owned());
+    }
+    Err("请同时用 --api-key-env 指定该语音供应商的密钥环境变量名".to_owned())
 }
 
 /// 运行 `axon setup voice`。
@@ -133,34 +286,44 @@ pub(super) fn run_voice_setup(
         Ok(path) => path,
         Err(error) => return format_error_result(format, error, Vec::new()),
     };
+    let env_path = env_path_for_config(&path);
     let loaded = match ConfigLoader::load_from_path(&path) {
         Ok(loaded) => loaded,
         Err(error) => return format_error_result(format, &format!("{error:?}"), Vec::new()),
     };
 
     let mut candidate = loaded.config.clone();
-    let changed = if command.has_mutation() {
+    let (changed, env_changes) = if command.has_mutation() {
         match apply_voice_mutation(&mut candidate, command) {
-            Ok(changed) => changed,
+            Ok(outcome) => outcome,
             Err(error) => return format_error_result(format, &error, Vec::new()),
         }
     } else {
-        Vec::new()
+        (Vec::new(), Vec::new())
     };
 
     let config_changed = candidate != loaded.config;
-    if config_changed {
-        let bytes = match to_toml_string(&candidate) {
-            Ok(text) => text.into_bytes(),
-            Err(error) => {
-                return format_error_result(format, &format!("{error:?}"), Vec::new());
+    let raw_env = fs::read(&env_path).ok();
+    let env_bytes_opt = render_env_from(raw_env.as_deref(), &env_changes);
+    let env_changed = env_bytes_opt.is_some();
+
+    if config_changed || env_changed {
+        let cfg_bytes_opt = if config_changed {
+            match to_toml_string(&candidate) {
+                Ok(text) => Some(text.into_bytes()),
+                Err(error) => {
+                    return format_error_result(format, &format!("{error:?}"), Vec::new());
+                }
             }
+        } else {
+            None
         };
-        let mut transaction = match SetupTransaction::begin(&path, &env_path_for_config(&path)) {
+        let mut transaction = match SetupTransaction::begin(&path, &env_path) {
             Ok(transaction) => transaction,
             Err(error) => return format_error_result(format, &error, Vec::new()),
         };
-        if let Err(error) = transaction.prepare(Some(&bytes), None) {
+        if let Err(error) = transaction.prepare(cfg_bytes_opt.as_deref(), env_bytes_opt.as_deref())
+        {
             transaction.abort_prepare();
             return format_error_result(format, &error, Vec::new());
         }
@@ -170,7 +333,14 @@ pub(super) fn run_voice_setup(
         }
     }
 
-    let report = VoiceSetupReport::new(&path, &candidate, changed, config_changed);
+    let report = VoiceSetupReport::new(
+        &path,
+        &env_path,
+        &candidate,
+        changed,
+        config_changed,
+        env_changed,
+    );
     match format {
         OutputFormat::Json => json_result(&report),
         OutputFormat::Text => crate::CliRunResult {
@@ -181,49 +351,112 @@ pub(super) fn run_voice_setup(
     }
 }
 
+/// 脱敏供应商视图：绝不包含明文 `api_key`。
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-struct VoiceSetupReport<'a> {
+struct RedactedVoiceChannel {
+    name: String,
+    enabled: bool,
+    protocol: String,
+    base_url: String,
+    api_key_env: Option<String>,
+    api_key_configured: bool,
+    wire_transport: String,
+    websocket_url: Option<String>,
+    priority: i32,
+    weight: u32,
+}
+
+/// 脱敏语音配置段：用于 JSON 与文本报告，守住密钥红线。
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RedactedVoiceConfig {
+    channels: Vec<RedactedVoiceChannel>,
+    models: Vec<VoiceModelConfig>,
+}
+
+impl RedactedVoiceConfig {
+    fn from_config(voice: &VoiceConfig, env_path: &Path) -> Self {
+        let channels = voice
+            .channels
+            .iter()
+            .map(|channel| {
+                let env_ready = channel
+                    .api_key_env
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|name| !name.is_empty())
+                    .is_some_and(|name| secret_status(env_path, name) == SETUP_SECRET_PRESENT);
+                RedactedVoiceChannel {
+                    name: channel.name.clone(),
+                    enabled: channel.enabled,
+                    protocol: channel.protocol.clone(),
+                    base_url: channel.base_url.clone(),
+                    api_key_env: channel.api_key_env.clone(),
+                    api_key_configured: channel.api_key.is_some() || env_ready,
+                    wire_transport: channel.wire_transport.clone(),
+                    websocket_url: channel.websocket_url.clone(),
+                    priority: channel.priority,
+                    weight: channel.weight,
+                }
+            })
+            .collect();
+        Self {
+            channels,
+            models: voice.models.clone(),
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct VoiceSetupReport {
     status: &'static str,
     config_path: String,
+    env_path: String,
     available: bool,
     channels: usize,
     models: usize,
     config_changed: bool,
+    env_changed: bool,
     changed: Vec<String>,
     mode: &'static str,
-    voice: &'a VoiceConfig,
+    voice: RedactedVoiceConfig,
     next_commands: Vec<String>,
     summary: Vec<String>,
 }
 
-impl<'a> VoiceSetupReport<'a> {
+impl VoiceSetupReport {
     fn new(
         path: &Path,
-        config: &'a AxonConfig,
+        env_path: &Path,
+        config: &AxonConfig,
         changed: Vec<String>,
         config_changed: bool,
+        env_changed: bool,
     ) -> Self {
         let mut next_commands = Vec::new();
         if config.voice.models.is_empty() {
             next_commands.push(
-                "axon setup voice --channel <名称> --model <名称> --role realtime --speaker <音色>"
+                "axon setup voice --channel volcengine --protocol volcengine-ark-multimodal --api-key <密钥> --model doubao-tts --id seed-tts-2.0 --role tts --speaker <音色>"
                     .to_owned(),
             );
         }
         Self {
             status: "ok",
-            config_path: path.display().to_string(),
+            config_path: display_path(path),
+            env_path: display_path(env_path),
             available: config.voice.is_available(),
             channels: config.voice.channels.len(),
             models: config.voice.models.len(),
             config_changed,
+            env_changed,
             changed,
             mode: "local",
-            voice: &config.voice,
+            voice: RedactedVoiceConfig::from_config(&config.voice, env_path),
             next_commands,
             summary: vec![format!(
-                "语音配置：渠道 {} 个，模型 {} 个",
+                "语音配置：供应商 {} 个，语音产品 {} 个",
                 config.voice.channels.len(),
                 config.voice.models.len()
             )],
@@ -231,7 +464,7 @@ impl<'a> VoiceSetupReport<'a> {
     }
 }
 
-fn render_text(report: &VoiceSetupReport<'_>) -> String {
+fn render_text(report: &VoiceSetupReport) -> String {
     let mut text = String::from("Axon 语音配置\n");
     text.push_str(&format!(
         "  状态：{}\n",
@@ -242,121 +475,79 @@ fn render_text(report: &VoiceSetupReport<'_>) -> String {
         }
     ));
     text.push_str(&format!(
-        "  渠道：{} 个，模型：{} 个\n",
+        "  供应商：{} 个，语音产品：{} 个\n",
         report.channels, report.models
     ));
     text.push_str(&format!("  配置：{}\n", report.config_path));
+    text.push_str(&format!("  密钥：{}\n", report.env_path));
     if !report.changed.is_empty() {
         text.push_str(&format!("  变更：{}\n", report.changed.join("，")));
     }
-    for command in &report.next_commands {
-        text.push_str(&format!("  下一步：{command}\n"));
+    if !report.voice.channels.is_empty() {
+        text.push_str("\n语音供应商：\n");
+        for channel in &report.voice.channels {
+            let status = if channel.enabled { "启用" } else { "停用" };
+            let key_label = match channel.api_key_env.as_deref() {
+                Some(env) if channel.api_key_configured => format!("{env} [已就绪]"),
+                Some(env) => format!("{env} [缺失]"),
+                None if channel.api_key_configured => "已配置".to_owned(),
+                None => "未设置".to_owned(),
+            };
+            text.push_str(&format!(
+                "  - {} [{}] protocol={} transport={} priority={} weight={} key={} url={}\n",
+                channel.name,
+                status,
+                channel.protocol,
+                channel.wire_transport,
+                channel.priority,
+                channel.weight,
+                key_label,
+                if channel.base_url.is_empty() {
+                    "-"
+                } else {
+                    channel.base_url.as_str()
+                }
+            ));
+        }
     }
-    for line in &report.summary {
-        text.push_str(&format!("  {line}\n"));
+    if !report.voice.models.is_empty() {
+        text.push_str("\n语音产品：\n");
+        for model in &report.voice.models {
+            if model.role == VOICE_ROLE_ASR {
+                text.push_str(&format!(
+                    "  - {} [{}] channel={} id={} priority={} weight={}\n",
+                    model.name,
+                    model.role,
+                    model.channel,
+                    if model.id.is_empty() { "-" } else { &model.id },
+                    model.priority,
+                    model.weight
+                ));
+            } else {
+                text.push_str(&format!(
+                    "  - {} [{}] channel={} id={} voice={} rate={} priority={} weight={}\n",
+                    model.name,
+                    model.role,
+                    model.channel,
+                    if model.id.is_empty() { "-" } else { &model.id },
+                    if model.voice.is_empty() {
+                        "-"
+                    } else {
+                        &model.voice
+                    },
+                    model.speech_rate,
+                    model.priority,
+                    model.weight
+                ));
+            }
+        }
+    }
+    for command in &report.next_commands {
+        text.push_str(&format!("\n  下一步：{command}\n"));
     }
     text
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::{AxonCli, AxonCommand, SetupSubcommand, VoiceRoleArg, VoiceTurnDetectionArg};
-
-    fn voice_command(args: &[&str]) -> VoiceSetupCommand {
-        let mut argv = vec!["axon", "setup", "voice"];
-        argv.extend_from_slice(args);
-        let cli = AxonCli::parse_from_args(argv);
-        match cli.command {
-            Some(AxonCommand::Setup(setup)) => match setup.command {
-                Some(SetupSubcommand::Voice(voice)) => voice,
-                _ => panic!("未解析到 voice 子命令"),
-            },
-            _ => panic!("未解析到 setup 命令"),
-        }
-    }
-
-    #[test]
-    fn voice_mutation_roundtrip_persists_channel_and_model() {
-        let command = voice_command(&[
-            "--channel",
-            "volc-tts",
-            "--channel-priority",
-            "100",
-            "--channel-weight",
-            "5",
-            "--base-url",
-            "https://example.invalid/v1",
-            "--model",
-            "seed-tts-2.0",
-            "--role",
-            "tts",
-            "--speaker",
-            "zh_female_example",
-            "--rate",
-            "20",
-            "--turn-detection",
-            "smart-turn",
-            "--model-priority",
-            "7",
-            "--model-weight",
-            "3",
-        ]);
-        let mut config = AxonConfig::default();
-        let changed = apply_voice_mutation(&mut config, &command).unwrap();
-
-        assert!(config.voice.is_available());
-        assert_eq!(config.voice.channels[0].name, "volc-tts");
-        assert_eq!(
-            config.voice.channels[0].base_url,
-            "https://example.invalid/v1"
-        );
-        assert_eq!(config.voice.channels[0].priority, 100);
-        assert_eq!(config.voice.channels[0].weight, 5);
-        assert_eq!(config.voice.models[0].priority, 7);
-        assert_eq!(config.voice.models[0].weight, 3);
-        assert_eq!(config.voice.models[0].role, "tts");
-        assert_eq!(config.voice.models[0].voice, "zh_female_example");
-        assert_eq!(config.voice.models[0].speech_rate, 20);
-        assert_eq!(config.voice.models[0].turn_detection, "smart_turn_v2");
-        assert!(changed.iter().any(|item| item == "voice.channel.volc-tts"));
-
-        let text = to_toml_string(&config).unwrap();
-        let restored: AxonConfig = toml::from_str(&text).unwrap();
-        assert_eq!(restored, config);
-    }
-
-    #[test]
-    fn voice_mutation_rejects_tts_model_without_speaker() {
-        let command = voice_command(&[
-            "--channel",
-            "volc-tts",
-            "--model",
-            "seed-tts-2.0",
-            "--role",
-            "tts",
-        ]);
-        let mut config = AxonConfig::default();
-        assert!(apply_voice_mutation(&mut config, &command).is_err());
-    }
-
-    #[test]
-    fn voice_enum_arguments_map_to_config_values() {
-        assert_eq!(VoiceRoleArg::Asr.as_config_value(), "asr");
-        assert_eq!(VoiceTurnDetectionArg::Manual.as_config_value(), "manual");
-    }
-
-    #[test]
-    fn voice_read_without_mutation_changes_nothing() {
-        let command = voice_command(&[]);
-        assert!(!command.has_mutation());
-        let config = AxonConfig::default();
-        let mut candidate = config.clone();
-        assert!(
-            apply_voice_mutation(&mut candidate, &command)
-                .unwrap()
-                .is_empty()
-        );
-        assert_eq!(candidate, config);
-    }
-}
+#[path = "voice_tests.rs"]
+mod tests;

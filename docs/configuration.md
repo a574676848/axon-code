@@ -87,33 +87,32 @@ Axon 使用以下用户级目录布局：
 
 ### 语音
 
-语音配置独立成 `[voice]` 段，配好渠道与模型即可用，没有总开关也没有默认模型；公共字段与 `[[providers]]` / `[[models]]` 同构，密钥同样只读 `.env`。同一角色的多个候选按「渠道优先级 → 模型优先级 → 渠道权重 × 模型权重 → 声明顺序」排序，运行时取第一个凭据齐全的候选。
+语音配置独立成 `[voice]` 段，一期支持火山引擎（`volcengine-ark-multimodal`）与阿里百炼（`dashscope`）两家供应商，配好供应商与名下 ASR / TTS 语音产品即可用，没有总开关也没有默认模型；公共字段与 `[[providers]]` / `[[models]]` 同构，密钥同样只读 `.env`。同一角色的多个候选按「渠道优先级 → 模型优先级 → 渠道权重 × 模型权重 → 声明顺序」排序，运行时取第一个凭据齐全的候选。
 
 | 配置项 | 类型 | 可选值/范围 | 默认值 |
 | --- | --- | --- | --- |
-| `voice.channels[].name` | 字符串 | 段内唯一，模型 `channel` 引用它 | `""` |
+| `voice.channels[].name` | 字符串 | 段内唯一，产品 `channel` 引用它 | `""` |
 | `voice.channels[].enabled` | 布尔值 | `true`、`false` | `true` |
-| `voice.channels[].protocol` | 字符串 | provider 协议族，如 `dashscope`、`volcengine-ark-multimodal` | `"volcengine-ark-multimodal"` |
-| `voice.channels[].base_url` | 字符串 | API 基址 | `""` |
-| `voice.channels[].api_key_env` | 字符串或省略 | 环境变量名，密钥只放 `.env` | 无 |
+| `voice.channels[].protocol` | 字符串 | `volcengine-ark-multimodal`、`dashscope` | `"volcengine-ark-multimodal"` |
+| `voice.channels[].base_url` | 字符串 | 接入地址；火山引擎填 `wss://openspeech.bytedance.com` 即可同时承载 ASR 与 TTS（请勿使用 `https://ark.cn-beijing.volces.com/api/v3`） | `""` |
+| `voice.channels[].api_key_env` | 字符串或省略 | 环境变量名，密钥只放 `.env`（默认 `ARK_KEY` / `DASHSCOPE_API_KEY`） | 无 |
 | `voice.channels[].api_key` | 字符串或省略 | 直接密钥，优先级高于 `api_key_env` | 无 |
-| `voice.channels[].wire_transport` | 字符串 | `http`、`websocket` | `"websocket"` |
-| `voice.channels[].websocket_url` | 字符串或省略 | WebSocket URL，空串时由 `base_url` 推导 | 无 |
+| `voice.channels[].wire_transport` | 字符串 | `websocket`、`http` | `"websocket"` |
+| `voice.channels[].websocket_url` | 字符串或省略 | WebSocket 覆盖地址，省略时沿用 `base_url` | 无 |
 | `voice.channels[].priority` | 整数 | 数值越大越优先 | `0` |
 | `voice.channels[].weight` | 无符号整数 | 同优先级组内权重 | `1` |
 | `voice.models[].name` | 字符串 | 段内唯一 | `""` |
 | `voice.models[].channel` | 字符串 | 必须引用已配置的 `voice.channels[].name` | `""` |
-| `voice.models[].id` | 字符串 | 上游模型标识 | `""` |
-| `voice.models[].role` | 字符串 | `asr`、`tts`、`realtime` | `"asr"` |
-| `voice.models[].voice` | 字符串 | 音色标识；`role` 为 `tts` / `realtime` 时必填 | `""` |
-| `voice.models[].speech_rate` | 整数 | `-50..=100`，`0` 为默认 | `0` |
-| `voice.models[].turn_detection` | 字符串 | `server_vad`、`smart_turn_v2`、`manual` | `"server_vad"` |
+| `voice.models[].id` | 字符串 | 语音产品 ID 或上游 Resource-Id | `""` |
+| `voice.models[].role` | 字符串 | `asr`、`tts` | `"asr"` |
+| `voice.models[].voice` | 字符串 | 音色标识；`role` 为 `tts` 时必填，`asr` 留空 | `""` |
+| `voice.models[].speech_rate` | 整数 | `-50..=100`，`0` 为默认（仅 `tts` 使用） | `0` |
 | `voice.models[].priority` | 整数 | 数值越大越优先 | `0` |
 | `voice.models[].weight` | 无符号整数 | 同优先级内权重，与渠道权重相乘后参与排序 | `1` |
 
 完整可复制样例见 [`config.example.toml`](../config.example.toml) 的 `[voice]` 段。
 
-也可用 `axon setup voice` 读写该段：省略写入参数时读取当前配置，指定 `--channel`、`--model`、`--channel-priority`、`--model-weight` 等参数时写入；写入经语音段校验后由受锁事务落盘。详见 [`cli.md`](./cli.md)。
+也可用 `axon setup voice` 或交互式 `axon setup` 读写该段：省略写入参数时读取当前脱敏配置，指定 `--channel`、`--protocol`、`--api-key`、`--model`、`--id`、`--role`、`--speaker`、`--remove-channel`、`--remove-model` 等参数时原子写入配置与 `.env` 密钥。详见 [`cli.md`](./cli.md)。
 
 ### 渠道负载均衡
 

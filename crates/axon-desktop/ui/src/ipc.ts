@@ -28,7 +28,9 @@ import type {
   SubmissionReceipt,
   SystemInfo,
   UpdateCheck,
+  VoiceChannelInput,
   VoiceConfigDto,
+  VoiceModelInput,
   SkillItem,
   WorkspaceItem,
   DesktopPreferences,
@@ -137,12 +139,24 @@ export const validateConfig = (tomlContent: string): Promise<ConfigValidateResul
 export const writeConfig = (tomlContent: string): Promise<ConfigWriteResult> =>
   call('config_write', { tomlContent });
 
-/** 读取脱敏后的整段语音配置。 */
+/** 读取脱敏后的整段语音配置（含权威候选与真实密钥配置状态）。 */
 export const readVoiceConfig = (): Promise<VoiceConfigDto> => call('voice_config_read');
 
 /** 整段替换语音配置并落盘，密钥明文由后端按渠道名保留。 */
-export const applyVoiceConfig = (config: VoiceConfigDto): Promise<ConfigWriteResult> =>
-  call('voice_config_apply', { config });
+export const applyVoiceConfig = (input: VoiceConfigDto): Promise<ConfigWriteResult> =>
+  call('voice_config_apply', { input });
+
+/** 整体保存一个语音渠道档案：渠道配置加上它名下的完整语音模型集合。 */
+export const saveVoiceChannelProfile = (
+  input: VoiceChannelInput,
+  models: VoiceModelInput[],
+  originalName?: string,
+): Promise<ConfigWriteResult> =>
+  call('voice_channel_profile_upsert', { input, models, originalName });
+
+/** 移除一个语音渠道档案，连同它名下的全部语音模型。 */
+export const removeVoiceChannelProfile = (name: string): Promise<ConfigWriteResult> =>
+  call('voice_channel_profile_remove', { name });
 
 /** 批量应用配置键值，后端校验并备份后直接写入。 */
 export const applyConfigValues = (values: Record<string, string>): Promise<ConfigWriteResult> =>

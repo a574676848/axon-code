@@ -64,6 +64,41 @@ pub(crate) fn dispatch(command: &str, args: &Value) -> Result<Value, String> {
             Ok(serde_json::to_value(ipc::config_validate_values(values)).map_err(stringify)?)
         }
         "voice_presets" => Ok(serde_json::to_value(ipc::voice_presets()).map_err(stringify)?),
+        "voice_config_read" => Ok(
+            serde_json::to_value(crate::voice_config::voice_config_read()?).map_err(stringify)?,
+        ),
+        "voice_config_apply" => {
+            let input: crate::voice_config::VoiceConfigDto = args
+                .get("input")
+                .and_then(|value| serde_json::from_value(value.clone()).ok())
+                .ok_or_else(|| "参数 input 缺失或类型错误".to_string())?;
+            Ok(
+                serde_json::to_value(crate::voice_config::voice_config_apply(input)?)
+                    .map_err(stringify)?,
+            )
+        }
+        "voice_channel_profile_upsert" => {
+            let input: crate::voice_config::VoiceChannelInput = args
+                .get("input")
+                .and_then(|value| serde_json::from_value(value.clone()).ok())
+                .ok_or_else(|| "参数 input 缺失或类型错误".to_string())?;
+            let models: Vec<crate::voice_config::VoiceModelInput> = args
+                .get("models")
+                .and_then(|value| serde_json::from_value(value.clone()).ok())
+                .ok_or_else(|| "参数 models 缺失或类型错误".to_string())?;
+            Ok(
+                serde_json::to_value(crate::voice_config::voice_channel_profile_upsert(
+                    input,
+                    models,
+                    optional_string("originalName"),
+                )?)
+                .map_err(stringify)?,
+            )
+        }
+        "voice_channel_profile_remove" => Ok(serde_json::to_value(
+            crate::voice_config::voice_channel_profile_remove(as_str("name")?)?,
+        )
+        .map_err(stringify)?),
         "voice_runtime_status" => {
             Ok(serde_json::to_value(ipc::voice_runtime_status()).map_err(stringify)?)
         }

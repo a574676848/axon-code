@@ -115,7 +115,8 @@ pub(crate) fn execute_local_cron_agent(
 ) -> CronAgentOutcome {
     // 任务自己的一轮落进它自己的 cron 会话：绝不落到该 Workspace 最近活跃的 primary
     // 会话（那是用户的对话）。会话标识按 `job_id` 稳定解析，重复运行复用同一条。
-    let session = match resolve_cron_session(config_path, job, axon_root, axon_time::unix_now_ms()) {
+    let session = match resolve_cron_session(config_path, job, axon_root, axon_time::unix_now_ms())
+    {
         Ok(session) => session,
         Err(error) => return CronAgentOutcome::Failed(error),
     };
@@ -176,14 +177,7 @@ pub(crate) fn execute_cron_job(
         }
         CronAgentOutcome::Failed(error) => (String::new(), CronRunConclusion::Failed(error)),
     };
-    let dispatch = dispatch_wake(
-        adapter,
-        job,
-        &run_id,
-        &body,
-        &conclusion,
-        finished_at_ms,
-    );
+    let dispatch = dispatch_wake(adapter, job, &run_id, &body, &conclusion, finished_at_ms);
     let mut dispatch_id = None;
     let dispatch_error = match dispatch {
         Ok(id) => {
@@ -467,7 +461,11 @@ mod tests {
         );
         let turns = adapter.turns.lock().expect("回合锁应可用");
         assert_eq!(turns.len(), 1);
-        assert!(turns[0].1.contains("本次运行已按用户请求停止，未产生结果。"));
+        assert!(
+            turns[0]
+                .1
+                .contains("本次运行已按用户请求停止，未产生结果。")
+        );
         assert!(
             !turns[0].1.contains("本次执行失败"),
             "中断不能写成失败：{}",

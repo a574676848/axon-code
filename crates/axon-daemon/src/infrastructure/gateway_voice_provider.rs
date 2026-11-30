@@ -71,7 +71,7 @@ impl RealtimeProtocol {
     #[must_use]
     pub fn from_code(code: &str) -> Self {
         match code {
-            "volcengine_ark" | "volc" => Self::Volc,
+            "volcengine-ark-multimodal" | "volcengine_ark" | "volc" => Self::Volc,
             _ => Self::Bailian,
         }
     }
@@ -473,6 +473,24 @@ mod tests {
         let asr = runtime.asr().expect("识别渠道应当装配出来");
         assert_eq!(asr.model, super::DEFAULT_ASR_MODEL, "模型名缺省产品口径");
         assert!(runtime.realtime_model().is_none());
+    }
+
+    #[test]
+    fn realtime_protocol_recognizes_config_codes() {
+        use super::RealtimeProtocol;
+        assert_eq!(
+            RealtimeProtocol::from_code("dashscope"),
+            RealtimeProtocol::Bailian
+        );
+        assert_eq!(
+            RealtimeProtocol::from_code("volcengine-ark-multimodal"),
+            RealtimeProtocol::Volc
+        );
+        assert_eq!(
+            RealtimeProtocol::from_code("volcengine_ark"),
+            RealtimeProtocol::Volc
+        );
+        assert_eq!(RealtimeProtocol::from_code("volc"), RealtimeProtocol::Volc);
     }
 
     #[test]

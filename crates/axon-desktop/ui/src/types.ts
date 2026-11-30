@@ -106,7 +106,7 @@ export interface ConfigWriteResult {
 }
 
 /** 语音配置 DTO：定义在 `voiceTypes.ts`，这里原样再导出。 */
-export type { VoiceChannelDto, VoiceConfigDto, VoiceModelDto } from './voiceTypes';
+export type { VoiceChannelDto, VoiceChannelInput, VoiceConfigDto, VoiceModelDto, VoiceModelInput } from './voiceTypes';
 
 /** 供应商写入入参（不含任何明文密钥字段）。 */
 export interface ProviderInput {
