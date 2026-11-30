@@ -78,7 +78,7 @@ fn recorded_blob_is_never_trashed_even_when_expired() {
     write_blob(&archive, &sha, true);
     record_turn_refs(&archive, &["session-1"], &refs(&sha)).expect("引用应可登记");
 
-    let outcome = sweep(root.path(), &archive, NOW_MS).expect("清扫应成功");
+    let outcome = sweep(&archive, NOW_MS).expect("清扫应成功");
 
     assert!(
         archive
@@ -97,7 +97,7 @@ fn unreferenced_expired_blob_is_trashed_then_purged() {
     let sha = sha('b');
     write_blob(&archive, &sha, true);
 
-    let outcome = sweep(root.path(), &archive, NOW_MS).expect("清扫应成功");
+    let outcome = sweep(&archive, NOW_MS).expect("清扫应成功");
     assert_eq!(outcome.trashed, 1);
     assert!(
         !archive
@@ -114,10 +114,10 @@ fn unreferenced_expired_blob_is_trashed_then_purged() {
     );
 
     // 宽限期内不动回收站。
-    let early = sweep(root.path(), &archive, NOW_MS + 1).expect("清扫应成功");
+    let early = sweep(&archive, NOW_MS + 1).expect("清扫应成功");
     assert_eq!(early.purged, 0, "宽限期内不得物理删除");
     // 过宽限期后物理删除。
-    let late = sweep(root.path(), &archive, NOW_MS + DAY_MS).expect("清扫应成功");
+    let late = sweep(&archive, NOW_MS + DAY_MS).expect("清扫应成功");
     assert_eq!(late.purged, 1);
     assert!(!bucket.join(format!("{sha}.blob")).exists());
 }
@@ -129,7 +129,7 @@ fn fresh_unreferenced_blob_survives_grace() {
     let sha = sha('c');
     write_blob(&archive, &sha, false);
 
-    let outcome = sweep(root.path(), &archive, NOW_MS).expect("清扫应成功");
+    let outcome = sweep(&archive, NOW_MS).expect("清扫应成功");
 
     assert_eq!(outcome.trashed, 0, "写入未满宽限期的 blob 不得回收");
     assert!(
@@ -147,15 +147,15 @@ fn dropping_owner_releases_the_blob() {
     let sha = sha('d');
     write_blob(&archive, &sha, true);
     record_turn_refs(&archive, &["session-2", "thread-2"], &refs(&sha)).expect("引用应可登记");
-    sweep(root.path(), &archive, NOW_MS).expect("首轮清扫应成功");
+    sweep(&archive, NOW_MS).expect("首轮清扫应成功");
 
     // 只放掉一个身份：还有另一个身份引用着，文件必须留着。
     drop_owners(&archive, &["session-2".to_owned()]).expect("释放应成功");
-    let still = sweep(root.path(), &archive, NOW_MS + DAY_MS).expect("清扫应成功");
+    let still = sweep(&archive, NOW_MS + DAY_MS).expect("清扫应成功");
     assert_eq!(still.trashed, 0, "仍被另一身份引用时不得回收");
 
     drop_owners(&archive, &["thread-2".to_owned()]).expect("释放应成功");
-    let released = sweep(root.path(), &archive, NOW_MS + DAY_MS * 2).expect("清扫应成功");
+    let released = sweep(&archive, NOW_MS + DAY_MS * 2).expect("清扫应成功");
     assert_eq!(released.trashed, 1, "所有身份释放后才可回收");
 }
 
@@ -169,7 +169,7 @@ fn non_content_addressed_files_are_kept() {
     fs::write(&path, b"png").expect("测试文件应可写入");
     age(&path);
 
-    let outcome = sweep(root.path(), &archive, NOW_MS).expect("清扫应成功");
+    let outcome = sweep(&archive, NOW_MS).expect("清扫应成功");
 
     assert_eq!(outcome.trashed, 0);
     assert!(path.is_file(), "不是内容寻址的文件一律不动");
@@ -180,14 +180,14 @@ fn sweep_is_rate_limited_by_interval() {
     let root = axon_test_support::test_temp_dir();
     let archive = archive_root(root.path());
     fs::create_dir_all(&archive).expect("附件目录应可创建");
-    sweep(root.path(), &archive, NOW_MS).expect("首轮清扫应成功");
+    sweep(&archive, NOW_MS).expect("首轮清扫应成功");
 
     let sha = sha('e');
     write_blob(&archive, &sha, true);
-    let soon = sweep(root.path(), &archive, NOW_MS + 60 * 60 * 1_000).expect("清扫应成功");
+    let soon = sweep(&archive, NOW_MS + 60 * 60 * 1_000).expect("清扫应成功");
     assert_eq!(soon.trashed, 0, "距上次清扫不足间隔时只清回收站，不做回收");
 
-    let later = sweep(root.path(), &archive, NOW_MS + SWEEP_INTERVAL_MS).expect("清扫应成功");
+    let later = sweep(&archive, NOW_MS + SWEEP_INTERVAL_MS).expect("清扫应成功");
     assert_eq!(later.trashed, 1, "越过间隔后必须真的回收");
 }
 
@@ -239,7 +239,7 @@ fn backfill_covers_shards_archived_windows_and_bodies() {
     fs::create_dir_all(&body_dir).expect("正文目录应可创建");
     fs::write(body_dir.join(format!("{:020}.json.zst", 5)), frame).expect("正文应可写入");
 
-    let outcome = sweep(root.path(), &archive, NOW_MS).expect("清扫应成功");
+    let outcome = sweep(&archive, NOW_MS).expect("清扫应成功");
 
     assert!(
         outcome.backfilled_rows >= 3,
@@ -267,7 +267,7 @@ fn backfill_preserves_refs_recorded_after_the_scan_started() {
     write_blob(&archive, &sha, true);
     record_turn_refs(&archive, &["in-flight"], &refs(&sha)).expect("引用应可登记");
 
-    sweep(root.path(), &archive, NOW_MS).expect("清扫应成功");
+    sweep(&archive, NOW_MS).expect("清扫应成功");
 
     assert!(
         archive
@@ -293,7 +293,7 @@ fn failed_backfill_backs_off_instead_of_rescanning_every_hour() {
         .join("broken.jsonl");
     fs::create_dir_all(&broken).expect("故障分片目录应可创建");
 
-    let first = sweep(root.path(), &archive, NOW_MS);
+    let first = sweep(&archive, NOW_MS);
     assert!(first.is_err(), "回填读盘失败必须整轮放弃");
     assert!(
         archive
@@ -304,8 +304,7 @@ fn failed_backfill_backs_off_instead_of_rescanning_every_hour() {
     );
 
     // 退避期内不再重扫，也不删除：静默跳过而不是报错。
-    let second =
-        sweep(root.path(), &archive, NOW_MS + 60 * 60 * 1_000).expect("退避期内应静默跳过");
+    let second = sweep(&archive, NOW_MS + 60 * 60 * 1_000).expect("退避期内应静默跳过");
     assert_eq!(second.trashed, 0);
     assert!(
         archive
@@ -315,7 +314,7 @@ fn failed_backfill_backs_off_instead_of_rescanning_every_hour() {
     );
 
     // 退避结束才重试；文件依旧读不出来，依旧一个都不删。
-    let third = sweep(root.path(), &archive, NOW_MS + SWEEP_INTERVAL_MS);
+    let third = sweep(&archive, NOW_MS + SWEEP_INTERVAL_MS);
     assert!(third.is_err());
     assert!(
         archive
@@ -352,7 +351,7 @@ fn incomplete_ledger_reconciles_before_trashing() {
     mark_refs_incomplete(&archive);
     assert!(incomplete_marker_path(&archive).is_file());
 
-    let outcome = sweep(root.path(), &archive, NOW_MS).expect("清扫应成功");
+    let outcome = sweep(&archive, NOW_MS).expect("清扫应成功");
 
     assert!(
         !incomplete_marker_path(&archive).exists(),
@@ -383,7 +382,7 @@ fn failed_reconciliation_keeps_marker_and_deletes_nothing() {
         .join("broken.jsonl");
     fs::create_dir_all(&broken).expect("故障分片目录应可创建");
 
-    let outcome = sweep(root.path(), &archive, NOW_MS);
+    let outcome = sweep(&archive, NOW_MS);
     assert!(outcome.is_err(), "补偿回填失败必须整轮放弃");
     assert!(
         incomplete_marker_path(&archive).is_file(),
@@ -395,6 +394,61 @@ fn failed_reconciliation_keeps_marker_and_deletes_nothing() {
             .join(format!("{sha}.blob"))
             .is_file(),
         "账本不完整期间不得删除任何文件"
+    );
+}
+
+#[test]
+fn sweep_refuses_archive_root_outside_the_runtime_layout() {
+    // 归档路径不符合 <root>/data/attachments 时不能扫：历史根推不出来，
+    // 「在 A 树扫、到 B 树删」正是 2026-11-30 误回收 3 个 blob 的成因。
+    let root = axon_test_support::test_temp_dir();
+    let odd = root.path().join("detached").join("attachments");
+    let sha = sha('6');
+    write_blob(&odd, &sha, true);
+
+    let outcome = sweep(&odd, NOW_MS);
+
+    assert!(outcome.is_err(), "非常规归档路径必须整轮放弃");
+    assert!(
+        odd.join(BLOB_DIR_NAME)
+            .join(format!("{sha}.blob"))
+            .is_file(),
+        "放弃时不得删除任何文件"
+    );
+}
+
+#[test]
+fn stale_backfill_algorithm_forces_a_rescan() {
+    let root = axon_test_support::test_temp_dir();
+    let archive = archive_root(root.path());
+    let sha = sha('5');
+    write_blob(&archive, &sha, true);
+    let thread_id = "01ALGORITHMSTALE00000000000";
+    let encoded = thread_id
+        .bytes()
+        .map(|byte| format!("{byte:02x}"))
+        .collect::<String>();
+    touch_history(
+        root.path(),
+        &format!("data/sessions/threads/{encoded}.000000.jsonl"),
+        &format!(r#"{{"archiveRef":"blobs/{sha}.blob"}}"#),
+    );
+    {
+        let connection = open_ledger(&archive).expect("账本应可打开");
+        // 旧算法版本的回填结论不可信：必须重扫，而不是沿用。
+        state_set(&connection, STATE_BACKFILLED, NOW_MS).expect("写状态");
+        state_set_text(&connection, STATE_BACKFILL_ALGO, "1").expect("写版本");
+    }
+
+    let outcome = sweep(&archive, NOW_MS).expect("清扫应成功");
+
+    assert!(outcome.backfilled_rows > 0, "版本不一致必须触发重扫");
+    assert!(
+        archive
+            .join(BLOB_DIR_NAME)
+            .join(format!("{sha}.blob"))
+            .is_file(),
+        "重扫之后被引用的 blob 必须保留"
     );
 }
 
@@ -430,10 +484,10 @@ fn perf_probe_ledger_hot_paths() {
         age(&path);
     }
     let started = std::time::Instant::now();
-    let first = sweep(root.path(), &archive, NOW_MS).expect("首轮清扫应成功");
+    let first = sweep(&archive, NOW_MS).expect("首轮清扫应成功");
     let first_elapsed = started.elapsed();
     let started = std::time::Instant::now();
-    let second = sweep(root.path(), &archive, NOW_MS + SWEEP_INTERVAL_MS).expect("清扫应成功");
+    let second = sweep(&archive, NOW_MS + SWEEP_INTERVAL_MS).expect("清扫应成功");
     let second_elapsed = started.elapsed();
 
     println!(

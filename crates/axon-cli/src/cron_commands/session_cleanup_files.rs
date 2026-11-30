@@ -133,7 +133,7 @@ fn run_file_cleanup(
         shell_artifact_files,
     };
     if !dry_run {
-        reclaim_attachment_archives(root);
+        reclaim_attachment_archives();
     }
     Ok(counts)
 }
@@ -143,11 +143,11 @@ fn run_file_cleanup(
 /// 这里只是每日一次的入口：是否真的回收由账本决定（每日最多一轮，其余时间只清回收站）。
 /// 失败只记警告，绝不因为附件回收出问题让整轮清理报错；回填读不到历史时模块内部直接放弃，
 /// 一个文件都不会删。
-fn reclaim_attachment_archives(root: &Path) {
+fn reclaim_attachment_archives() {
     let Some(archive_root) = axon_agent_runtime::default_attachment_archive_root() else {
         return;
     };
-    match crate::attachment_refs::sweep(root, &archive_root, axon_time::unix_now_ms()) {
+    match crate::attachment_refs::sweep(&archive_root, axon_time::unix_now_ms()) {
         Ok(outcome) if outcome.trashed > 0 || outcome.purged > 0 => {
             axon_logger::info(&format!(
                 "附件归档回收: trashed={} purged={} backfilled_rows={}",

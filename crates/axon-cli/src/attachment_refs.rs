@@ -42,6 +42,8 @@ const MERGE_BATCH_ROWS: usize = 500;
 const TRASH_DIR_NAME: &str = "trash";
 /// 内容归档子目录名；与 `AttachmentBlobStore` 同源口径。
 const BLOB_DIR_NAME: &str = "blobs";
+/// 附件归档目录名；与 `default_attachment_archive_root` 的最后一段同源。
+const ATTACHMENTS_DIR_NAME: &str = "attachments";
 /// 历史事件正文目录名；与 `thread_event_body` 同源口径。
 const THREAD_BODY_DIR_NAME: &str = "thread-bodies";
 /// 会话上下文根目录名。
@@ -69,8 +71,12 @@ const LEDGER_DDL: &str = "
         state_value TEXT NOT NULL
     );
 ";
+/// 回填算法版本。算法或引用判定口径变化时递增，旧库会因此重扫一遍，而不是沿用旧结论。
+const BACKFILL_ALGO_VERSION: &str = "2";
 /// 状态行：回填完成时刻。
 const STATE_BACKFILLED: &str = "backfilled_at_ms";
+/// 状态行：回填算法版本；与当前版本不一致即视为未回填。
+const STATE_BACKFILL_ALGO: &str = "backfill_algo";
 /// 状态行：上次回填失败时刻；失败后退避一个清扫间隔再重试，避免每小时重扫全量历史。
 const STATE_BACKFILL_FAILED: &str = "backfill_failed_at_ms";
 /// 状态行：上次清扫时刻。
@@ -188,25 +194,36 @@ pub(crate) fn drop_owners(archive_root: &Path, owners: &[String]) -> Result<usiz
 
 /// 执行一轮附件清扫。
 ///
+/// 历史根目录由归档根反推（`<root>/data/attachments` 的祖父目录），不接受调用方另传：
+/// 附件归档路径来自用户主目录，而运行根可以被 `--root` 改写，两者一旦不同源，
+/// 「在 A 树扫历史、到 B 树删文件」就会把仍被引用的正文当成孤儿（2026-11-30 真实事故：
+/// 临时 root 的验证运行扫到空历史，回收了主目录里仍被引用的 3 个 blob）。
+/// 路径不符合约定时整轮放弃，一个文件都不删。
+///
 /// 顺序固定：先清回收站里过期的文件（释放磁盘），再按需回填账本，最后按引用回收孤儿。
-/// 回填失败立即返回错误且不写任何状态行，因此下一轮会重试，期间不会有文件被删。
+/// 回填失败立即返回错误且不写完成状态，因此下一轮会重试，期间不会有文件被删。
 ///
 /// # Errors
 ///
-/// 账本读写、目录遍历或文件搬移失败时返回原因。调用方只记警告，不阻断整轮清理。
-pub(crate) fn sweep(
-    root: &Path,
-    archive_root: &Path,
-    now_ms: u64,
-) -> Result<AttachmentSweepOutcome, String> {
+/// 归档路径不符合约定、账本读写、目录遍历或文件搬移失败时返回原因。调用方只记警告，
+/// 不阻断整轮清理。
+pub(crate) fn sweep(archive_root: &Path, now_ms: u64) -> Result<AttachmentSweepOutcome, String> {
     let mut outcome = AttachmentSweepOutcome::default();
     if !archive_root.is_dir() {
         return Ok(outcome);
     }
+    let root = history_root_for(archive_root).ok_or_else(|| {
+        format!(
+            "附件归档路径不符合 <root>/data/attachments 约定，放弃回收：{}",
+            archive_root.display()
+        )
+    })?;
     outcome.purged = purge_trash(archive_root, now_ms)?;
     let mut connection = open_ledger(archive_root)?;
     let incomplete = incomplete_marker_path(archive_root).is_file();
-    let backfilled = state_get(&connection, STATE_BACKFILLED)?.is_some();
+    let algorithm = state_get(&connection, STATE_BACKFILL_ALGO)?;
+    let backfilled = state_get(&connection, STATE_BACKFILLED)?.is_some()
+        && algorithm.as_deref() == Some(BACKFILL_ALGO_VERSION);
     if incomplete || !backfilled {
         let failed_at = state_get(&connection, STATE_BACKFILL_FAILED)?
             .and_then(|value| value.parse::<u64>().ok())
@@ -215,10 +232,11 @@ pub(crate) fn sweep(
             // 上一次回填失败：退避期内不重试，也不删除任何文件（失败即放弃）。
             return Ok(outcome);
         }
-        match collect_history_refs(root) {
+        match collect_history_refs(&root) {
             Ok(rows) => {
                 merge_all(&mut connection, &rows)?;
                 state_set(&connection, STATE_BACKFILLED, now_ms)?;
+                state_set_text(&connection, STATE_BACKFILL_ALGO, BACKFILL_ALGO_VERSION)?;
                 // 账本补齐之后才摘标记：标记还在，清扫就一直不做回收。
                 let _ = fs::remove_file(incomplete_marker_path(archive_root));
                 outcome.backfilled_rows = rows.len();
@@ -259,6 +277,21 @@ pub(crate) fn mark_refs_incomplete(archive_root: &Path) {
 
 fn incomplete_marker_path(archive_root: &Path) -> PathBuf {
     archive_root.join(INCOMPLETE_MARKER_FILE)
+}
+
+/// 由归档根反推运行根：只接受 `<root>/data/attachments` 这一种布局。
+///
+/// 反推而不是接受调用方传入，是为了让「扫哪棵树的历史」与「删哪棵树里的文件」必然同源。
+pub(crate) fn history_root_for(archive_root: &Path) -> Option<PathBuf> {
+    let data_dir = archive_root.parent()?;
+    if data_dir.file_name()? != axon_config::AXON_RUNTIME_DATA_DIR {
+        return None;
+    }
+    let leaf = archive_root.file_name()?;
+    if leaf != ATTACHMENTS_DIR_NAME {
+        return None;
+    }
+    data_dir.parent().map(Path::to_path_buf)
 }
 
 fn open_ledger(archive_root: &Path) -> Result<Connection, String> {
@@ -310,11 +343,15 @@ fn state_get(connection: &Connection, key: &str) -> Result<Option<String>, Strin
 }
 
 fn state_set(connection: &Connection, key: &str, value: u64) -> Result<(), String> {
+    state_set_text(connection, key, &value.to_string())
+}
+
+fn state_set_text(connection: &Connection, key: &str, value: &str) -> Result<(), String> {
     connection
         .execute(
             "INSERT INTO attachment_refs_state(state_key, state_value) VALUES(?1, ?2)
              ON CONFLICT(state_key) DO UPDATE SET state_value = excluded.state_value",
-            (key, value.to_string()),
+            (key, value),
         )
         .map_err(|error| format!("附件账本状态写入失败：{error}"))?;
     Ok(())
