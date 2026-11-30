@@ -190,7 +190,7 @@ export function createVoiceCapture(
       source = context.createMediaStreamSource(stream);
       processor = context.createScriptProcessor(PROCESSOR_BUFFER, 1, 1);
       processor.onaudioprocess = (event) => {
-        if (stopped) return;
+        if (stopped || !forwarding) return;
         const input = event.inputBuffer.getChannelData(0);
         const samples =
           context !== null && context.sampleRate === VOICE_SAMPLE_RATE
@@ -225,8 +225,17 @@ export function createVoiceCapture(
   };
 
   const setForwarding = (enabled: boolean): void => {
+    if (forwarding === enabled) return;
     forwarding = enabled;
-    if (enabled) void drain();
+    if (enabled) {
+      pending = [];
+      queue.clear();
+      void drain();
+    } else {
+      pending = [];
+      queue.clear();
+      resetLevel();
+    }
   };
 
   return {

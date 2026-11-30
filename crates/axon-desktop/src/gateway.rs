@@ -25,8 +25,7 @@ pub use crate::connection::endpoint::probe_target;
 
 // 语音相关的网关调用在 `gateway_voice`；调用方仍按 `gateway::xxx` 取，路径不因拆分而变。
 pub use crate::gateway_voice::{
-    VoicePreviewAudio, VoicePreviewError, VoiceTtsError, get_voice_presets,
-    get_voice_runtime_status, post_voice_preview, post_voice_tts, voice_websocket_url,
+    VoiceTtsError, get_voice_runtime_status, post_voice_tts, voice_websocket_url,
 };
 
 /// 单次请求超时。
@@ -589,35 +588,5 @@ mod tests {
             r#"{"error":{"code":"interaction_not_found","message":"历史目标 Interaction 不存在","details":null}}"#,
         );
         assert_eq!(missing, "交互记录不存在或已被清理（interaction_not_found）");
-    }
-
-    #[test]
-    fn preview_status_classification_follows_protocol_codes() {
-        use crate::gateway_voice::{VoicePreviewError, classify_preview_status};
-
-        let unavailable = classify_preview_status(
-            409,
-            r#"{"error":"provider_unavailable","message":"尚未接入云端语音提供方，请先配置阿里百炼或火山引擎"}"#,
-        );
-        assert!(
-            matches!(unavailable, VoicePreviewError::Unavailable(ref reason) if reason.contains("尚未接入云端语音提供方")),
-            "{unavailable:?}"
-        );
-
-        let timeout = classify_preview_status(504, r#"{"error":"preview_timeout"}"#);
-        assert!(matches!(timeout, VoicePreviewError::Timeout));
-
-        let invalid = classify_preview_status(400, r#"{"error":"invalid_json"}"#);
-        assert!(
-            matches!(invalid, VoicePreviewError::Invalid(ref reason) if !reason.is_empty()),
-            "{invalid:?}"
-        );
-
-        // 没有服务端文案时按错误码兜底，不把空串交给界面。
-        let fallback = classify_preview_status(409, r#"{"error":"tts_failed"}"#);
-        assert!(
-            matches!(fallback, VoicePreviewError::Unavailable(ref reason) if reason.contains("朗读失败")),
-            "{fallback:?}"
-        );
     }
 }

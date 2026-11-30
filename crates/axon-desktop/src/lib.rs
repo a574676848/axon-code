@@ -127,7 +127,7 @@ use goals::{goal_get, goal_list};
 use input_history::{input_history_append, input_history_list};
 use ipc::{
     config_apply_values, config_read, config_reset_key, config_validate, config_validate_values,
-    config_write, voice_presets, voice_runtime_status, voice_tts,
+    config_write, voice_runtime_status, voice_tts,
 };
 use mcp_runtime::{mcp_runtime_refresh, mcp_runtime_status};
 use persona::{persona_portrait, persona_summary};
@@ -147,9 +147,7 @@ use tauri::Emitter;
 use terminal::{terminal_close, terminal_open, terminal_resize, terminal_shells, terminal_write};
 use ui_failure::ui_heartbeat;
 use usage::{usage_diagnostics, usage_distribution, usage_events, usage_overview, usage_realtime};
-use voice::{
-    voice_audio, voice_cancel, voice_playback_drained, voice_preview, voice_start, voice_stop,
-};
+use voice::{voice_audio, voice_cancel, voice_playback_drained, voice_start, voice_stop};
 use voice_permission::{voice_microphone_status, voice_open_microphone_settings};
 use workspace::{
     session_create, session_draft, session_rename, session_reorder, session_set_archived,
@@ -277,14 +275,12 @@ pub fn run() {
             connection_keys_list,
             connection_keys_revoke,
             open_external_url,
-            voice_presets,
             voice_config::voice_config_read,
             voice_config::voice_config_apply,
             voice_config::voice_channel_profile_upsert,
             voice_config::voice_channel_profile_remove,
             voice_runtime_status,
             voice_tts,
-            voice_preview,
             voice_start,
             voice_audio,
             voice_stop,

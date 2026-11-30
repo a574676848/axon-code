@@ -63,7 +63,6 @@ pub(crate) fn dispatch(command: &str, args: &Value) -> Result<Value, String> {
                 .ok_or_else(|| "参数 values 缺失或类型错误".to_string())?;
             Ok(serde_json::to_value(ipc::config_validate_values(values)).map_err(stringify)?)
         }
-        "voice_presets" => Ok(serde_json::to_value(ipc::voice_presets()).map_err(stringify)?),
         "voice_config_read" => Ok(
             serde_json::to_value(crate::voice_config::voice_config_read()?).map_err(stringify)?,
         ),
@@ -102,10 +101,6 @@ pub(crate) fn dispatch(command: &str, args: &Value) -> Result<Value, String> {
         "voice_runtime_status" => {
             Ok(serde_json::to_value(ipc::voice_runtime_status()).map_err(stringify)?)
         }
-        "voice_preview" => Ok(serde_json::to_value(crate::voice::preview_blocking(
-            optional_string("presetId"),
-        ))
-        .map_err(stringify)?),
         "voice_microphone_status" => Ok(serde_json::to_value(
             crate::voice_permission::probe_microphone_status(),
         )
@@ -133,11 +128,7 @@ pub(crate) fn dispatch(command: &str, args: &Value) -> Result<Value, String> {
                 .and_then(|value| value.as_str())
                 .unwrap_or_default()
                 .to_owned();
-            let preset_id = args
-                .get("presetId")
-                .and_then(|value| value.as_str())
-                .map(str::to_owned);
-            Ok(serde_json::to_value(ipc::synthesize(text, preset_id)).map_err(stringify)?)
+            Ok(serde_json::to_value(ipc::synthesize(text)).map_err(stringify)?)
         }
         "provider_profile_upsert" => {
             let input: ProviderInput = args

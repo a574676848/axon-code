@@ -1653,15 +1653,28 @@
 |---|---|---|
 | 顶栏动作 | 「添加供应商」按钮，与「打开配置文件」并排 | `SettingsHeaderAction` 与 `Button` |
 | 输入设备 | 麦克风设备、电平试听与提供方就绪提示 | `Panel` 与既有 `VoiceInputSettings` |
-| 供应商档案卡 | 常态头部展示名称、供应商标签（火山引擎 / 阿里百炼）、密钥状态、停用标记、接口地址与产品数；展开区含核心字段（供应商、标识名、接口地址、密钥变量与配置弹窗、启用开关）与默认折叠的「高级设置」（传输链路、WebSocket 覆盖地址、调度优先级与权重） | `Panel clip`、`ListRow`、`FormField`、`Input`、`Select`、`NumberInput`、`Switch`、`ToggleField`、`SecretDialog` |
-| 语音产品清单 | 聚焦 ASR（语音识别）与 TTS（语音合成），不做内置产品预置：每行自由填写名称、产品 ID / Resource-Id、能力类型（`语音识别 (ASR)` / `语音合成 (TTS)`）；TTS 展示音色与语速，ASR 不展示音色与语速，模型调度优先级与权重归入折叠高级区 | 复用 `ModelListEditor` 同款骨架（`SectionHeading`、`Panel clip`、发丝分隔、底部 `Button`） |
+| 供应商档案卡 | 常态头部展示名称、供应商标签（火山引擎 / 阿里百炼）、密钥状态、停用标记、接口地址与产品数；展开区含核心字段（供应商、标识名、接口地址、密钥变量与配置弹窗、启用开关）与默认折叠的「高级设置」（调度优先级与权重） | `Panel clip`、`ListRow`、`FormField`、`Input`、`Select`、`NumberInput`、`Switch`、`ToggleField`、`SecretDialog` |
+| 语音产品清单 | 聚焦 ASR（语音识别）与 TTS（语音合成），不做内置产品与音色预置：每行自由填写名称、产品 ID / Resource-Id、能力类型（`语音识别 (ASR)` / `语音合成 (TTS)`）；TTS 直接填写官方音色标识与语速，ASR 不展示音色与语速，模型调度优先级与权重归入折叠高级区 | 复用 `ModelListEditor` 同款骨架（`SectionHeading`、`Panel clip`、发丝分隔、底部 `Button`） |
 | 破坏性移除 | 展开区左下角「移除供应商」，点击后弹确认框，确认连带删除名下语音产品 | `Dialog`（`size="sm"`） |
 
 - 新增供应商在列表顶部就地展开空白卡片，选定供应商（火山引擎或阿里百炼）自动带出默认密钥环境变量名与接口地址提示；用户填完点「保存」才落盘，点「取消」不产生空条目；保存失败时就地以 `Banner` 说明原因，已填草稿不丢失。
-- 下拉选择（供应商、语音能力、高级传输链路）一律走设计系统唯一的 `Select`，禁止使用原生 `<select>`；错误态一律走 `Banner`，禁止裸红字。
-- 语音配置只包含 ASR 与 TTS 两类能力，不暴露 `realtime` 或 `server_vad` / `smart_turn_v2` / `manual` 等底层轮次检测概念。
+- 下拉选择（供应商、语音能力）一律走设计系统唯一的 `Select`，禁止使用原生 `<select>`；错误态一律走 `Banner`，禁止裸红字。
+- 语音配置只包含 ASR 与 TTS 两类能力，统一走双向流式 WebSocket（`ws://` / `wss://`），不暴露 `realtime`、`wire_transport`、`websocket_url` 或 `server_vad` / `smart_turn_v2` / `manual` 等底层概念。
 - 语音产品归属由所在供应商决定：行内不再填渠道名，供应商改名时统一同步引用并保留既有密钥，删除供应商时连带删除其名下产品，从结构上排除悬空引用。
 - 密钥管理与「模型」分区同一套边界：字段只填环境变量名，右侧「配置密钥」按钮直接复用 `SecretDialog` 经网关读写 `.env`，密钥配置状态取自网关真实探测，绝不凭变量名非空假报已配置。
+
+### 14.3.4 输入坞语音连续对话态与 Space 长按唤醒
+
+语音交互属于输入坞自身的形态变化，不在输入坞外另挂独立录音横条。全部颜色取自 `tokens.css`（纸白与黑曜石双主题自适应），全部动效只作用于 `transform` 与 `opacity`，并在 `prefers-reduced-motion: reduce` 下退化为静止可见态。
+
+| 元素 | 规范 |
+|---|---|
+| 入口位置 | 麦克风按钮排在输入坞操作行发送键左侧（`28×28`、`rounded-sm`）；待机取次级墨色，蓄力与聆听取 `bg-focus-soft text-text-link`，播报取 `bg-ok-soft text-ok-ink` |
+| 长按蓄力轨（`VoiceHoldProgress`） | 仅在按住 Space 3 秒期间呈现：贴住输入坞内卡顶部边缘的 `2.5px` 线性轨道，用 `transform: scaleX(progress)`（`origin-left`）跟手填充，未满 3 秒松手或取消时以 `160ms` 缓出退回；同步在坞内顶部浮现紧凑蓄力提示行（麦克风微缩放徽标 + 唤醒/结束提示 + `松手取消` + 等宽倒计时读数） |
+| 坞体环境微光 | 活跃态下双层输入坞外托槽叠加相位语义呼吸环（复用 `.dock-ambient-glow`）：准备/聆听取 `border-focus/55`，播报取 `border-ok/50`，思考/打断取 `border-border-strong`；减弱动效下隐藏呼吸动画、保留静态描边 |
+| 坞内声学舞台（`ComposerVoiceBar`） | 嵌入内卡顶部（`bg-surface-sunken/45` + 下发丝分隔线），三段式排布：左段 `32×32` 圆形声学徽章（聆听 `bg-focus-soft text-text-link` + `.voice-orb-ring` 脉冲环 + 实测声波，播报 `bg-ok-soft text-ok-ink` + 脉冲环 + 实测声波，准备/思考复用 `.state-spinner`，打断 `bg-gold-soft text-gold-ink`）、中段单一焦点文案（聆听有实时转写时直接以主文本色展示转写 + 紧凑语义胶囊，无计时器堆叠）、右段操作簇（播报态给「打断」胶囊，任意活跃态给「结束」与 `Esc` 键帽 `Kbd`） |
+| 声波基元（`VoiceWave`） | 5 柱（`xs`/`sm`）或 7 柱（`md`）中心对称渐缩轮廓，攻击快/回落慢包络平滑，聆听与播报两态均由实测电平驱动；静息衰减到 `< 0.001` 自动停表；减弱动效下不启帧循环，绘静态对称刻度 |
+| 唤醒与收口纪律 | 唯一键盘唤醒为 Space 长按 3 秒（无备用唤醒键）：仅当输入坞为空（无草稿且无附件）且焦点不在输入控件/按钮、无修饰键、非 IME 组合态时起算，蓄力期间消费全部 `repeat` 防页面滚动，按其他键或焦点落入输入区即取消；任意活跃态按 `Esc`、窗口 `blur` 或页面 `visibilitychange (hidden)` 立即停采、停播、通知网关收线并落回 `idle` |
 
 ### 14.4 外壳层不得成为滚动容器
 

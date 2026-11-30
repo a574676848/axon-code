@@ -82,9 +82,9 @@ fn voice_ws_idle_timeout_really_disconnects() {
     });
 }
 
-/// `/api/v1/voice/status` 是排障唯一入口：构建版本与预设清单必须直接可读。
+/// `/api/v1/voice/status` 是排障唯一入口：构建版本与已配置的 TTS 模型及官方音色必须直接可读。
 #[test]
-fn voice_status_reports_build_version_and_presets() {
+fn voice_status_reports_build_version_and_tts_models() {
     let server = TestServer::start(RecordingIngress::idle());
     let (status, body) = request(&server, &get("/api/v1/voice/status", Some(TEST_AUTH_TOKEN)));
     assert_eq!(status, 200, "{body}");
@@ -96,13 +96,16 @@ fn voice_status_reports_build_version_and_presets() {
             .is_some_and(|version| !version.is_empty()),
         "status 必须给出构建版本：{body}"
     );
-    let presets = value["presetIds"].as_array().expect("presetIds 是数组");
-    assert!(presets.is_empty(), "未配置 TTS 时预设清单必须为空：{body}");
+    let models = value["ttsModels"].as_array().expect("ttsModels 是数组");
+    assert!(models.is_empty(), "未配置 TTS 时模型清单必须为空：{body}");
     assert!(
-        value["defaultPreset"].is_null(),
-        "未配置 TTS 时默认音色必须为空"
+        value["defaultTtsModel"].is_null(),
+        "未配置 TTS 时默认模型必须为空"
     );
-    assert_eq!(value["presets"], 0);
+    assert!(
+        value["defaultVoice"].is_null(),
+        "未配置 TTS 时默认官方音色必须为空"
+    );
     assert_eq!(
         value["runtimeAvailable"], false,
         "提供方尚未接入时必须如实报不可用"
@@ -125,6 +128,13 @@ fn voice_status_reports_build_version_and_presets() {
             "指标缺字段 {field}：{body}"
         );
     }
+
+    // 历史音色预设与试听路由已下线：音色直接在模型配置项中填写官方音色 ID。
+    let (presets_status, _) = request(
+        &server,
+        &get("/api/v1/voice/presets", Some(TEST_AUTH_TOKEN)),
+    );
+    assert_eq!(presets_status, 404);
 }
 
 #[test]
@@ -182,7 +192,7 @@ fn voice_ws_requires_token_and_reports_provider_unavailable() {
 }
 
 #[test]
-fn voice_presets_and_status_reflect_live_hot_reload() {
+fn voice_status_reflects_live_hot_reload() {
     use super::gateway_voice_provider::{
         VoiceAsrConfig, VoiceRuntime, VoiceRuntimeHandle, VoiceTtsCatalogEntry, VoiceTtsConfig,
     };
@@ -193,13 +203,10 @@ fn voice_presets_and_status_reflect_live_hot_reload() {
     let handle = VoiceRuntimeHandle::default();
     let server = TestServer::start_with_voice_handle(RecordingIngress::idle(), handle.clone());
 
-    let (status, body) = request(
-        &server,
-        &get("/api/v1/voice/presets", Some(TEST_AUTH_TOKEN)),
-    );
+    let (status, body) = request(&server, &get("/api/v1/voice/status", Some(TEST_AUTH_TOKEN)));
     assert_eq!(status, 200, "{body}");
-    let before: serde_json::Value = serde_json::from_str(&body).expect("presets JSON");
-    assert_eq!(before["presets"].as_array().unwrap().len(), 0);
+    let before: serde_json::Value = serde_json::from_str(&body).expect("status JSON");
+    assert_eq!(before["ttsModels"].as_array().unwrap().len(), 0);
 
     // 模拟配置或密钥更新后热替换运行态：无需重启服务即刻生效。
     handle.replace(VoiceRuntime::new(
@@ -248,20 +255,17 @@ fn voice_presets_and_status_reflect_live_hot_reload() {
     assert_eq!(after["runtimeAvailable"], true);
     assert_eq!(after["ttsAvailable"], true);
     assert!(after["degraded"].is_null());
-    assert_eq!(after["defaultPreset"], "doubao-tts");
-    assert_eq!(after["presets"], 2);
-
-    let (status, body) = request(
-        &server,
-        &get("/api/v1/voice/presets", Some(TEST_AUTH_TOKEN)),
+    assert_eq!(after["defaultTtsModel"], "doubao-tts");
+    assert_eq!(
+        after["defaultVoice"],
+        "zh_female_shuangkuaisisi_uranus_bigtts"
     );
-    assert_eq!(status, 200, "{body}");
-    let presets: serde_json::Value = serde_json::from_str(&body).expect("presets JSON");
-    let items = presets["presets"].as_array().unwrap();
+
+    let items = after["ttsModels"].as_array().unwrap();
     assert_eq!(items.len(), 2);
     assert_eq!(items[0]["id"], "doubao-tts");
     assert_eq!(items[0]["default"], true);
     assert_eq!(items[1]["id"], "qwen-tts");
-    assert_eq!(items[1]["speaker"], "Cherry");
+    assert_eq!(items[1]["voice"], "Cherry");
     assert_eq!(items[1]["provider"], "dashscope");
 }

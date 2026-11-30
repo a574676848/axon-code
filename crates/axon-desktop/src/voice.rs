@@ -1,21 +1,14 @@
-//! 桌面端语音：音色试听与麦克风上行。
-//!
-//! 试听与朗读共用网关的语音接口，但试听是一次短请求，失败分类更细：
-//! 504 是超时、409 是运行时或音色不可用、400 是请求体不合法，三者给用户的
-//! 下一步动作完全不同，因此在宿主侧先分好类，界面只负责展示结论。
+//! 桌面端语音会话：麦克风上行与朗读音频下行。
 //!
 //! 麦克风上行由宿主建立一条独立的语音 WebSocket 连接：浏览器无法在握手头里
 //! 携带网关凭据，音频也只有宿主能按协议加上 `0x01` 帧头。界面只负责采集、
 //! 合帧与按 100 ms 推给宿主，连接生命周期与协议解析都在这里。
-//!
-//! 试听音频只在内存里交给前端播放，不落盘；试听不写任何配置，也不影响对话。
 
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use futures_util::{SinkExt, StreamExt};
-use serde::Serialize;
 use tauri::Emitter;
 use tokio::sync::{mpsc, oneshot};
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
@@ -35,63 +28,6 @@ const AUDIO_FRAME_KIND: u8 = 0x01;
 const AUDIO_OUT_FRAME_KIND: u8 = 0x02;
 /// 下行音频帧的最小头部长度（1 字节类型 + 4 字节 epoch + 4 字节 seq）。
 const AUDIO_OUT_HEADER_LEN: usize = 9;
-
-/// 试听回执：base64 音频、MIME 与网关实际采用的音色。
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct VoicePreviewPayload {
-    /// base64 编码的 WAV 字节。
-    pub audio_base64: String,
-    /// MIME 类型，固定 `audio/wav`。
-    pub mime_type: String,
-    /// 网关响应头返回的实际音色；请求跟随人格时也由它给出结论。
-    pub preset_id: String,
-}
-
-/// 试听指定音色；`preset_id` 为空表示跟随人格。
-///
-/// 合成在阻塞池里执行：试听最长可等 10 s，占住主线程会让整个窗口卡住。
-///
-/// # Errors
-///
-/// 参数为空、网关不可达、语音运行时不可用或合成超时。
-#[tauri::command]
-pub async fn voice_preview(preset_id: Option<String>) -> Result<VoicePreviewPayload, String> {
-    tauri::async_runtime::spawn_blocking(move || preview_blocking(preset_id))
-        .await
-        .map_err(|error| format!("试听任务失败：{error}"))?
-}
-
-/// 试听的同步实现；调试桥与命令通道共用这一份。
-pub(crate) fn preview_blocking(preset_id: Option<String>) -> Result<VoicePreviewPayload, String> {
-    use base64::Engine as _;
-
-    let requested = preset_id.filter(|id| !id.is_empty());
-    let persona = crate::ipc::persona_payload();
-    let audio =
-        gateway::post_voice_preview(requested.as_deref(), persona.as_ref()).map_err(|error| {
-            match error {
-                gateway::VoicePreviewError::Timeout => {
-                    "preview_timeout: 试听超时，请重试或换一个音色".to_owned()
-                }
-                gateway::VoicePreviewError::Unavailable(reason) => {
-                    format!("voice_unavailable: {reason}")
-                }
-                gateway::VoicePreviewError::Invalid(reason) => format!("preview_invalid: {reason}"),
-                gateway::VoicePreviewError::Failed(reason) => reason,
-            }
-        })?;
-    let preset_id = if audio.preset_id.is_empty() {
-        requested.unwrap_or_default()
-    } else {
-        audio.preset_id
-    };
-    Ok(VoicePreviewPayload {
-        audio_base64: base64::engine::general_purpose::STANDARD.encode(audio.bytes),
-        mime_type: "audio/wav".to_owned(),
-        preset_id,
-    })
-}
 
 /// 一路语音会话：出站命令通道、连接任务与当前句序号。
 struct VoiceSession {
@@ -453,12 +389,12 @@ fn start_frame(
          * 网关按它落信封，缺省即拒，因此这里不省略、也不回落到「最近一条」。
          */
         "sessionId": session_id,
-        "mode": "push_to_talk",
+        "mode": if submit { "full_duplex" } else { "push_to_talk" },
         "lang": "zh",
         "tts": tts,
         /*
-         * 定稿的去向由调用方声明：输入坞麦克风是听写（false，只回文本），
-         * 语音对话入口传 true，由网关提交成一轮。
+         * 定稿的去向由调用方声明：连续语音对话传 true（由网关提交成一轮并双工续话），
+         * 听写传 false（只回文本）。
          */
         "submit": submit,
     })
@@ -566,7 +502,7 @@ mod tests {
         assert_eq!(value["tts"], true);
         assert_eq!(value["submit"], false);
 
-        // 对话入口显式声明提交：同一个首帧构造器覆盖两种模式。
+        // 对话入口显式声明提交与全双工模式：同一个首帧构造器覆盖两种模式。
         let dialogue: serde_json::Value = serde_json::from_str(&start_frame(
             "workspace-a",
             "desktop",
@@ -577,6 +513,7 @@ mod tests {
         ))
         .expect("对话模式首帧");
         assert_eq!(dialogue["sessionId"], "01J8Z0000000000000000000AB");
+        assert_eq!(dialogue["mode"], "full_duplex");
         assert_eq!(dialogue["submit"], true);
     }
 

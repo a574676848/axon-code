@@ -3,83 +3,180 @@ import { AlertCircleIcon, MicrophoneIcon } from '../../icons';
 import type { ComposerPermissionPrompt, ComposerVoice } from './useComposerVoice';
 import type { VoicePhase } from '../../speech/voiceProtocol';
 import { VoiceWave } from './VoiceWave';
-import { Banner, StateDot } from '../ui/surfaces';
-import { Button } from '../ui/controls';
+import { VoiceHoldPrompt } from './VoiceHoldProgress';
+import { Banner, Chip, StateDot, type ChipTone } from '../ui/surfaces';
+import { Button, Kbd } from '../ui/controls';
 import { Dialog } from '../ui/overlays';
 
 /*
- * 语音在界面上的呈现分两处：输入坞内部的语音态带，与覆盖其上的授权引导。
+ * 语音呈现由两层组成：
+ * 1. 融入输入坞内部顶端的声学舞台（`ComposerVoiceBar`）与蓄力提示带（`VoiceHoldPrompt`），
+ *    与输入坞双层同心边框形成一个整体；
+ * 2. 坞外的错误提示条与原生授权引导弹窗（`ComposerVoiceLayer`）。
  *
- * 语音不是外挂于输入坞的横条，而是输入坞自身的形态变化：非待机时，坞内顶部长出
- * 一条状态带，并且同一时刻只强调一个焦点。四态各有专属标识与一个词，远看分得清，
- * 近看不必在计时、标签、声波之间做阅读理解。识别中的文字出现时直接成为那一态的焦点。
- *
- * 授权引导用应用内原生对话框而不是浏览器权限条：说清是一次性说明还是系统拦截，
- * 并在后者给出一键打开系统麦克风设置与重新检测。
+ * 设计约束：
+ * - 单一焦点：同一时刻只强调当前相位或实时转写，不堆叠计时器与多层标签；
+ * - 四态一眼可辨：准备/思考用 `.state-spinner`，聆听（皇家蓝）与播报（清透绿）均由实测电平驱动声波，
+ *   打断取琥珀提示继续说话；
+ * - 全部颜色取 `tokens.css`，动效只作用于 `transform` 与 `opacity`。
  */
 
-/** 准备期超过这个时长就说明是冷启动：给出诚实的等待预期。 */
+/** 准备期超过这个时长就说明正在冷启动建连：给出诚实的等待预期。 */
 const COLD_START_HINT_MS = 3_000;
 
-/** 每个相位的唯一焦点：一个标识族加一个词；accent 表示正在进行、值得看。 */
-interface VoiceFocus {
-  label: string;
-  glyph: 'wave' | 'spin' | 'dot';
-  accent: boolean;
+interface PhasePresentation {
+  /** 语义胶囊短词。 */
+  chip: string;
+  chipTone: ChipTone;
+  /** 没有实时转写时的单一焦点行动句。 */
+  headline: string;
+  /** 圆形声学徽章配色。 */
+  orbClass: string;
+  /** 外扩呼吸环边框色；非发声/收音态不画呼吸环。 */
+  ringClass: string | null;
+  /** 主文案墨色。 */
+  textClass: string;
+  glyph: 'wave' | 'spin-accent' | 'spin-neutral' | 'dot';
+  /** 是否挂文字光泽掠影（仅思考态）。 */
+  shimmer?: boolean;
 }
 
-/** 四态可辨：准备与思考用转圈，聆听与朗读用声波，再靠词与语气分开。 */
-const PHASE_FOCUS: Record<Exclude<VoicePhase, 'idle'>, VoiceFocus> = {
-  arming: { label: '准备中', glyph: 'spin', accent: true },
-  listening: { label: '聆听中', glyph: 'wave', accent: true },
-  thinking: { label: '整理中', glyph: 'spin', accent: false },
-  speaking: { label: '朗读中', glyph: 'wave', accent: true },
-  interrupted: { label: '已打断', glyph: 'dot', accent: false },
+const PHASE_VIEW: Record<Exclude<VoicePhase, 'idle'>, PhasePresentation> = {
+  arming: {
+    chip: '准备',
+    chipTone: 'accent',
+    headline: '正在准备语音会话',
+    orbClass: 'bg-focus-soft text-text-link',
+    ringClass: null,
+    textClass: 'text-text-link',
+    glyph: 'spin-accent',
+  },
+  listening: {
+    chip: '聆听',
+    chipTone: 'accent',
+    headline: '正在聆听，请直接说',
+    orbClass: 'bg-focus-soft text-text-link',
+    ringClass: 'border-focus/45',
+    textClass: 'text-text-link',
+    glyph: 'wave',
+  },
+  thinking: {
+    chip: '思考',
+    chipTone: 'neutral',
+    headline: '正在思考回复',
+    orbClass: 'bg-surface text-text-secondary hairline border-border',
+    ringClass: null,
+    textClass: 'text-text-secondary',
+    glyph: 'spin-neutral',
+    shimmer: true,
+  },
+  speaking: {
+    chip: '播报',
+    chipTone: 'ok',
+    headline: '正在语音回复',
+    orbClass: 'bg-ok-soft text-ok-ink',
+    ringClass: 'border-ok/45',
+    textClass: 'text-ok-ink',
+    glyph: 'wave',
+  },
+  interrupted: {
+    chip: '已打断',
+    chipTone: 'warning',
+    headline: '请继续说',
+    orbClass: 'bg-gold-soft text-gold-ink',
+    ringClass: null,
+    textClass: 'text-text-primary',
+    glyph: 'dot',
+  },
 };
 
 /**
- * 输入坞内的语音态带；待机不渲染，不占高度。
- *
- * 单一焦点：聆听时让给实时转写，冷启动超时让给连接预期，其余相位就是那一态的词。
- * 计时不再与状态并列，听写的 120 秒上限极少触发，这一刻真正要说的是「正在发生什么」。
+ * 输入坞内部的语音声学舞台；待机且未在蓄力时不渲染，不占任何高度。
  */
 export const ComposerVoiceBar: React.FC<{ voice: ComposerVoice }> = ({ voice }) => {
-  if (voice.phase === 'idle') return null;
-  const focus = PHASE_FOCUS[voice.phase];
+  if (voice.phase === 'idle') {
+    return <VoiceHoldPrompt progress={voice.holdProgress} />;
+  }
+
+  const view = PHASE_VIEW[voice.phase];
   const partial = (voice.partial ?? '').trim();
-  const assistant = (voice.assistant ?? '').trim();
-  const primary =
-    voice.phase === 'listening' && partial.length > 0
+  const hasPartial = voice.phase === 'listening' && partial.length > 0;
+  const waveActive = voice.phase === 'listening' || voice.phase === 'speaking';
+  const headline =
+    hasPartial
       ? partial
-      : assistant.length > 0
-        ? assistant
       : voice.phase === 'arming' && voice.elapsedMs >= COLD_START_HINT_MS
         ? '正在连接语音提供方'
-        : focus.label;
-  const ink = focus.accent ? 'text-text-link' : 'text-text-tertiary';
+        : view.headline;
+
   return (
     <div
       role="status"
       aria-live="polite"
       data-voice-status={voice.phase}
-      className="flex min-w-0 items-center gap-2 px-3 pb-1 pt-2 text-meta"
+      className="popover-up-in bg-surface-sunken/45 hairline-b border-border-hairline"
     >
-      <span className={`flex h-4 w-4 shrink-0 items-center justify-center ${ink}`} aria-hidden="true">
-        {focus.glyph === 'wave' ? (
-          <VoiceWave active={voice.phase === 'listening'} size="xs" />
-        ) : focus.glyph === 'spin' ? (
-          <StateDot state="ongoing" tone={focus.accent ? 'accent' : 'default'} />
-        ) : (
-          <span className="h-1.5 w-1.5 rounded-full bg-current" />
-        )}
-      </span>
-      <span className={`min-w-0 flex-1 truncate ${ink} ${focus.accent ? 'font-medium' : ''}`}>
-        {primary}
-      </span>
-      {voice.phase === 'listening' && <span className="shrink-0 text-text-tertiary">Esc 关闭</span>}
+      <div className="flex min-w-0 items-center gap-3 px-3.5 py-2.5">
+        {/* 左段：32x32 圆形声学徽章，聆听与播报态带柔和脉冲环与实测声波。 */}
+        <span
+          aria-hidden="true"
+          className={`relative flex h-8 w-8 shrink-0 items-center justify-center rounded-full ${view.orbClass}`}
+        >
+          {view.ringClass !== null && (
+            <span
+              className={`voice-orb-ring pointer-events-none absolute inset-0 rounded-full border ${view.ringClass}`}
+            />
+          )}
+          {view.glyph === 'wave' ? (
+            <VoiceWave active={waveActive} size="sm" />
+          ) : view.glyph === 'spin-accent' ? (
+            <StateDot state="ongoing" tone="accent" />
+          ) : view.glyph === 'spin-neutral' ? (
+            <StateDot state="ongoing" tone="default" />
+          ) : (
+            <span className="h-2 w-2 rounded-full bg-current" />
+          )}
+        </span>
+
+        {/* 中段：单一状态焦点（语义胶囊 + 实时转写或简洁行动句）。 */}
+        <div className="flex min-w-0 flex-1 items-center gap-2">
+          <Chip tone={view.chipTone}>{view.chip}</Chip>
+          <span
+            className={`min-w-0 flex-1 truncate text-row font-medium ${
+              hasPartial ? 'text-text-primary' : view.textClass
+            } ${view.shimmer ? 'shimmer-text-active' : ''}`}
+          >
+            {headline}
+          </span>
+        </div>
+
+        {/* 右段：播报态提供一键打断，所有活跃态提供结束入口与 Esc 键帽提示。 */}
+        <div className="flex shrink-0 items-center gap-1.5">
+          {voice.phase === 'speaking' && (
+            <button
+              type="button"
+              onClick={voice.interrupt}
+              className="btn-tactile inline-flex h-6 items-center justify-center rounded-full bg-surface px-2.5 text-meta font-medium text-text-primary hairline border-border-input hover:bg-hover focus-visible:outline focus-visible:outline-2 focus-visible:outline-focus"
+            >
+              打断
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={voice.finish}
+            aria-label="结束语音对话（Esc）"
+            className="btn-tactile inline-flex h-6 items-center gap-1.5 rounded-full px-2 text-meta text-text-secondary hover:bg-hover hover:text-text-primary focus-visible:outline focus-visible:outline-2 focus-visible:outline-focus"
+          >
+            <span>结束</span>
+            <Kbd keys={['Esc']} />
+          </button>
+        </div>
+      </div>
+      {voice.holdProgress > 0 && <VoiceHoldPrompt progress={voice.holdProgress} closing />}
     </div>
   );
 };
+
 /** 失败结论用 Banner 表达，入口随后由控制器复位。 */
 export const ComposerVoiceError: React.FC<{ message: string }> = ({ message }) => (
   <div role="alert" className="mb-2">
@@ -118,10 +215,10 @@ export const ComposerVoicePermissionDialog: React.FC<{
           {prompt.description}
         </p>
         {!blocked && (
-          <div className="flex items-center gap-2 rounded-sm bg-surface-sunken px-2.5 py-2">
-            <MicrophoneIcon size={14} className="shrink-0 text-text-tertiary" />
-            <span className="min-w-0 flex-1 text-meta text-text-tertiary">
-              说话时输入框上方会显示声波与实时转写
+          <div className="flex items-center gap-2.5 rounded-sm bg-surface-sunken px-3 py-2">
+            <MicrophoneIcon size={14} className="shrink-0 text-text-link" />
+            <span className="min-w-0 flex-1 text-meta text-text-secondary">
+              长按空格 3 秒随时开启连续对话，按 Esc 或切走窗口立即关麦
             </span>
             <VoiceWave active={false} size="xs" className="text-text-tertiary" />
           </div>
@@ -136,11 +233,7 @@ export const ComposerVoicePermissionDialog: React.FC<{
   );
 };
 
-/**
- * 坞外的语音覆盖层：失败回执与授权引导。
- * 语音态带 `ComposerVoiceBar` 长在输入坞内部，由 InputDock 直接渲染，
- * 因为它是坞自身的形态变化，不是挂在坞外的另一条横条。
- */
+/** 坞外的语音覆盖层：失败回执与授权引导。 */
 export const ComposerVoiceLayer: React.FC<{ voice: ComposerVoice }> = ({ voice }) => {
   return (
     <>

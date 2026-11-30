@@ -560,50 +560,32 @@ pub struct VoiceAudioPayload {
 ///
 /// 参数为空、网关不可达、语音提供方未就绪或合成失败。
 #[tauri::command]
-pub async fn voice_tts(
-    text: String,
-    preset_id: Option<String>,
-) -> Result<VoiceAudioPayload, String> {
-    tauri::async_runtime::spawn_blocking(move || synthesize(text, preset_id))
+pub async fn voice_tts(text: String) -> Result<VoiceAudioPayload, String> {
+    tauri::async_runtime::spawn_blocking(move || synthesize(text))
         .await
         .map_err(|error| format!("朗读任务失败：{error}"))?
 }
 
 /// 朗读合成的同步实现；命令通道放在阻塞池里调它，调试桥直接调。
-pub(crate) fn synthesize(
-    text: String,
-    preset_id: Option<String>,
-) -> Result<VoiceAudioPayload, String> {
+pub(crate) fn synthesize(text: String) -> Result<VoiceAudioPayload, String> {
     use base64::Engine as _;
     let text = text.trim();
     if text.is_empty() {
         return Err("没有可朗读的内容".to_owned());
     }
-    let persona = persona_payload();
-    let bytes = crate::gateway::post_voice_tts(text, preset_id.as_deref(), persona.as_ref())
-        .map_err(|error| match error {
-            crate::gateway::VoiceTtsError::Unavailable(reason) => {
-                format!("voice_unavailable: {reason}")
-            }
-            crate::gateway::VoiceTtsError::Failed(reason) => reason,
-        })?;
+    let bytes = crate::gateway::post_voice_tts(text).map_err(|error| match error {
+        crate::gateway::VoiceTtsError::Unavailable(reason) => {
+            format!("voice_unavailable: {reason}")
+        }
+        crate::gateway::VoiceTtsError::Failed(reason) => reason,
+    })?;
     Ok(VoiceAudioPayload {
         audio_base64: base64::engine::general_purpose::STANDARD.encode(bytes),
         mime_type: "audio/wav".to_owned(),
     })
 }
 
-/// 列出音色预设与可用性，供设置页渲染。
-///
-/// # Errors
-///
-/// 网关不可达或鉴权失败。
-#[tauri::command(async)]
-pub fn voice_presets() -> Result<serde_json::Value, String> {
-    crate::gateway::get_voice_presets()
-}
-
-/// 语音提供方状态：点麦克风之前先确认语音是否就绪。
+/// 语音提供方状态：唤醒语音之前先确认语音是否就绪。
 ///
 /// # Errors
 ///
@@ -611,33 +593,4 @@ pub fn voice_presets() -> Result<serde_json::Value, String> {
 #[tauri::command(async)]
 pub fn voice_runtime_status() -> Result<serde_json::Value, String> {
     crate::gateway::get_voice_runtime_status()
-}
-
-/// 从人格摘要里取语音需要的表达参数；字段缺失时返回 `None`，交给默认基线。
-pub(crate) fn persona_payload() -> Option<serde_json::Value> {
-    let summary = crate::persona::persona_summary().ok()?;
-    let voice = summary
-        .get("soul")
-        .and_then(|soul| soul.get("voice"))
-        .or_else(|| summary.get("voice"))
-        .or_else(|| summary.get("expression"))
-        .unwrap_or(&summary);
-    let mode = summary
-        .get("mode")
-        .or_else(|| voice.get("mode"))
-        .and_then(|value| value.as_str());
-    let warmth = voice.get("warmth").and_then(|value| value.as_u64());
-    let formality = voice.get("formality").and_then(|value| value.as_u64());
-    let humor = voice.get("humor").and_then(|value| value.as_str());
-    let verbosity = voice.get("verbosity").and_then(|value| value.as_str());
-    if mode.is_none() && warmth.is_none() && formality.is_none() {
-        return None;
-    }
-    Some(serde_json::json!({
-        "mode": mode.unwrap_or("casual"),
-        "warmth": warmth.unwrap_or(50),
-        "formality": formality.unwrap_or(60),
-        "humor": humor.unwrap_or("subtle"),
-        "verbosity": verbosity.unwrap_or("concise"),
-    }))
 }

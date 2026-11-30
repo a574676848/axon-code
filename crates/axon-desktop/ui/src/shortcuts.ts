@@ -10,6 +10,7 @@
  * - 新建会话：`Sidebar.tsx`
  * - 中断当前轮、工作区文件、新建终端：`conversation/useConversationShortcuts.ts`
  * - 输入坞的发送、换行、历史、撤销、候选：`conversation/composerKeys.ts`
+ * - 语音连续对话长按唤醒与 Esc 关麦：`conversation/useSpaceHold.ts`、`conversation/useVoiceWindowGuards.ts`
  * - 系统级唤回：`desktop_shell.rs` 的 `GLOBAL_SHORTCUT`
  */
 
@@ -65,10 +66,16 @@ export const SHORTCUT_GROUPS: readonly ShortcutGroup[] = [
     title: '对话',
     entries: [
       {
+        id: 'voice-hold-space',
+        label: '唤醒 / 结束连续语音对话',
+        keys: ['长按 Space'],
+        note: '输入坞为空且非输入焦点时长按 3 秒；任意活跃态按 Esc、切走窗口或隐藏页面立即关麦',
+      },
+      {
         id: 'interrupt',
         label: '中断当前一轮',
         keys: ['Esc'],
-        note: '只在有轮次正在运行时接管；排队中还没注入的消息随中断立即送出；输入法组合中不触发',
+        note: '语音开启时优先关闭语音；语音关闭且有轮次在跑时中断本轮，排队消息随中断立即送出；输入法组合中不触发',
       },
       { id: 'send', label: '发送消息', keys: ['Enter'] },
       { id: 'newline', label: '输入框内换行', keys: ['Shift', 'Enter'] },

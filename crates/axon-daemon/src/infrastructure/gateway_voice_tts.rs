@@ -1,15 +1,15 @@
-//! 朗读合成与音色查询：`/api/v1/voice/tts`、`/cue`、`/preview`、`/presets`、`/status`。
+//! 语音合成与运行态观测：`/api/v1/voice/tts`、`/cue`、`/status`。
 //!
-//! 合成由云端提供方（火山引擎与阿里百炼双向流式 WebSocket 通道）承担，按 `[voice]` 配置
-//! 动态调度并在收到配置或密钥变更时热生效；桌面端的 `accept: audio/wav` 与 `read_to_vec`
-//! 保持既定契约。
+//! 合成由云端提供方（火山引擎与阿里百炼双向流式 WebSocket 通道）承担，音色直接由
+//! `[voice.models[].voice]` 指定官方音色标识，并在收到配置或密钥变更时热生效；
+//! 桌面端的 `accept: audio/wav` 与 `read_to_vec` 保持既定契约。
 //!
 //! 没有合成渠道时如实回 `409 provider_unavailable`，不假装就绪、也不产出静音占位；
-//! 音色清单与运行态读数均由当前生效的 `[voice]` 配置实时投影。
+//! 运行态读数由当前生效的 `[voice]` 配置实时投影。
 
 use super::GatewayHttpState;
 use super::gateway_http_response::bearer;
-use super::gateway_voice_provider::{PresetLookup, VoiceTtsConfig};
+use super::gateway_voice_provider::{TtsModelLookup, VoiceTtsConfig};
 use super::gateway_voice_ready::{provider_ready, tts_ready};
 use super::voice_tts_dashscope;
 use super::voice_tts_volc;
@@ -24,10 +24,8 @@ use std::time::Instant;
 
 /// 一次合成请求的上限。
 const TTS_MAX_CHARS: usize = 4_000;
-/// 试听句：中性短句，方便判断音色与语速效果。
-const PREVIEW_TEXT: &str = "你好，这是当前配置的语音合成试听效果。";
 
-/// `POST /api/v1/voice/tts`：用默认或指定语音产品合成一段朗读音频。
+/// `POST /api/v1/voice/tts`：用默认或指定语音合成模型合成一段朗读音频。
 pub(super) async fn voice_tts(
     State(state): State<Arc<GatewayHttpState>>,
     headers: HeaderMap,
@@ -43,7 +41,7 @@ pub(super) async fn voice_tts(
             return json_response(status, serde_json::json!({"error": error}));
         }
     };
-    synth_response(&state, request.preset_id.as_deref(), &request.text).await
+    synth_response(&state, request.model.as_deref(), &request.text).await
 }
 
 /// 统一短提示语文案。
@@ -88,35 +86,8 @@ pub(super) async fn voice_cue(
             serde_json::json!({"error":"unknown_cue"}),
         );
     };
-    let preset_id = value.get("presetId").and_then(|value| value.as_str());
-    synth_response(&state, preset_id, text).await
-}
-
-/// `GET /api/v1/voice/presets`：列出当前 `[voice]` 段里凭据齐全的 TTS 音色清单。
-pub(super) async fn voice_presets(
-    State(state): State<Arc<GatewayHttpState>>,
-    headers: HeaderMap,
-    uri: Uri,
-) -> Response {
-    if !authorize(&state, &headers, &uri) {
-        return unauthorized_json();
-    }
-    let runtime = state.voice_runtime.snapshot();
-    let items: Vec<serde_json::Value> = runtime
-        .tts_catalog()
-        .iter()
-        .map(|entry| {
-            serde_json::json!({
-                "id": entry.id,
-                "name": entry.name,
-                "speaker": entry.speaker,
-                "provider": entry.provider,
-                "available": true,
-                "default": entry.is_default,
-            })
-        })
-        .collect();
-    json_response(StatusCode::OK, serde_json::json!({ "presets": items }))
+    let model = value.get("model").and_then(|value| value.as_str());
+    synth_response(&state, model, text).await
 }
 
 fn authorize(state: &GatewayHttpState, headers: &HeaderMap, uri: &Uri) -> bool {
@@ -145,16 +116,16 @@ fn json_response(status: StatusCode, value: serde_json::Value) -> Response {
         .unwrap_or_else(|_| Response::new(Body::empty()))
 }
 
-/// 按当前运行态与可选 `presetId` 分派到对应供应商双向流式 TTS 并按 WAV 下发。
-async fn synth_response(state: &GatewayHttpState, preset_id: Option<&str>, text: &str) -> Response {
+/// 按当前运行态与可选模型路由名分派到对应供应商双向流式 TTS 并按 WAV 下发。
+async fn synth_response(state: &GatewayHttpState, model: Option<&str>, text: &str) -> Response {
     let runtime = state.voice_runtime.snapshot();
-    let config = match runtime.tts_for_preset(preset_id) {
-        PresetLookup::Found(config) => config,
-        PresetLookup::Unavailable => return provider_unavailable_response(),
-        PresetLookup::Unknown => {
+    let config = match runtime.tts_for_model(model) {
+        TtsModelLookup::Found(config) => config,
+        TtsModelLookup::Unavailable => return provider_unavailable_response(),
+        TtsModelLookup::Unknown => {
             return json_response(
                 StatusCode::BAD_REQUEST,
-                serde_json::json!({"error":"unknown_preset"}),
+                serde_json::json!({"error":"unknown_tts_model"}),
             );
         }
     };
@@ -186,7 +157,7 @@ async fn synth_response(state: &GatewayHttpState, preset_id: Option<&str>, text:
     }
 }
 
-/// 合成提供方未接入：三个合成接口的统一回执，文案只有一处来源。
+/// 合成提供方未接入：合成接口的统一回执，文案只有一处来源。
 fn provider_unavailable_response() -> Response {
     json_response(
         StatusCode::CONFLICT,
@@ -200,8 +171,8 @@ fn provider_unavailable_response() -> Response {
 struct TtsRequest {
     /// 待合成文本；已做非空与长度校验。
     text: String,
-    /// 可选目标产品名或音色标识；空表示用排序第一的默认 TTS。
-    preset_id: Option<String>,
+    /// 可选目标 TTS 模型路由名；空表示用排序第一的默认 TTS 条目。
+    model: Option<String>,
 }
 
 fn parse_tts_body(body: &Bytes) -> Result<TtsRequest, (StatusCode, &'static str)> {
@@ -216,13 +187,13 @@ fn parse_tts_body(body: &Bytes) -> Result<TtsRequest, (StatusCode, &'static str)
     if text.chars().count() > TTS_MAX_CHARS {
         return Err((StatusCode::PAYLOAD_TOO_LARGE, "text_too_long"));
     }
-    let preset = value
-        .get("presetId")
+    let model = value
+        .get("model")
         .and_then(|value| value.as_str())
         .map(str::to_owned);
     Ok(TtsRequest {
         text: text.to_owned(),
-        preset_id: preset,
+        model,
     })
 }
 
@@ -241,10 +212,17 @@ pub(super) async fn voice_status(
     let speakable = tts_ready(&runtime);
     let metrics = state.voice_metrics.snapshot();
     let degraded = (!available).then_some("voice_provider_unavailable");
-    let preset_ids: Vec<&str> = runtime
+    let tts_models: Vec<serde_json::Value> = runtime
         .tts_catalog()
         .iter()
-        .map(|entry| entry.id.as_str())
+        .map(|entry| {
+            serde_json::json!({
+                "id": entry.id,
+                "voice": entry.speaker,
+                "provider": entry.provider,
+                "default": entry.is_default,
+            })
+        })
         .collect();
     json_response(
         StatusCode::OK,
@@ -252,9 +230,9 @@ pub(super) async fn voice_status(
             "runtimeAvailable": available,
             "ttsAvailable": speakable,
             "buildVersion": env!("CARGO_PKG_VERSION"),
-            "presetIds": preset_ids,
-            "defaultPreset": runtime.default_tts_id(),
-            "presets": preset_ids.len(),
+            "ttsModels": tts_models,
+            "defaultTtsModel": runtime.default_tts_id(),
+            "defaultVoice": runtime.default_voice(),
             "idleTimeoutSec": state.voice_timeouts.idle.as_secs(),
             "sessionTimeoutSec": state.voice_timeouts.session.as_secs(),
             "warmupTimeoutSec": state.voice_timeouts.warmup.as_secs(),
@@ -262,29 +240,6 @@ pub(super) async fn voice_status(
             "degraded": degraded,
         }),
     )
-}
-
-/// `POST /api/v1/voice/preview`：用默认或指定语音产品合成一句试听。
-pub(super) async fn voice_preview(
-    State(state): State<Arc<GatewayHttpState>>,
-    headers: HeaderMap,
-    uri: Uri,
-    body: Bytes,
-) -> Response {
-    if !authorize(&state, &headers, &uri) {
-        return unauthorized_json();
-    }
-    let value: serde_json::Value = match serde_json::from_slice(&body) {
-        Ok(value) => value,
-        Err(_) => {
-            return json_response(
-                StatusCode::BAD_REQUEST,
-                serde_json::json!({"error":"invalid_json"}),
-            );
-        }
-    };
-    let preset_id = value.get("presetId").and_then(|value| value.as_str());
-    synth_response(&state, preset_id, PREVIEW_TEXT).await
 }
 
 #[cfg(test)]
@@ -298,12 +253,12 @@ mod tests {
     }
 
     #[test]
-    fn tts_body_reads_text_and_preset() {
+    fn tts_body_reads_text_and_optional_model() {
         let request = parse_tts_body(&Bytes::from_static(
-            b"{\"text\":\"\xe4\xbd\xa0\xe5\xa5\xbd\",\"presetId\":\"doubao-tts\"}",
+            b"{\"text\":\"\xe4\xbd\xa0\xe5\xa5\xbd\",\"model\":\"doubao-tts\"}",
         ))
         .expect("合法请求");
-        assert_eq!(request.preset_id.as_deref(), Some("doubao-tts"));
+        assert_eq!(request.model.as_deref(), Some("doubao-tts"));
         assert_eq!(request.text, "你好");
     }
 
@@ -313,7 +268,7 @@ mod tests {
             b"{\"text\":\"\xe4\xbd\xa0\xe5\xa5\xbd\"}",
         ))
         .expect("合法请求");
-        assert!(request.preset_id.is_none());
+        assert!(request.model.is_none());
     }
 
     #[test]

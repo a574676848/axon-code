@@ -560,6 +560,10 @@ export const ConversationView: React.FC<ConversationViewProps> = ({
                 sessionId={selection?.sessionId ?? ''}
                 voiceTarget={{
                   ensureSession: ensureVoiceSession,
+                  onTurn: (interactionId, utterance) => {
+                    setFollowToken((value) => value + 1);
+                    void conversation.attachVoiceTurn(interactionId, utterance);
+                  },
                 }}
                 enabled={gate.ready && !gate.readOnly && (workspace !== null || selection !== null)}
                 readOnly={gate.readOnly}

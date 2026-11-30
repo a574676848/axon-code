@@ -1,8 +1,8 @@
 import React from 'react';
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
 import { ArrowUpIcon, MicrophoneIcon, PlusIcon, StopIcon } from '../../icons';
+import type { VoicePhase } from '../../speech/voiceProtocol';
 import { ComposerPicker } from './ComposerPicker';
-import { VoiceHoldProgress } from './VoiceHoldProgress';
 
 /*
  * 输入坞底部操作行：附件入口、键盘提示、模型与推理强度选择器、发送/中断主按钮。
@@ -33,11 +33,11 @@ export interface ComposerActionBarProps {
   working: boolean;
   /** 麦克风入口是否可用；紧凑子代理条不渲染。 */
   voiceAvailable: boolean;
-  /** 麦克风是否处于采集态。 */
-  voiceActive: boolean;
-  /** Space 长按唤醒进度，0 到 1。 */
-  voiceHoldProgress: number;
-  /** 点击麦克风开始或结束。 */
+  /** 语音当前相位；用于区分待机、聆听与播报按钮配色。 */
+  voicePhase: VoicePhase;
+  /** Space 长按唤醒蓄力中，用于点亮麦克风提示关联。 */
+  voiceHolding: boolean;
+  /** 点击麦克风开始或结束连续语音对话。 */
   onToggleVoice: () => void;
   onPickAttachment: () => void;
   onModelChange?: (value: string) => void;
@@ -64,8 +64,8 @@ export const ComposerActionBar: React.FC<ComposerActionBarProps> = ({
   hasContent,
   working,
   voiceAvailable,
-  voiceActive,
-  voiceHoldProgress,
+  voicePhase,
+  voiceHolding,
   onToggleVoice,
   onPickAttachment,
   onModelChange,
@@ -125,24 +125,31 @@ export const ComposerActionBar: React.FC<ComposerActionBarProps> = ({
       )}
 
       {!compact && (
-        <span className="relative inline-flex shrink-0">
-          <button
-            type="button"
-            aria-label={voiceActive ? '结束语音输入' : '开始语音输入'}
-            aria-pressed={voiceActive}
-            title={voiceActive ? '结束语音输入' : '开始语音输入'}
-            disabled={!voiceAvailable}
-            onClick={onToggleVoice}
-            className={`w-7 h-7 rounded-sm flex items-center justify-center transition-colors duration-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-focus active:scale-95 disabled:cursor-not-allowed disabled:opacity-40 ${
-              voiceActive
-                ? 'bg-active text-text-primary'
+        <button
+          type="button"
+          aria-label={
+            voicePhase !== 'idle'
+              ? '结束语音对话（Esc 或长按空格 3 秒）'
+              : '开启连续语音对话（长按空格 3 秒）'
+          }
+          aria-pressed={voicePhase !== 'idle'}
+          title={
+            voicePhase !== 'idle'
+              ? '结束语音对话（Esc 或长按空格 3 秒）'
+              : '开启连续语音对话（长按空格 3 秒）'
+          }
+          disabled={!voiceAvailable}
+          onClick={onToggleVoice}
+          className={`shrink-0 w-7 h-7 rounded-sm flex items-center justify-center transition-colors duration-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-focus active:scale-95 disabled:cursor-not-allowed disabled:opacity-40 ${
+            voicePhase === 'speaking'
+              ? 'bg-ok-soft text-ok-ink hairline border-ok/30'
+              : voicePhase !== 'idle' || voiceHolding
+                ? 'bg-focus-soft text-text-link hairline border-focus/30'
                 : 'text-text-secondary hover:bg-hover hover:text-text-primary'
-            }`}
-          >
-            <MicrophoneIcon size={16} />
-          </button>
-          <VoiceHoldProgress progress={voiceHoldProgress} />
-        </span>
+          }`}
+        >
+          <MicrophoneIcon size={16} />
+        </button>
       )}
 
       <button

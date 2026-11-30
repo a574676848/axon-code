@@ -15,6 +15,7 @@ import { composerOptionId } from './ComposerCandidates';
 import { ComposerActionBar } from './ComposerActionBar';
 import { ComposerTextArea } from './ComposerTextArea';
 import { ComposerVoiceBar, ComposerVoiceLayer } from './ComposerVoiceLayer';
+import { VoiceHoldProgress } from './VoiceHoldProgress';
 import { useComposerVoice } from './useComposerVoice';
 import { useExpiringNotice } from './composerNotice';
 import { useComposerAttachments } from './useComposerAttachments';
@@ -163,16 +164,19 @@ export const InputDock: React.FC<InputDockProps> = ({
   });
   const menu = useContextMenu();
   const text = editing.text;
-  /** 语音输入：采集、六态与定稿写入都在这个控制器里，紧凑子代理条不接。 */
+  /** 连续语音对话控制器：Space 长按 3 秒或点麦克风唤醒，紧凑子代理条不接。 */
   const voice = useComposerVoice({
     enabled: !compact && enabled,
     workspaceId,
     replyDestination,
     sessionId,
     text,
+    hasAttachments: attachments.length > 0,
     commit: editing.commit,
-    mode: 'dictation',
+    mode: 'conversation',
+    readAloud: true,
     ensureSession: voiceTarget?.ensureSession,
+    onTurn: voiceTarget?.onTurn,
   });
   /** 本机指令（`/mcp`）的执行态、回执与清单：按下即转圈，结束换回执与清单。 */
   const command = useComposerCommandRun(onRunCommand, notify);
@@ -191,14 +195,20 @@ export const InputDock: React.FC<InputDockProps> = ({
   const skillNames = useSkillNames();
   const recall = useInputHistory();
   /*
-   * 语音关闭后把焦点还给输入框：声音停了就该能接着打字。
-   * 只在「从非待机变回待机」那一帧聚焦，首屏挂载不会抢焦点。
+   * 语音关闭后把焦点还给输入框：仅当窗口仍在前台聚焦时聚焦，避免 blur / 隐藏收麦时抢焦点。
    */
   const voicePhaseRef = React.useRef(voice.phase);
   React.useEffect(() => {
     const before = voicePhaseRef.current;
     voicePhaseRef.current = voice.phase;
-    if (before !== 'idle' && voice.phase === 'idle') areaRef.current?.focus();
+    if (
+      before !== 'idle' &&
+      voice.phase === 'idle' &&
+      !document.hidden &&
+      document.hasFocus()
+    ) {
+      areaRef.current?.focus();
+    }
   }, [voice.phase]);
 
   const hasText = text.trim().length > 0;
@@ -437,19 +447,45 @@ export const InputDock: React.FC<InputDockProps> = ({
                 aria-hidden="true"
                 className="dock-focus-frame pointer-events-none absolute inset-0 z-20 rounded-[21px]"
               />
-              {(working !== null || command.running !== null) && (
+              {(working !== null ||
+                command.running !== null ||
+                voice.phase !== 'idle' ||
+                voice.holdProgress > 0) && (
                 <span
                   aria-hidden="true"
-                  className="dock-ambient-glow pointer-events-none absolute inset-0 rounded-[21px] hairline border-focus/45"
+                  className={`dock-ambient-glow pointer-events-none absolute inset-0 rounded-[21px] hairline ${
+                    voice.phase === 'speaking'
+                      ? 'border-ok/50'
+                      : voice.phase === 'thinking' || voice.phase === 'interrupted'
+                        ? 'border-border-strong'
+                        : 'border-focus/55'
+                  }`}
                 />
               )}
               <div
                 ref={cardRef}
-                className={`relative rounded-[18px] bg-surface hairline shadow-dock transition-colors duration-100 ${
-                  dragging ? 'border-focus bg-hover' : 'border-border'
+                className={`relative overflow-hidden rounded-[18px] bg-surface hairline shadow-dock transition-colors duration-100 ${
+                  dragging
+                    ? 'border-focus bg-hover'
+                    : voice.phase === 'speaking'
+                      ? 'border-ok/45'
+                      : voice.phase === 'listening' ||
+                          voice.phase === 'arming' ||
+                          voice.holdProgress > 0
+                        ? 'border-focus/60'
+                        : voice.phase !== 'idle'
+                          ? 'border-border-strong'
+                          : 'border-border'
                 }`}
               >
-                {/* 语音态带长在坞内：录音时坞自身变形，不在坞外另挂一条横条。 */}
+                {/* 顶边 3 秒长按蓄力进度轨：与输入坞内卡圆角融为一体。 */}
+                {!compact && (
+                  <VoiceHoldProgress
+                    progress={voice.holdProgress}
+                    closing={voice.phase !== 'idle'}
+                  />
+                )}
+                {/* 语音声学舞台长在坞内：活跃态与蓄力态坞自身变形，不在坞外另挂横条。 */}
                 {!compact && <ComposerVoiceBar voice={voice} />}
                 {!compact && (links.links.length > 0 || attachments.length > 0) && (
                   <ComposerTray
@@ -536,8 +572,8 @@ export const InputDock: React.FC<InputDockProps> = ({
                   hasContent={hasContent}
                   working={working !== null}
                   voiceAvailable={voice.available}
-                  voiceActive={voice.active}
-                  voiceHoldProgress={voice.holdProgress}
+                  voicePhase={voice.phase}
+                  voiceHolding={voice.holdProgress > 0}
                   onToggleVoice={voice.toggle}
                   onPickAttachment={() => {
                     setLocalError(null);

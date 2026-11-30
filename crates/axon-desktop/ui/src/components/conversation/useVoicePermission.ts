@@ -68,7 +68,7 @@ function systemPrompt(access: MicrophoneAccess): ComposerPermissionPrompt {
   };
 }
 
-/** 首次使用的一次性说明：本机处理，不录音留存。 */
+/** 首次使用的一次性说明：经配置的云端语音提供方处理，不留存本地录音文件。 */
 function firstUsePrompt(mode: VoiceMode): ComposerPermissionPrompt {
   return {
     kind: 'first-use',
@@ -76,8 +76,8 @@ function firstUsePrompt(mode: VoiceMode): ComposerPermissionPrompt {
     title: '允许 Axon 使用麦克风',
     description:
       mode === 'dictation'
-        ? '语音只用于本次输入：音频在本机语音运行时里识别，识别结果写进输入框，由你决定是否发送；不录音留存、不上传云端。'
-        : '语音对话会边听边说：音频在本机语音运行时里识别，回复同样由本机合成朗读；不录音留存、不上传云端。',
+        ? '语音音频将发往你配置的云端语音识别服务，识别结果写入输入框，由你决定是否发送；本地不留存录音文件。'
+        : '开启连续语音对话后，音频经你配置的云端语音提供方实时识别并语音回复；随时按 Esc、切走窗口或长按空格即可关麦，本地不留存录音文件。',
     settingsLabel: '打开系统麦克风设置',
     canOpenSettings: false,
   };

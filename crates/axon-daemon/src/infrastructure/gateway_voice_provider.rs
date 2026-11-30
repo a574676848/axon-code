@@ -62,14 +62,14 @@ impl VoiceTtsConfig {
     }
 }
 
-/// 已就绪的 TTS 音色目录项：投影自 `[voice.models]`（`role = "tts"` 且凭据齐全）。
+/// 已就绪的 TTS 模型目录项：投影自 `[voice.models]`（`role = "tts"` 且凭据齐全）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VoiceTtsCatalogEntry {
-    /// 模型路由名称，对应 `/api/v1/voice/presets` 的 `id`。
+    /// 模型路由名称，对应 `[voice.models[].name]`。
     pub id: String,
     /// 展示名称。
     pub name: String,
-    /// 上游音色标识。
+    /// 配置项中直填的官方音色标识（`[voice.models[].voice]`）。
     pub speaker: String,
     /// 所属供应商协议（`volcengine-ark-multimodal` 或 `dashscope`）。
     pub provider: String,
@@ -158,7 +158,7 @@ impl VoiceRuntime {
         &self.tts_catalog
     }
 
-    /// 默认音色条目标识；无可用合成配置时为 `None`。
+    /// 默认合成模型路由名称；无可用合成配置时为 `None`。
     #[must_use]
     pub fn default_tts_id(&self) -> Option<&str> {
         self.tts_catalog
@@ -168,22 +168,24 @@ impl VoiceRuntime {
             .map(|entry| entry.id.as_str())
     }
 
-    /// 按可选 `presetId` 解析目标合成配置（匹配模型名或音色标识）。
+    /// 默认合成模型直填的官方音色标识；无可用合成配置时为 `None`。
     #[must_use]
-    pub fn tts_for_preset(&self, preset_id: Option<&str>) -> PresetLookup<'_> {
-        let Some(requested) = preset_id.map(str::trim).filter(|id| !id.is_empty()) else {
+    pub fn default_voice(&self) -> Option<&str> {
+        self.tts().map(VoiceTtsConfig::speaker)
+    }
+
+    /// 按可选模型路由名解析目标合成配置；为空时返回当前排序第一的默认条目。
+    #[must_use]
+    pub fn tts_for_model(&self, model: Option<&str>) -> TtsModelLookup<'_> {
+        let Some(requested) = model.map(str::trim).filter(|id| !id.is_empty()) else {
             return match self.tts() {
-                Some(config) => PresetLookup::Found(config),
-                None => PresetLookup::Unavailable,
+                Some(config) => TtsModelLookup::Found(config),
+                None => TtsModelLookup::Unavailable,
             };
         };
-        match self
-            .tts_catalog
-            .iter()
-            .find(|entry| entry.id == requested || entry.speaker == requested)
-        {
-            Some(entry) => PresetLookup::Found(&entry.config),
-            None => PresetLookup::Unknown,
+        match self.tts_catalog.iter().find(|entry| entry.id == requested) {
+            Some(entry) => TtsModelLookup::Found(&entry.config),
+            None => TtsModelLookup::Unknown,
         }
     }
 
@@ -194,14 +196,14 @@ impl VoiceRuntime {
     }
 }
 
-/// 音色预设查找结果。
+/// 合成模型查找结果。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PresetLookup<'a> {
-    /// 命中已配置且凭据齐全的合成条目。
+pub enum TtsModelLookup<'a> {
+    /// 命中已配置且凭据齐全的合成模型条目。
     Found(&'a VoiceTtsConfig),
-    /// 未指定 `presetId` 且当前无任何可用合成配置。
+    /// 未指定模型名且当前无任何可用合成配置。
     Unavailable,
-    /// 指定了非空 `presetId`，但在当前已配置的合成清单中不存在。
+    /// 指定了非空模型名，但在当前已配置的合成清单中不存在。
     Unknown,
 }
 
@@ -261,7 +263,7 @@ mod tests {
     use super::super::voice_tts_dashscope::DashscopeTtsConfig;
     use super::super::voice_tts_volc::VolcTtsConfig;
     use super::{
-        PresetLookup, VoiceAsrConfig, VoiceRuntime, VoiceRuntimeHandle, VoiceTtsCatalogEntry,
+        TtsModelLookup, VoiceAsrConfig, VoiceRuntime, VoiceRuntimeHandle, VoiceTtsCatalogEntry,
         VoiceTtsConfig,
     };
 
@@ -317,7 +319,7 @@ mod tests {
     }
 
     #[test]
-    fn preset_resolution_supports_default_id_and_speaker_and_rejects_unknown() {
+    fn tts_model_resolution_supports_default_and_named_model_and_rejects_unknown() {
         let runtime = VoiceRuntime::new(
             vec![
                 volc_entry("doubao-tts", "speaker-a", true),
@@ -331,25 +333,22 @@ mod tests {
             ))),
         );
         assert_eq!(runtime.default_tts_id(), Some("doubao-tts"));
+        assert_eq!(runtime.default_voice(), Some("speaker-a"));
         assert!(matches!(
-            runtime.tts_for_preset(None),
-            PresetLookup::Found(cfg) if cfg.speaker() == "speaker-a"
+            runtime.tts_for_model(None),
+            TtsModelLookup::Found(cfg) if cfg.speaker() == "speaker-a"
         ));
         assert!(matches!(
-            runtime.tts_for_preset(Some("qwen-tts")),
-            PresetLookup::Found(cfg) if cfg.speaker() == "Cherry"
-        ));
-        assert!(matches!(
-            runtime.tts_for_preset(Some("Cherry")),
-            PresetLookup::Found(cfg) if cfg.speaker() == "Cherry"
+            runtime.tts_for_model(Some("qwen-tts")),
+            TtsModelLookup::Found(cfg) if cfg.speaker() == "Cherry"
         ));
         assert_eq!(
-            runtime.tts_for_preset(Some("unknown")),
-            PresetLookup::Unknown
+            runtime.tts_for_model(Some("unknown")),
+            TtsModelLookup::Unknown
         );
         assert_eq!(
-            VoiceRuntime::default().tts_for_preset(None),
-            PresetLookup::Unavailable
+            VoiceRuntime::default().tts_for_model(None),
+            TtsModelLookup::Unavailable
         );
         assert_eq!(
             runtime.asr().map(VoiceAsrConfig::model),

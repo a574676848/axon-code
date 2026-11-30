@@ -38,8 +38,8 @@
 | `GET /api/v1/observability/*` | 指标与审计看板（设置 › 用量统计，按概览、实时、活动、诊断、请求日志分页签） |
 | `GET/POST /api/v1/observability/pricing/*` | 用量看板的成本口径与费率规则（设置 › 模型定价，含每日自动同步开关） |
 | `POST /api/v1/mcp/status`、`/refresh` | 指标条的 MCP 读数与输入坞的 `/mcp`：读 daemon 启动快照里的加载结论，`/refresh` 才会重探 |
-| `ws://<http 监听地址>/api/v1/voice` | 语音上行与朗读下行：鉴权后发 `start`（必带目标会话 `sessionId`，另有 `tts` 与 `submit`），推 `0x01` 音频帧收 `final`；`submit=false` 是听写，只回文本，`submit=true` 才提交成一轮并下发 `turn` |
-| `POST /api/v1/voice/tts`、`/preview`、`/presets`、`GET /api/v1/voice/status` | 单条朗读、音色试听、音色清单与语音运行时读数 |
+| `ws://<http 监听地址>/api/v1/voice` | 语音上行与朗读下行：鉴权后发 `start`（必带目标会话 `sessionId`，另有 `mode`、`tts` 与 `submit`），推 `0x01` 音频帧收 `partial` / `final` / `turn` 与 `0x02` 下行朗读音频；输入坞连续对话传 `mode="full_duplex"`、`submit=true`、`tts=true` |
+| `POST /api/v1/voice/tts`、`POST /api/v1/voice/cue`、`GET /api/v1/voice/status` | 单条语音合成、短提示音合成与语音运行时状态读数（音色由 `[voice.models[].voice]` 直填官方标识，不设 `/presets` 与 `/preview`） |
 | `GET /api/v1/goals`、`/goals/<goalId>` | 目标看板的列表与详情；目标执行会话的逐字稿与侧栏会话同链路：`GET /api/v1/sessions/<id>/interactions` 取索引、`/interactions/<id>/events` 取逐轮帧、WS `interaction:<id>` 订阅实时尾 |
 
 工作台打开的会话订阅会计入 `axon daemon health` 的 `streamSubscribers`：切换会话与关闭窗口后该数应回落到 0，不回落说明订阅未释放。
@@ -120,7 +120,7 @@
 | Provider 与模型 | `provider_profile_upsert`、`provider_profile_remove`、`discover_models` |
 | 工作区与会话菜单 | `workspace_list`、`workspace_add`、`workspace_remove`、`workspace_list_entries`、`workspace_read_file`、`workspace_read_bytes`、`workspace_stat_path`、`workspace_applications`、`workspace_open_default`、`workspace_open_with`、`workspace_reveal`、`session_create`、`session_rename`、`session_reorder`、`session_set_pinned`、`session_set_archived` |
 | 会话 | `conversation_submit`、`conversation_history`、`conversation_watch`、`conversation_watch_turns`、`conversation_unsubscribe`、`conversation_interrupt`、`conversation_stop_job`、`conversation_send_subagent_message`、`conversation_session_jobs`（`sessionId`、`settled`：点名要收口事实的作业标识，取回后端实测耗时、终态与退出码）、`conversation_session_subagents`、`conversation_job_output`（`sessionId`、`jobId`、`offset`；按字节游标读一次作业输出增量，供后台任务卡的实时输出使用） |
-| 语音 | `voice_presets`、`voice_preview`、`voice_tts`、`voice_start`、`voice_stop`、`voice_cancel`、`voice_playback_drained`、`voice_microphone_status`、`voice_open_microphone_settings` |
+| 语音 | `voice_config_read`、`voice_config_apply`、`voice_channel_profile_upsert`、`voice_channel_profile_remove`、`voice_runtime_status`、`voice_tts`、`voice_start`、`voice_stop`、`voice_cancel`、`voice_playback_drained`、`voice_microphone_status`、`voice_open_microphone_settings` |
 | Cron | `cron_list`、`cron_config`、`cron_get`、`cron_history`、`cron_create`、`cron_update`、`cron_pause`、`cron_resume`、`cron_run`、`cron_remove` |
 | MCP 与 Skill | `mcp_list`、`mcp_upsert`、`mcp_upsert_raw`、`mcp_remove`、`mcp_runtime_status`、`mcp_runtime_refresh`、`skills_list` |
 | 文档与输入历史 | `document_catalog`、`document_read`、`document_write`、`open_document`、`open_external_url`、`input_history_list`、`input_history_append` |
@@ -162,22 +162,20 @@
 - 读不到结论（网关不可达、daemon 未运行）时指标条显式写 `MCP 异常` 并给原因，不隐藏这一段。
 - `/mcp` 只在正文恰好是这一条指令时生效；`/mcp 带参数` 按普通消息发给模型。
 
-## 语音输入与朗读
+## 语音输入与连续对话
 
-**当前入口隐藏**：本机语音模型已移除，识别与合成改由云端提供方承担，提供方接入前桌面端不显示任何语音入口（输入坞麦克风、顶栏自动朗读开关、消息朗读按钮、设置 › 语音输入设备与语音播报、人设页音色）。协议与宿主命令仍在，下面描述的是恢复入口后的行为口径。
+识别与合成统一由用户在 `[voice]` 段配置的云端双向流式提供方（火山引擎 / 阿里百炼）承担；音色在配置 TTS 模型时直接填写官方音色标识。
 
 | 入口 | 可观察行为 |
 |---|---|
-| 输入坞麦克风 | 首次使用在应用内确认一次；宿主按系统麦克风隐私结论放行或拦截，被拦截时给出「打开系统麦克风设置」与「重新检测」，不出现浏览器式地址栏权限提示 |
-| 说话期 | 输入坞上方给一条 40px 白底录音条：实测振幅声波、分:秒计时，实时识别文字直接显示在条内（没有识别到时给一句下一步提示），右端提示「Esc 关闭」 |
-| 定稿 | 再点麦克风或按 Esc 即定稿：识别文字追加进输入框（保留撤销历史），不提交成一轮；单次上限 120 秒自动停止；网关拒收或空转写时安静收口，不报错 |
-| 关闭 | 再点一次麦克风，或在窗口任意位置按 Esc：立即关闭语音并让服务端对当前句定稿；这一下 Esc 不打断正在进行的回复，语音关掉之后 Esc 才回到中断语义。点麦克风前会先查 `GET /api/v1/voice/status` 的 `runtimeAvailable`，为 `false` 时直接给「尚未接入云端语音提供方」的结论 |
-| 朗读 | 助手消息底部单条朗读；顶栏会话开关控制自动朗读；开启时该轮回复由语音流直传 `0x02` 音频边生成边播，不再触发一次整段合成 |
-| 输入设备 | 设置 › 系统设置 › 语音输入设备：下拉列出系统真实枚举的麦克风并记住选择，右侧可试听实时电平（只读电平、不录音，离开设置页即释放） |
+| 唤醒入口 | 输入坞发送键左侧的麦克风按钮，或**长按空格键 3 秒**（仅在输入坞无草稿/附件且焦点不在输入控件/按钮时起算；蓄力期间输入坞顶边展开线性进度轨与倒计时提示，未满 3 秒松手、按其它键、聚焦输入区或失焦自动取消）；首次使用在应用内确认一次，系统拒绝时给出「打开系统麦克风设置」与「重新检测」 |
+| 连续对话舞台 | 唤醒后进入连续对话模式（`mode="full_duplex"`、`submit=true`、`tts=true`），双层输入坞原地变形并在内卡顶部呈现声学舞台：准备、聆听、思考、播报与已打断五态以语义徽章、实测声波或 `.state-spinner` 区分，实时转写直接作为聆听焦点；播报期间提供内联「打断」按钮立即停播并回到聆听 |
+| 关闭与兜底 | 再次点击麦克风、点击舞台「结束」、长按空格 3 秒，或在**任意活跃态按 `Esc`、窗口失焦（`blur`）或页面隐藏（`visibilitychange`）**：立即关闭麦克风、停止播报、向网关发 `client_close` 并落回 `idle`；捕获阶段的 `Esc` 仅关闭语音，不顺手中断后台运行轮。唤醒前先查 `GET /api/v1/voice/status` 的 `runtimeAvailable`，为 `false` 时直接提示配置云端语音提供方 |
+| 语音设置页 | 设置 › 语音：顶部提供输入设备下拉与实时电平试听（离开设置页即释放），下方按语音供应商卡片管理火山引擎与阿里百炼渠道、`.env` 密钥及名下 ASR / TTS 语音产品，保存后热刷新后台运行态 |
 
 - 语音会话只在桌面宿主内可用：音频采集与 `0x01` 帧头由宿主补，调试桥没有原始字节通道。
 - 语音落进界面传进来的那条会话：`start` 帧的 `sessionId` 就是当前打开的会话（首屏起语音时先建一条再带上它的标识），与文本输入共用同一条会话，不新建渠道，也不新建轮次表。该字段缺失或空白时首帧被拒，宿主与网关都不派生标识。
-- 提供方未接入时 `start` 回 `provider_unavailable`，三个合成接口回 409 `provider_unavailable`：界面不被这些错误挡住，直接给出下一步动作。
+- 提供方未接入时 `start` 回 `provider_unavailable`，`/api/v1/voice/tts` 与 `/api/v1/voice/cue` 回 409 `provider_unavailable`：界面直接给出配置提示。
 
 ## 目标看板
 

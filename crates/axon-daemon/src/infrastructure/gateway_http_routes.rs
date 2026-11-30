@@ -51,20 +51,12 @@ pub(super) fn router(state: Arc<GatewayHttpState>, max_body_bytes: usize) -> Rou
             any(super::gateway_voice_tts::voice_status),
         )
         .route(
-            "/api/v1/voice/preview",
-            any(super::gateway_voice_tts::voice_preview),
-        )
-        .route(
             "/api/v1/voice/tts",
             any(super::gateway_voice_tts::voice_tts),
         )
         .route(
             "/api/v1/voice/cue",
             any(super::gateway_voice_tts::voice_cue),
-        )
-        .route(
-            "/api/v1/voice/presets",
-            any(super::gateway_voice_tts::voice_presets),
         )
         .route("/api/v1/{*rest}", any(custom))
         .route(

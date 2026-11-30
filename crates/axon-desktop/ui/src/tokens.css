@@ -1313,6 +1313,26 @@ summary:focus-visible {
 }
 
 /*
+ * 语音声学徽章外扩呼吸环：只动 transform 与 opacity，减弱动效下自动隐藏。
+ */
+@keyframes voice-orb-pulse {
+  0% {
+    opacity: 0.42;
+    transform: scale(0.96);
+  }
+
+  75%,
+  100% {
+    opacity: 0;
+    transform: scale(1.42);
+  }
+}
+
+.voice-orb-ring {
+  animation: voice-orb-pulse 2s cubic-bezier(0, 0, 0.2, 1) infinite;
+}
+
+/*
  * 长作业无输出等待期的双波段静默脉搏条。
  */
 @keyframes waiting-heartbeat {
@@ -1401,6 +1421,7 @@ summary:focus-visible {
   .shimmer-text-active::after,
   .dock-ambient-glow,
   .live-beacon-ring,
+  .voice-orb-ring,
   .waiting-heartbeat-bar {
     display: none;
   }

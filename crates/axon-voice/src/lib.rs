@@ -14,10 +14,8 @@
 pub mod constants;
 pub mod domain;
 pub mod expression;
-pub mod fusion;
 pub mod pitch;
 pub mod port;
-pub mod presets;
 pub mod render;
 
 pub use constants::{PITCH_MAX_SEMITONES, PITCH_MIN_SEMITONES, RATE_MAX, RATE_MIN};
@@ -29,9 +27,7 @@ pub use domain::{
 pub use expression::{
     ExpressionStyle, SpeechSegment, parse_expression, render_with_expression, segments_with_pauses,
 };
-pub use fusion::{PersonaVoiceInput, VoicePlan, plan};
 pub use port::{Clock, PcmChunk, SAMPLE_RATE_HZ, SpeechRenderer, TextToSpeech};
-pub use presets::{PRESETS, VoicePreset, default_preset, resolve};
 pub use render::{
     SpeechStream, render_for_speech, render_for_speech_with_override, render_sentences,
     render_sentences_with_override,
