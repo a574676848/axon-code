@@ -4,8 +4,8 @@ use super::{AUDIO_QUEUE_CAPACITY, Command, CommandQueue, PushOutcome, VoiceOut, 
 use crate::infrastructure::gateway_http::VoiceRuntime;
 use crate::infrastructure::gateway_http::gateway_voice_ready::ready_json;
 
-fn audio(tag: u8) -> Vec<u8> {
-    vec![tag; 4]
+fn audio(tag: u8) -> axum::body::Bytes {
+    axum::body::Bytes::from(vec![tag; 4])
 }
 
 #[test]
@@ -131,4 +131,21 @@ fn audio_out_keeps_host_epoch_and_sequence() {
         }
         other => panic!("期望音频输出，得到 {other:?}"),
     }
+
+    assert!(matches!(
+        event_out(axon_voice_bridge::VoiceEvent::AudioEnd { epoch: 3 }),
+        Some(VoiceOut::AudioEnd { epoch: 3 })
+    ));
+    assert!(matches!(
+        event_out(axon_voice_bridge::VoiceEvent::CueAudio {
+            cue_id: 2,
+            seq: 1,
+            audio: vec![9, 8]
+        }),
+        Some(VoiceOut::CueAudio {
+            cue_id: 2,
+            seq: 1,
+            ..
+        })
+    ));
 }

@@ -23,12 +23,16 @@ export interface StreamPlayerEvents {
   onError: (message: string) => void;
 }
 
-/** 一个可按块推送的播放器。 */
+/** 一个可按块推送的播放器（支持跨轮重置与区分自然排空/立即打断）。 */
 export interface VoiceStreamPlayer {
   /** 推入一块 base64 编码的 s16le PCM。 */
   push(pcmBase64: string): void;
+  /** 标记本轮流结束：待在途音频块全部自然播完后才回调 `onDrained`。 */
+  endOfStream(): void;
   /** 立即停播并清空排程；`drain` 为真时随后仍会回调收口。 */
   stop(options?: { drain?: boolean }): void;
+  /** 重置状态以便开启下一轮连续对话播报（保留 AudioContext）。 */
+  reset(): void;
   /** 释放音频上下文。 */
   destroy(): void;
 }
@@ -61,8 +65,17 @@ export function createVoiceStreamPlayer(events: StreamPlayerEvents): VoiceStream
   let context: AudioContext | null = null;
   let nextAt = 0;
   let sources = new Set<AudioBufferSourceNode>();
-  let stopped = false;
+  let closed = false;
+  let ended = false;
   let drained = false;
+  let holdTimer: ReturnType<typeof setTimeout> | null = null;
+
+  const clearHoldTimer = (): void => {
+    if (holdTimer !== null) {
+      globalThis.clearTimeout(holdTimer);
+      holdTimer = null;
+    }
+  };
 
   const ensureContext = (): AudioContext | null => {
     if (context !== null) return context;
@@ -79,21 +92,35 @@ export function createVoiceStreamPlayer(events: StreamPlayerEvents): VoiceStream
     return context;
   };
 
+  const clearSources = (): void => {
+    clearHoldTimer();
+    for (const source of sources) {
+      source.onended = null;
+      try {
+        source.stop();
+      } catch {
+        // 已经自然结束的块再停一次会抛，忽略即可。
+      }
+    }
+    sources = new Set();
+    nextAt = 0;
+  };
+
   const finish = (): void => {
-    if (drained) return;
+    if (drained || closed) return;
     drained = true;
     resetLevel();
     events.onDrained();
   };
 
-  /** 没有在途块时收口；有在途块时交给最后一块的 onended。 */
+  /** 只有在服务端已声明本轮结束且全部已排程音频播完时才触发 `onDrained`。 */
   const settle = (): void => {
-    if (stopped) return;
+    if (closed || !ended) return;
     if (sources.size === 0) finish();
   };
 
   const push = (pcmBase64: string): void => {
-    if (stopped || pcmBase64.length === 0) return;
+    if (closed || pcmBase64.length === 0) return;
     const ctx = ensureContext();
     if (ctx === null) return;
     const bytes = decodeBase64(pcmBase64);
@@ -114,7 +141,7 @@ export function createVoiceStreamPlayer(events: StreamPlayerEvents): VoiceStream
     sources.add(source);
     source.onended = () => {
       sources.delete(source);
-      if (sources.size === 0) settle();
+      settle();
     };
     try {
       source.start(playAt);
@@ -126,35 +153,44 @@ export function createVoiceStreamPlayer(events: StreamPlayerEvents): VoiceStream
     // 这一块的开头就是此刻的响度：柱体不会等整块播完才动。
     publishLevel(levelOfPcm16(bytes));
     // 峰值之后自然回落，避免在块与块之间整段贴底。
-    window.setTimeout(() => {
-      if (!stopped && sources.size > 0) publishLevel(0.18);
+    clearHoldTimer();
+    holdTimer = globalThis.setTimeout(() => {
+      holdTimer = null;
+      if (!closed && sources.size > 0) publishLevel(0.18);
     }, 110);
+  };
+
+  const endOfStream = (): void => {
+    if (closed) return;
+    ended = true;
+    settle();
   };
 
   const stop = (options: { drain?: boolean } = {}): void => {
     const shouldDrain = options.drain === true;
-    stopped = true;
-    for (const source of sources) {
-      source.onended = null;
-      try {
-        source.stop();
-      } catch {
-        // 已经自然结束的块再停一次会抛，忽略即可。
-      }
-    }
-    sources = new Set();
-    nextAt = 0;
+    ended = shouldDrain;
+    clearSources();
     resetLevel();
     if (shouldDrain) finish();
   };
 
+  const reset = (): void => {
+    if (closed) return;
+    clearSources();
+    ended = false;
+    drained = false;
+    resetLevel();
+  };
+
   const destroy = (): void => {
-    stop();
+    closed = true;
+    clearSources();
+    resetLevel();
     if (context !== null) {
       void context.close().catch(() => undefined);
       context = null;
     }
   };
 
-  return { push, stop, destroy };
+  return { push, endOfStream, stop, reset, destroy };
 }

@@ -28,6 +28,10 @@ pub enum Control {
     Final(Final),
     /// 合成播报。
     Speak(Speak),
+    /// 结束本轮文本下发，等待合成流自然产出完毕。
+    SpeakFinish(SpeakFinish),
+    /// 本轮合成音频已全部产出完毕。
+    AudioEnd(AudioEnd),
     /// 合成 cue。
     CueSpeak(CueSpeak),
     /// cue 缓存状态。
@@ -59,6 +63,8 @@ impl Control {
             Self::Partial(_) => type_name::PARTIAL,
             Self::Final(_) => type_name::FINAL,
             Self::Speak(_) => type_name::SPEAK,
+            Self::SpeakFinish(_) => type_name::SPEAK_FINISH,
+            Self::AudioEnd(_) => type_name::AUDIO_END,
             Self::CueSpeak(_) => type_name::CUE_SPEAK,
             Self::CueStatus(_) => type_name::CUE_STATUS,
             Self::Cancel(_) => type_name::CANCEL,
@@ -217,6 +223,22 @@ pub struct Speak {
     pub text: String,
 }
 
+/// `speakFinish` 消息：本轮文本句已全部下发，等待 TTS 自然排空。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SpeakFinish {
+    /// 轮次（必须大于 0）。
+    pub epoch: u32,
+}
+
+/// `audioEnd` 消息：该轮全部 TTS 音频已下发完毕。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AudioEnd {
+    /// 轮次（必须大于 0）。
+    pub epoch: u32,
+}
+
 /// `cueSpeak` 消息。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -372,6 +394,16 @@ impl Control {
                     return Err(invalid("text"));
                 }
             }
+            Self::SpeakFinish(message) => {
+                if message.epoch == 0 {
+                    return Err(invalid("epoch"));
+                }
+            }
+            Self::AudioEnd(message) => {
+                if message.epoch == 0 {
+                    return Err(invalid("epoch"));
+                }
+            }
             Self::CueSpeak(message) => {
                 if message.text.chars().count() > CUE_MAX_CHARS {
                     return Err(invalid("text"));
@@ -432,6 +464,12 @@ fn encode_payload(control: &Control) -> Result<Vec<u8>, FrameError> {
         }
         Control::Final(message) => serde_json::to_value(message).map_err(FrameError::Serialize)?,
         Control::Speak(message) => serde_json::to_value(message).map_err(FrameError::Serialize)?,
+        Control::SpeakFinish(message) => {
+            serde_json::to_value(message).map_err(FrameError::Serialize)?
+        }
+        Control::AudioEnd(message) => {
+            serde_json::to_value(message).map_err(FrameError::Serialize)?
+        }
         Control::CueSpeak(message) => {
             serde_json::to_value(message).map_err(FrameError::Serialize)?
         }
@@ -480,6 +518,8 @@ fn decode_payload(payload: &[u8]) -> Result<Control, FrameError> {
         type_name::PARTIAL => Control::Partial(from_value(value)?),
         type_name::FINAL => Control::Final(from_value(value)?),
         type_name::SPEAK => Control::Speak(from_value(value)?),
+        type_name::SPEAK_FINISH => Control::SpeakFinish(from_value(value)?),
+        type_name::AUDIO_END => Control::AudioEnd(from_value(value)?),
         type_name::CUE_SPEAK => Control::CueSpeak(from_value(value)?),
         type_name::CUE_STATUS => Control::CueStatus(from_value(value)?),
         type_name::CANCEL => Control::Cancel(from_value(value)?),
@@ -509,157 +549,5 @@ where
 }
 
 #[cfg(test)]
-mod tests {
-    use super::{
-        Cancel, Control, ErrorDetail, ErrorMsg, Final, Heartbeat, Hello, Partial, Ready,
-        SessionEnd, SessionStart,
-    };
-    use crate::frame::FrameError;
-
-    fn hello() -> Control {
-        Control::Hello(Hello {
-            protocol: 1,
-            build_commit: "abc".to_owned(),
-            role: "daemon".to_owned(),
-            pid: 42,
-        })
-    }
-
-    #[test]
-    fn control_roundtrip_keeps_fields() {
-        let frame = hello().encode().expect("编码应成功");
-        assert_eq!(frame[0], crate::KIND_CONTROL);
-        assert_eq!(
-            crate::decode_frame(&frame).expect("解码应成功"),
-            crate::Frame::Control(hello())
-        );
-    }
-
-    #[test]
-    fn decode_rejects_unknown_field() {
-        let payload = br#"{"type":"cancel","reason":"barge","extra":1}"#;
-        assert!(matches!(
-            Control::decode(payload),
-            Err(FrameError::InvalidJson(_))
-        ));
-    }
-
-    #[test]
-    fn decode_rejects_unknown_type() {
-        assert!(matches!(
-            Control::decode(br#"{"type":"nope"}"#),
-            Err(FrameError::UnknownType(_))
-        ));
-    }
-
-    #[test]
-    fn validation_rejects_bad_timestamps_and_text() {
-        let bad_order = Control::Final(Final {
-            utterance_seq: 1,
-            text: "好".to_owned(),
-            start_ms: 20,
-            end_ms: 10,
-            finalize_ms: 30,
-        });
-        assert!(matches!(
-            bad_order.validate(),
-            Err(FrameError::InvalidValue {
-                field: "timestamps"
-            })
-        ));
-
-        let huge = Control::Partial(Partial {
-            utterance_seq: 1,
-            text: "好".repeat(4 * 1024 + 1),
-        });
-        assert!(matches!(
-            huge.validate(),
-            Err(FrameError::InvalidValue { field: "text" })
-        ));
-    }
-
-    #[test]
-    fn fieldless_messages_reject_unknown_fields() {
-        assert!(matches!(
-            Control::decode(br#"{"type":"close","extra":1}"#),
-            Err(FrameError::UnknownField(_))
-        ));
-        assert!(matches!(
-            Control::decode(br#"{"type":"closed","extra":1}"#),
-            Err(FrameError::UnknownField(_))
-        ));
-    }
-
-    #[test]
-    fn oversized_payload_is_rejected() {
-        let payload = vec![b' '; crate::MAX_FRAME_BYTES + 1];
-        assert!(matches!(
-            Control::decode(&payload),
-            Err(FrameError::TooLarge { .. })
-        ));
-    }
-
-    #[test]
-    fn every_control_variant_roundtrips() {
-        let variants = vec![
-            hello(),
-            Control::Ready(Ready {
-                protocol: 1,
-                build_commit: "abc".to_owned(),
-                host_version: "0.1.0".to_owned(),
-            }),
-            Control::SessionStart(SessionStart {
-                session_id: "s".to_owned(),
-                mode: "full_duplex".to_owned(),
-                lang: "zh".to_owned(),
-                hot_words: vec!["车道".to_owned()],
-                sample_rate: 16_000,
-            }),
-            Control::SessionEnd(SessionEnd {
-                session_id: "s".to_owned(),
-                reason: "client_close".to_owned(),
-            }),
-            Control::Partial(Partial {
-                utterance_seq: 1,
-                text: "嗯".to_owned(),
-            }),
-            Control::Final(Final {
-                utterance_seq: 1,
-                text: "嗯".to_owned(),
-                start_ms: 5,
-                end_ms: 10,
-                finalize_ms: 20,
-            }),
-            Control::Cancel(Cancel {
-                reason: "barge".to_owned(),
-            }),
-            Control::Heartbeat(Heartbeat {
-                pid: 1,
-                rss_kb: 2,
-                model_state: "warm".to_owned(),
-                queue_in: 0,
-                queue_out: 0,
-            }),
-            Control::Error(ErrorMsg {
-                code: "model_missing".to_owned(),
-                stage: "arming".to_owned(),
-                retryable: true,
-                detail: Some(ErrorDetail {
-                    family: Some("asr".to_owned()),
-                    ..ErrorDetail::default()
-                }),
-            }),
-            Control::Close,
-            Control::Closed,
-        ];
-        for control in variants {
-            let frame = control.encode().expect("编码应成功");
-            assert_eq!(
-                crate::decode_frame(&frame).expect("解码应成功"),
-                crate::Frame::Control(control.clone()),
-                "{} 往返失败",
-                control.type_name()
-            );
-        }
-    }
-}
+#[path = "control_tests.rs"]
+mod tests;

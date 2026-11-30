@@ -10,8 +10,8 @@ pub use axon_voice_protocol;
 use std::time::{Duration, Instant};
 
 use axon_voice_protocol::{
-    Control, CueStatus, ErrorMsg, Final, Frame, Heartbeat, Partial, SessionEnd, SessionStart,
-    Speak, UtteranceEnd, Warm, Warmup, encode_audio_in,
+    Control, CueSpeak, CueStatus, ErrorMsg, Final, Frame, Heartbeat, Partial, SessionEnd,
+    SessionStart, Speak, SpeakFinish, UtteranceEnd, Warm, Warmup, encode_audio_in_into,
 };
 
 /// 语音提供方传输层错误。
@@ -152,6 +152,11 @@ pub enum VoiceEvent {
         /// s16le 载荷。
         audio: Vec<u8>,
     },
+    /// 本轮合成音频已全部产出完毕。
+    AudioEnd {
+        /// 轮次。
+        epoch: u32,
+    },
     /// cue 音频。
     CueAudio {
         /// cue 标识。
@@ -191,6 +196,7 @@ pub struct VoiceBridge<T: HostTransport> {
     transport: T,
     state: BridgeState,
     session_id: Option<String>,
+    audio_in_buf: Vec<u8>,
 }
 
 impl<T: HostTransport> VoiceBridge<T> {
@@ -200,6 +206,7 @@ impl<T: HostTransport> VoiceBridge<T> {
             transport,
             state: BridgeState::Idle,
             session_id: None,
+            audio_in_buf: Vec::with_capacity(8 * 1024 + 5),
         }
     }
 
@@ -296,10 +303,10 @@ impl<T: HostTransport> VoiceBridge<T> {
         if pcm.is_empty() {
             return Err(BridgeError::Protocol("音频为空".to_owned()));
         }
-        let frame =
-            encode_audio_in(pcm).map_err(|error| BridgeError::Protocol(error.to_string()))?;
+        encode_audio_in_into(pcm, &mut self.audio_in_buf)
+            .map_err(|error| BridgeError::Protocol(error.to_string()))?;
         self.transport
-            .send_bytes(&frame)
+            .send_bytes(&self.audio_in_buf)
             .map_err(BridgeError::Transport)
     }
 
@@ -351,6 +358,47 @@ impl<T: HostTransport> VoiceBridge<T> {
             turn_id: turn_id.to_owned(),
             epoch,
             seq,
+            text: text.to_owned(),
+        }))
+    }
+
+    /// 通知合成通道本轮文本已全部下发，等待自然排空。
+    ///
+    /// # Errors
+    ///
+    /// 没有会话、轮次非法或传输失败。
+    pub fn finish_speak(&mut self, epoch: u32) -> Result<(), BridgeError> {
+        if self.state != BridgeState::InSession {
+            return Err(BridgeError::NoSession);
+        }
+        if epoch == 0 {
+            return Err(BridgeError::Protocol("轮次不能为 0".to_owned()));
+        }
+        self.send_control(&Control::SpeakFinish(SpeakFinish { epoch }))
+    }
+
+    /// 下发一条慢工具口语 `cue` 请求。
+    ///
+    /// # Errors
+    ///
+    /// 没有会话、文本为空或传输失败。
+    pub fn cue_speak(
+        &mut self,
+        cue_id: u32,
+        generation: u32,
+        kind: &str,
+        text: &str,
+    ) -> Result<(), BridgeError> {
+        if self.state != BridgeState::InSession {
+            return Err(BridgeError::NoSession);
+        }
+        if text.trim().is_empty() {
+            return Err(BridgeError::Protocol("cue 文本为空".to_owned()));
+        }
+        self.send_control(&Control::CueSpeak(CueSpeak {
+            cue_id,
+            generation,
+            kind: kind.to_owned(),
             text: text.to_owned(),
         }))
     }
@@ -417,6 +465,8 @@ fn map_frame(frame: Frame) -> Option<VoiceEvent> {
         Frame::Control(Control::Warm(warm)) => Some(VoiceEvent::Warm(warm)),
         Frame::Control(Control::Partial(partial)) => Some(VoiceEvent::Partial(partial)),
         Frame::Control(Control::Final(final_message)) => Some(VoiceEvent::Final(final_message)),
+        Frame::Control(Control::AudioEnd(end)) => Some(VoiceEvent::AudioEnd { epoch: end.epoch }),
+        Frame::Control(Control::CueStatus(status)) => Some(VoiceEvent::CueStatus(status)),
         Frame::Control(Control::Heartbeat(beat)) => Some(VoiceEvent::Heartbeat(beat)),
         Frame::Control(Control::Closed) => Some(VoiceEvent::Closed),
         Frame::Control(Control::Error(error)) => Some(VoiceEvent::Error(error)),

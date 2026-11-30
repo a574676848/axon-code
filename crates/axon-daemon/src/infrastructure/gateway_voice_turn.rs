@@ -8,6 +8,31 @@ use axon_voice::render::{SpeechStream, render_sentences};
 use axon_voice::{Verbosity, VoiceFailure};
 use std::time::{Duration, Instant};
 
+/// 文本结束到流式 TTS 全部产出完毕的兜底超时。
+const AUDIO_END_TIMEOUT: Duration = Duration::from_secs(30);
+/// 慢工具口语等待触发阈值（目标 < 800 ms）。
+const SLOW_TOOL_CUE_DELAY: Duration = Duration::from_millis(600);
+/// 慢工具口语提示正文（与 `CueKind::Thinking` 对齐）。
+const SLOW_TOOL_CUE_TEXT: &str = "稍等，我处理一下";
+/// 下行 16 kHz 单声道 s16le PCM 每秒字节数，用于动态估算客户端剩余播报时长。
+const PCM_BYTES_PER_SEC: u64 = 32_000;
+
+/// 文本终态后的编排决策：待发句列表、是否需等流式 TTS 结束、以及无音频时的直接停播。
+#[derive(Debug, Default)]
+pub(super) struct TurnCompletePlan {
+    pub(super) speaks: Vec<SpeakFrame>,
+    pub(super) finish_speak_epoch: Option<u32>,
+    pub(super) stop: Option<StopAudio>,
+}
+
+/// 待触发的慢工具口语 `cue` 请求。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct CueRequest {
+    pub(super) cue_id: u32,
+    pub(super) kind: &'static str,
+    pub(super) text: &'static str,
+}
+
 /// 一句待下发的朗读稿，字段与宿主管道 `speak` 一一对应。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct SpeakFrame {
@@ -68,6 +93,18 @@ struct ActiveTurn {
     turn_id: String,
     /// 已下发过 `stopAudio`：不再接受新的朗读与音频。
     stopped: bool,
+    /// 本轮文本增量已全部收齐（等待 TTS 流自然产出 `AudioEnd`）。
+    text_completed: bool,
+    /// 等待流式 TTS 产完所有音频的兜底截止时刻。
+    audio_end_deadline: Option<Instant>,
+    /// 本轮已向客户端下行发送的 16 kHz PCM 字节数。
+    audio_bytes_sent: u64,
+    /// 首片对话音频下发时刻，用于估算客户端还剩多少缓冲尚未播完。
+    first_audio_sent_at: Option<Instant>,
+    /// 慢工具触发口语提示的时刻（收到正文后取消）。
+    tool_cue_at: Option<Instant>,
+    /// 本轮是否已经触发过慢工具口语提示（每轮最多一次）。
+    cue_emitted: bool,
     seq: u32,
 }
 
@@ -142,6 +179,12 @@ impl VoiceTurn {
             epoch,
             turn_id: turn_id.clone(),
             stopped: false,
+            text_completed: false,
+            audio_end_deadline: None,
+            audio_bytes_sent: 0,
+            first_audio_sent_at: None,
+            tool_cue_at: None,
+            cue_emitted: false,
             seq: 0,
         });
         self.awaiting = None;
@@ -167,7 +210,7 @@ impl VoiceTurn {
         self.speak_sentences(sentences)
     }
 
-    /// 本轮终态：补发最后一句并停播。
+    /// 本轮终态：补发最后一句；有语音播报时通知 TTS 结束并等待 `AudioEnd`，无语音时直接收尾。
     ///
     /// 增量里没有产生任何朗读稿时（例如 provider 只给最终消息），用
     /// `turn_completed.response` 兜底渲染，避免整轮没有声音。
@@ -175,9 +218,13 @@ impl VoiceTurn {
         &mut self,
         now: Instant,
         response: Option<&str>,
-    ) -> (Vec<SpeakFrame>, Option<StopAudio>) {
-        if self.active.as_ref().is_none_or(|active| active.stopped) {
-            return (Vec::new(), None);
+    ) -> TurnCompletePlan {
+        if self
+            .active
+            .as_ref()
+            .is_none_or(|active| active.stopped || active.text_completed)
+        {
+            return TurnCompletePlan::default();
         }
         let mut sentences = self.render.flush();
         if !self.spoken_any
@@ -187,15 +234,134 @@ impl VoiceTurn {
             sentences = render_sentences(text, Verbosity::Concise);
         }
         let speaks = self.speak_sentences(sentences);
-        let Some(stop) = self.begin_stop(now, "turn_end") else {
-            return (speaks, None);
+        let epoch = self.active.as_ref().map_or(0, |active| active.epoch);
+        if let Some(active) = self.active.as_mut() {
+            active.text_completed = true;
+            active.tool_cue_at = None;
+            if self.spoken_any {
+                active.audio_end_deadline = Some(now + AUDIO_END_TIMEOUT);
+            }
+        }
+        if self.spoken_any {
+            TurnCompletePlan {
+                speaks,
+                finish_speak_epoch: Some(epoch),
+                stop: None,
+            }
+        } else {
+            let stop = self.begin_stop(now, "turn_end", Duration::ZERO);
+            TurnCompletePlan {
+                speaks,
+                finish_speak_epoch: None,
+                stop,
+            }
+        }
+    }
+
+    /// 记录本轮向客户端实际发出的 16 kHz PCM 字节数。
+    pub(super) fn record_audio_sent(&mut self, epoch: u32, bytes: usize, now: Instant) {
+        if let Some(active) = self.active.as_mut()
+            && active.epoch == epoch
+            && !active.stopped
+        {
+            active.audio_bytes_sent = active.audio_bytes_sent.saturating_add(bytes as u64);
+            active.first_audio_sent_at.get_or_insert(now);
+        }
+    }
+
+    /// TTS 流已产完该轮全部音频：按已发音频估算客户端剩余播放时长并下发 `stopAudio(turn_end)`。
+    pub(super) fn on_audio_end(&mut self, now: Instant, epoch: u32) -> Option<StopAudio> {
+        let extra = {
+            let active = self.active.as_mut()?;
+            if active.epoch != epoch || active.stopped {
+                return None;
+            }
+            active.audio_end_deadline = None;
+            let total_play =
+                Duration::from_secs_f64(active.audio_bytes_sent as f64 / PCM_BYTES_PER_SEC as f64);
+            let elapsed = active
+                .first_audio_sent_at
+                .map_or(Duration::ZERO, |started| {
+                    now.saturating_duration_since(started)
+                });
+            total_play.saturating_sub(elapsed)
         };
-        (speaks, Some(stop))
+        self.begin_stop(now, "turn_end", extra)
+    }
+
+    /// 等待 TTS `AudioEnd` 的截止时刻。
+    pub(super) fn audio_end_deadline(&self) -> Option<Instant> {
+        self.active
+            .as_ref()
+            .filter(|active| !active.stopped)
+            .and_then(|active| active.audio_end_deadline)
+    }
+
+    /// TTS `AudioEnd` 兜底超时：强制下发 `stopAudio(turn_end)` 以免回合永远卡住。
+    pub(super) fn on_audio_end_timeout(&mut self, now: Instant) -> Option<StopAudio> {
+        if self
+            .audio_end_deadline()
+            .is_some_and(|deadline| now >= deadline)
+        {
+            return self.begin_stop(now, "turn_end", Duration::ZERO);
+        }
+        None
+    }
+
+    /// 记录一次工具调用：若尚未开始朗读且未发过 cue，则在 600 ms 后触发一次性提示。
+    pub(super) fn on_tool_call(&mut self, now: Instant) {
+        if !self.read_aloud || self.phase != TurnPhase::Thinking || self.spoken_any {
+            return;
+        }
+        if let Some(active) = self.active.as_mut()
+            && !active.stopped
+            && !active.text_completed
+            && !active.cue_emitted
+        {
+            active.tool_cue_at.get_or_insert(now + SLOW_TOOL_CUE_DELAY);
+        }
+    }
+
+    /// 慢工具 `cue` 触发截止时刻。
+    pub(super) fn cue_deadline(&self) -> Option<Instant> {
+        self.active
+            .as_ref()
+            .filter(|active| {
+                self.read_aloud
+                    && self.phase == TurnPhase::Thinking
+                    && !self.spoken_any
+                    && !active.stopped
+                    && !active.text_completed
+                    && !active.cue_emitted
+            })
+            .and_then(|active| active.tool_cue_at)
+    }
+
+    /// 若慢工具已到 600 ms 且正文尚未开讲，则返回一次性口语 `cue` 请求。
+    pub(super) fn take_due_cue(&mut self, now: Instant) -> Option<CueRequest> {
+        if !self.read_aloud || self.phase != TurnPhase::Thinking || self.spoken_any {
+            return None;
+        }
+        let active = self.active.as_mut()?;
+        if active.stopped || active.text_completed || active.cue_emitted {
+            return None;
+        }
+        let due = active.tool_cue_at?;
+        if now < due {
+            return None;
+        }
+        active.cue_emitted = true;
+        active.tool_cue_at = None;
+        Some(CueRequest {
+            cue_id: active.epoch,
+            kind: "thinking",
+            text: SLOW_TOOL_CUE_TEXT,
+        })
     }
 
     /// 客户端取消：朗读期立即停播并进入回执闭环。
     pub(super) fn on_client_cancel(&mut self, now: Instant) -> Option<StopAudio> {
-        self.begin_stop(now, "user_cancel")
+        self.begin_stop(now, "user_cancel", Duration::ZERO)
     }
 
     /// 收到 `playbackDrained`；只有命中当前停播轮次才算数。
@@ -238,16 +404,23 @@ impl VoiceTurn {
             .is_some_and(|active| active.epoch == epoch && !active.stopped)
     }
 
-    fn begin_stop(&mut self, now: Instant, reason: &'static str) -> Option<StopAudio> {
+    fn begin_stop(
+        &mut self,
+        now: Instant,
+        reason: &'static str,
+        extra_drain: Duration,
+    ) -> Option<StopAudio> {
         let active = self.active.as_mut()?;
         if active.stopped {
             return None;
         }
         active.stopped = true;
+        active.audio_end_deadline = None;
+        active.tool_cue_at = None;
         let epoch = active.epoch;
         self.awaiting = Some(AwaitingDrain {
             epoch,
-            deadline: now + self.drain_timeout,
+            deadline: now + self.drain_timeout + extra_drain,
         });
         Some(StopAudio { epoch, reason })
     }
@@ -279,6 +452,7 @@ impl VoiceTurn {
         if !speaks.is_empty() {
             self.phase = TurnPhase::Speaking;
             self.spoken_any = true;
+            active.tool_cue_at = None;
         }
         speaks
     }

@@ -82,6 +82,78 @@ fn utterance_span_reads_first_and_last() {
     assert_eq!(utterance_span(&serde_json::json!({})), (0, 0));
 }
 
+#[test]
+fn streaming_definite_utterances_increment_sequence_without_closing() {
+    let mut transport = super::VolcAsrTransport {
+        runtime: tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap(),
+        config: VolcAsrConfig::new("wss://example.invalid/asr", "k", "r", "m", "zh"),
+        socket: None,
+        pending: std::collections::VecDeque::new(),
+        next_seq: 2,
+        next_utterance_seq: 1,
+        pending_stop_seq: None,
+        committed_utterances: 0,
+        last_partial: String::new(),
+        has_uncommitted_audio: true,
+        frame_buf: Vec::new(),
+        language: "zh".to_owned(),
+        request_open: true,
+        closed: false,
+    };
+
+    // 第 1 句中间态
+    transport.ingest_server_json(
+        &serde_json::json!({
+            "result": {
+                "text": "打开",
+                "utterances": [{ "text": "打开", "definite": false }]
+            }
+        }),
+        false,
+    );
+    assert!(matches!(
+        transport.recv(Duration::from_millis(10)),
+        Ok(Frame::Control(Control::Partial(p))) if p.utterance_seq == 1 && p.text == "打开"
+    ));
+
+    // 第 1 句服务端自动判停定稿，保持 request_open=true 等待下一句
+    transport.ingest_server_json(
+        &serde_json::json!({
+            "result": {
+                "text": "打开设置。",
+                "utterances": [{ "text": "打开设置。", "definite": true, "start_time": 100, "end_time": 900 }]
+            }
+        }),
+        false,
+    );
+    assert!(matches!(
+        transport.recv(Duration::from_millis(10)),
+        Ok(Frame::Control(Control::Final(f))) if f.utterance_seq == 1 && f.text == "打开设置。"
+    ));
+    assert!(transport.request_open, "连续对话首句定稿不得关闭识别流");
+
+    // 第 2 句在同一连接内继续自动判停，utterance_seq 单调递增到 2
+    transport.ingest_server_json(
+        &serde_json::json!({
+            "result": {
+                "text": "打开设置。检查网关状态。",
+                "utterances": [
+                    { "text": "打开设置。", "definite": true, "start_time": 100, "end_time": 900 },
+                    { "text": "检查网关状态。", "definite": true, "start_time": 1100, "end_time": 2100 }
+                ]
+            }
+        }),
+        false,
+    );
+    assert!(matches!(
+        transport.recv(Duration::from_millis(10)),
+        Ok(Frame::Control(Control::Final(f))) if f.utterance_seq == 2 && f.text == "检查网关状态。"
+    ));
+}
+
 /// 从 16 kHz 单声道 16 bit WAV 里取 PCM 数据块。
 fn wav_pcm(wav: &[u8]) -> Vec<u8> {
     let mut offset = 12;

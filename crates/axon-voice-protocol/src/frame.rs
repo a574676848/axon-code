@@ -88,6 +88,30 @@ impl From<io::Error> for FrameError {
     }
 }
 
+/// 零拷贝解析上行音频帧，返回裸 s16le PCM 切片。
+///
+/// # Errors
+///
+/// 帧头截断、类型非音频上行、长度超限或字节数为奇数时返回对应错误。
+pub fn decode_audio_in_slice(bytes: &[u8]) -> Result<&[u8], FrameError> {
+    let Some((&kind, rest)) = bytes.split_first() else {
+        return Err(FrameError::Truncated);
+    };
+    if kind != KIND_AUDIO_IN {
+        return Err(FrameError::UnknownKind(kind));
+    }
+    if rest.len() < 4 {
+        return Err(FrameError::Truncated);
+    }
+    let len = u32::from_be_bytes([rest[0], rest[1], rest[2], rest[3]]) as usize;
+    if len > MAX_FRAME_BYTES {
+        return Err(FrameError::TooLarge { len });
+    }
+    let payload = rest.get(4..4 + len).ok_or(FrameError::Truncated)?;
+    ensure_even(payload)?;
+    Ok(payload)
+}
+
 /// 解析完整帧（含头）。
 ///
 /// # Errors
@@ -146,13 +170,34 @@ fn ensure_even(payload: &[u8]) -> Result<(), FrameError> {
     }
 }
 
+/// 将上行音频帧直接编码到调用方提供的复用缓冲区（零额外堆分配）。
+///
+/// # Errors
+///
+/// 载荷为奇数长度或超过上限。
+pub fn encode_audio_in_into(samples: &[u8], out: &mut Vec<u8>) -> Result<(), FrameError> {
+    ensure_even(samples)?;
+    let len = samples.len();
+    if len > MAX_FRAME_BYTES {
+        return Err(FrameError::TooLarge { len });
+    }
+    out.clear();
+    out.reserve(len + 5);
+    out.push(KIND_AUDIO_IN);
+    out.extend_from_slice(&(len as u32).to_be_bytes());
+    out.extend_from_slice(samples);
+    Ok(())
+}
+
 /// 编码上行音频帧。
 ///
 /// # Errors
 ///
 /// 载荷为奇数长度或超过上限。
 pub fn encode_audio_in(samples: &[u8]) -> Result<Vec<u8>, FrameError> {
-    encode_audio(KIND_AUDIO_IN, &[], samples)
+    let mut frame = Vec::with_capacity(samples.len() + 5);
+    encode_audio_in_into(samples, &mut frame)?;
+    Ok(frame)
 }
 
 /// 编码对话音频帧。
@@ -296,5 +341,22 @@ mod tests {
     fn read_frame_returns_none_on_eof() {
         let mut cursor = Cursor::new(Vec::new());
         assert!(read_frame(&mut cursor).expect("EOF 应成功").is_none());
+    }
+
+    #[test]
+    fn encode_audio_in_into_reuses_capacity_and_decodes_zero_copy() {
+        let mut buf = Vec::with_capacity(128);
+        let initial_cap = buf.capacity();
+        for _ in 0..1_000 {
+            super::encode_audio_in_into(&[1, 2, 3, 4, 5, 6], &mut buf).expect("编码成功");
+            let slice = super::decode_audio_in_slice(&buf).expect("零拷贝解析成功");
+            assert_eq!(slice, &[1, 2, 3, 4, 5, 6]);
+        }
+        assert_eq!(buf.capacity(), initial_cap, "复用缓冲区不得反复扩容");
+
+        assert!(matches!(
+            super::decode_audio_in_slice(&[crate::KIND_CONTROL, 0, 0, 0, 0]),
+            Err(FrameError::UnknownKind(crate::KIND_CONTROL))
+        ));
     }
 }

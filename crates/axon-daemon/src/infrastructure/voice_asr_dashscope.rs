@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use axon_rustls_provider::ensure_rustls_crypto_provider;
 use axon_voice_bridge::axon_voice_protocol::{
-    Control, ErrorMsg, Final, Frame, Partial, Warm, decode_frame,
+    Control, ErrorMsg, Final, Frame, Partial, Warm, decode_audio_in_slice,
 };
 use axon_voice_bridge::{HostTransport, TransportError};
 use futures_util::{SinkExt, StreamExt};
@@ -29,6 +29,8 @@ pub(super) const DEFAULT_DASHSCOPE_ASR_LANGUAGE: &str = "zh";
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// 句尾收口最长等待时长。
 const FINISH_TIMEOUT: Duration = Duration::from_secs(5);
+/// 句尾静音判停阈值（ms）：开启服务端 VAD 自动断句以支撑免提连续对话。
+const DEFAULT_MAX_SENTENCE_SILENCE_MS: u32 = 800;
 /// 音频输入采样率（Hz）。
 const SAMPLE_RATE: u32 = 16_000;
 
@@ -85,9 +87,11 @@ pub(super) struct DashscopeAsrTransport {
     socket: Option<Socket>,
     task_id: Option<String>,
     pending: VecDeque<Frame>,
-    utterance_seq: u32,
+    next_utterance_seq: u32,
+    pending_stop_seq: Option<u32>,
     language: String,
     last_partial: String,
+    has_uncommitted_audio: bool,
     emitted_final_for_utterance: bool,
     request_open: bool,
     closed: bool,
@@ -115,9 +119,11 @@ impl DashscopeAsrTransport {
             socket: None,
             task_id: None,
             pending: VecDeque::new(),
-            utterance_seq: 0,
+            next_utterance_seq: 1,
+            pending_stop_seq: None,
             language: config.language.clone(),
             last_partial: String::new(),
+            has_uncommitted_audio: false,
             emitted_final_for_utterance: false,
             request_open: false,
             closed: false,
@@ -204,6 +210,7 @@ impl DashscopeAsrTransport {
         }
         self.task_id = None;
         self.last_partial.clear();
+        self.has_uncommitted_audio = false;
         self.emitted_final_for_utterance = false;
         self.request_open = false;
     }
@@ -241,7 +248,7 @@ impl DashscopeAsrTransport {
                     self.last_partial = trimmed.to_owned();
                     self.pending
                         .push_back(Frame::Control(Control::Partial(Partial {
-                            utterance_seq: self.utterance_seq,
+                            utterance_seq: self.next_utterance_seq,
                             text: trimmed.to_owned(),
                         })));
                 }
@@ -260,9 +267,15 @@ impl DashscopeAsrTransport {
     }
 
     fn push_final(&mut self, text: String, start_ms: u64, end_ms: u64) {
+        let utterance_seq = self
+            .pending_stop_seq
+            .take()
+            .unwrap_or(self.next_utterance_seq);
+        self.next_utterance_seq = utterance_seq.saturating_add(1);
+        self.has_uncommitted_audio = false;
         self.emitted_final_for_utterance = true;
         self.pending.push_back(Frame::Control(Control::Final(Final {
-            utterance_seq: self.utterance_seq,
+            utterance_seq,
             text,
             start_ms,
             end_ms,
@@ -290,15 +303,23 @@ impl HostTransport for DashscopeAsrTransport {
                 if !start.lang.trim().is_empty() {
                     self.language = start.lang.clone();
                 }
-                self.utterance_seq = 0;
+                self.next_utterance_seq = 1;
+                self.pending_stop_seq = None;
+                self.has_uncommitted_audio = false;
                 self.begin_task()
             }
             Control::UtteranceEnd(end) => {
-                self.utterance_seq = end.utterance_seq;
+                self.pending_stop_seq = Some(end.utterance_seq);
+                self.next_utterance_seq = end.utterance_seq.saturating_add(1);
+                self.has_uncommitted_audio = false;
                 self.finish_utterance()
             }
-            Control::Cancel(_) => {
-                self.drop_socket();
+            Control::Cancel(cancel) => {
+                self.last_partial.clear();
+                self.has_uncommitted_audio = false;
+                if cancel.reason == "barge" && self.request_open {
+                    self.drop_socket();
+                }
                 Ok(())
             }
             Control::Close => {
@@ -314,27 +335,26 @@ impl HostTransport for DashscopeAsrTransport {
         if self.closed {
             return Err(TransportError::Closed);
         }
-        let frame = decode_frame(bytes)
+        let pcm = decode_audio_in_slice(bytes)
             .map_err(|error| TransportError::Write(format!("管道帧非法：{error}")))?;
-        let Frame::AudioIn(pcm) = frame else {
-            return Err(TransportError::Write("识别只接受上行音频帧".to_owned()));
-        };
         if pcm.is_empty() {
             return Ok(());
         }
         if !self.request_open {
             self.begin_task()?;
         }
+        self.has_uncommitted_audio = true;
         let Some(socket) = self.socket.as_mut() else {
             return Err(TransportError::Closed);
         };
-        let runtime = &self.runtime;
-        runtime
-            .block_on(socket.send(Message::Binary(pcm.into())))
+        let payload = tokio_tungstenite::tungstenite::Bytes::copy_from_slice(pcm);
+        self.runtime
+            .block_on(socket.send(Message::Binary(payload)))
             .map_err(|error| {
                 self.socket = None;
                 self.task_id = None;
                 self.request_open = false;
+                self.has_uncommitted_audio = false;
                 TransportError::Write(format!("识别上行失败：{error}"))
             })
     }
@@ -355,7 +375,7 @@ impl HostTransport for DashscopeAsrTransport {
             let message = match self.next_message(remaining) {
                 Ok(Some(message)) => message,
                 Ok(None) => {
-                    if self.request_open {
+                    if self.has_uncommitted_audio {
                         self.closed = true;
                         return Ok(Frame::Control(Control::Closed));
                     }
@@ -364,7 +384,7 @@ impl HostTransport for DashscopeAsrTransport {
                 }
                 Err(TransportError::Timeout) => return Err(TransportError::Timeout),
                 Err(error) => {
-                    if !self.request_open {
+                    if !self.has_uncommitted_audio {
                         self.drop_socket();
                         return Err(TransportError::Timeout);
                     }
@@ -387,7 +407,7 @@ impl HostTransport for DashscopeAsrTransport {
                     }
                 }
                 Message::Close(_) => {
-                    if self.request_open {
+                    if self.has_uncommitted_audio {
                         self.closed = true;
                         return Ok(Frame::Control(Control::Closed));
                     }
@@ -451,6 +471,8 @@ fn run_task_payload(task_id: &str, model: &str, language: &str) -> String {
     let mut parameters = serde_json::json!({
         "format": "pcm",
         "sample_rate": SAMPLE_RATE,
+        "semantic_punctuation_enabled": false,
+        "max_sentence_silence": DEFAULT_MAX_SENTENCE_SILENCE_MS,
     });
     if !language.eq_ignore_ascii_case("auto") && !language.trim().is_empty() {
         parameters["language_hints"] = serde_json::json!([language]);
@@ -561,73 +583,5 @@ fn parse_server_event(raw: &str) -> ServerEvent {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn dashscope_asr_run_task_and_finish_task_payloads_match_duplex_protocol() {
-        let run: serde_json::Value =
-            serde_json::from_str(&run_task_payload("t-1", "paraformer-realtime-v2", "zh"))
-                .expect("合法 JSON");
-        assert_eq!(run["header"]["action"], "run-task");
-        assert_eq!(run["header"]["task_id"], "t-1");
-        assert_eq!(run["header"]["streaming"], "duplex");
-        assert_eq!(run["payload"]["model"], "paraformer-realtime-v2");
-        assert_eq!(run["payload"]["parameters"]["sample_rate"], 16_000);
-        assert_eq!(run["payload"]["parameters"]["language_hints"][0], "zh");
-
-        let finish: serde_json::Value =
-            serde_json::from_str(&finish_task_payload("t-1")).expect("合法 JSON");
-        assert_eq!(finish["header"]["action"], "finish-task");
-        assert_eq!(finish["header"]["task_id"], "t-1");
-        assert_eq!(finish["header"]["streaming"], "duplex");
-    }
-
-    #[test]
-    fn dashscope_asr_decodes_partial_final_and_failure_events() {
-        assert_eq!(
-            parse_server_event(r#"{"header":{"event":"task-started"}}"#),
-            ServerEvent::TaskStarted
-        );
-        assert_eq!(
-            parse_server_event(
-                r#"{"header":{"event":"result-generated"},"payload":{"output":{"sentence":{"text":"你好","sentence_end":false,"begin_time":100,"end_time":300}}}}"#
-            ),
-            ServerEvent::Sentence {
-                text: "你好".to_owned(),
-                is_final: false,
-                begin_ms: 100,
-                end_ms: 300,
-            }
-        );
-        assert_eq!(
-            parse_server_event(
-                r#"{"header":{"event":"result-generated"},"payload":{"output":{"sentence":{"text":"你好世界","sentence_end":true,"begin_time":100,"end_time":900}}}}"#
-            ),
-            ServerEvent::Sentence {
-                text: "你好世界".to_owned(),
-                is_final: true,
-                begin_ms: 100,
-                end_ms: 900,
-            }
-        );
-        assert_eq!(
-            parse_server_event(
-                r#"{"header":{"event":"task-failed","error_code":"InvalidApiKey","error_message":"invalid key"}}"#
-            ),
-            ServerEvent::TaskFailed("asr_InvalidApiKey".to_owned())
-        );
-    }
-
-    #[test]
-    fn dashscope_asr_handshake_attaches_bearer_authorization() {
-        let req = build_handshake_request(DEFAULT_DASHSCOPE_ASR_ENDPOINT, "secret-token")
-            .expect("构造握手请求成功");
-        assert_eq!(
-            req.headers()
-                .get(AUTHORIZATION)
-                .and_then(|v| v.to_str().ok()),
-            Some("bearer secret-token")
-        );
-    }
-}
+#[path = "voice_asr_dashscope_tests.rs"]
+mod tests;

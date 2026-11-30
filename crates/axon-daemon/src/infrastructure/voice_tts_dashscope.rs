@@ -141,14 +141,14 @@ pub(super) async fn synth_wav(cfg: &DashscopeTtsConfig, text: &str) -> Result<Ve
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum EventKind {
+pub(super) enum EventKind {
     Started,
     Finished,
     Failed,
     Other,
 }
 
-fn parse_event_kind(raw: &str) -> EventKind {
+pub(super) fn parse_event_kind(raw: &str) -> EventKind {
     let Ok(value) = serde_json::from_str::<serde_json::Value>(raw) else {
         return EventKind::Other;
     };
@@ -190,7 +190,7 @@ async fn await_task_started(
     }
 }
 
-fn build_request(
+pub(super) fn build_request(
     cfg: &DashscopeTtsConfig,
 ) -> Result<tokio_tungstenite::tungstenite::handshake::client::Request, TtsError> {
     let mut request = cfg
@@ -204,7 +204,7 @@ fn build_request(
     Ok(request)
 }
 
-fn run_task_payload(task_id: &str, cfg: &DashscopeTtsConfig) -> String {
+pub(super) fn run_task_payload(task_id: &str, cfg: &DashscopeTtsConfig) -> String {
     serde_json::json!({
         "header": {
             "action": "run-task",
@@ -229,7 +229,7 @@ fn run_task_payload(task_id: &str, cfg: &DashscopeTtsConfig) -> String {
     .to_string()
 }
 
-fn continue_task_payload(task_id: &str, text: &str) -> String {
+pub(super) fn continue_task_payload(task_id: &str, text: &str) -> String {
     serde_json::json!({
         "header": {
             "action": "continue-task",
@@ -245,7 +245,7 @@ fn continue_task_payload(task_id: &str, text: &str) -> String {
     .to_string()
 }
 
-fn finish_task_payload(task_id: &str) -> String {
+pub(super) fn finish_task_payload(task_id: &str) -> String {
     serde_json::json!({
         "header": {
             "action": "finish-task",

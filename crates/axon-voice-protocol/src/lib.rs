@@ -9,12 +9,12 @@ pub mod control;
 pub mod frame;
 
 pub use control::{
-    Cancel, Control, CueSpeak, CueStatus, ErrorDetail, ErrorMsg, Final, Heartbeat, Hello, Partial,
-    Ready, SessionEnd, SessionStart, Speak, UtteranceEnd, Warm, Warmup,
+    AudioEnd, Cancel, Control, CueSpeak, CueStatus, ErrorDetail, ErrorMsg, Final, Heartbeat, Hello,
+    Partial, Ready, SessionEnd, SessionStart, Speak, SpeakFinish, UtteranceEnd, Warm, Warmup,
 };
 pub use frame::{
-    Frame, FrameError, decode_frame, encode_audio_in, encode_audio_out, encode_cue_audio,
-    read_frame, write_bytes, write_frame,
+    Frame, FrameError, decode_audio_in_slice, decode_frame, encode_audio_in, encode_audio_in_into,
+    encode_audio_out, encode_cue_audio, read_frame, write_bytes, write_frame,
 };
 
 /// 协议版本，固定 1。
@@ -52,6 +52,10 @@ pub mod type_name {
     pub const FINAL: &str = "final";
     /// 合成播报。
     pub const SPEAK: &str = "speak";
+    /// 结束本轮文本下发（等待 TTS 流自然合成完毕）。
+    pub const SPEAK_FINISH: &str = "speakFinish";
+    /// 本轮音频已全部产出完毕。
+    pub const AUDIO_END: &str = "audioEnd";
     /// 合成 cue。
     pub const CUE_SPEAK: &str = "cueSpeak";
     /// cue 缓存状态。

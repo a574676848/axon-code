@@ -43,19 +43,19 @@ const EVENT_START_CONNECTION: i32 = 1;
 /// 上行事件：结束连接。
 const EVENT_FINISH_CONNECTION: i32 = 2;
 /// 下行事件：连接就绪。
-const EVENT_CONNECTION_STARTED: i32 = 50;
+pub(super) const EVENT_CONNECTION_STARTED: i32 = 50;
 /// 下行事件：连接失败。
-const EVENT_CONNECTION_FAILED: i32 = 51;
+pub(super) const EVENT_CONNECTION_FAILED: i32 = 51;
 /// 上行事件：开启合成会话。
 const EVENT_START_SESSION: i32 = 100;
 /// 上行事件：结束合成会话。
 const EVENT_FINISH_SESSION: i32 = 102;
 /// 下行事件：会话就绪。
-const EVENT_SESSION_STARTED: i32 = 150;
+pub(super) const EVENT_SESSION_STARTED: i32 = 150;
 /// 下行事件：会话完成。
-const EVENT_SESSION_FINISHED: i32 = 152;
+pub(super) const EVENT_SESSION_FINISHED: i32 = 152;
 /// 下行事件：会话失败。
-const EVENT_SESSION_FAILED: i32 = 153;
+pub(super) const EVENT_SESSION_FAILED: i32 = 153;
 /// 上行事件：推送待合成文本任务。
 const EVENT_TASK_REQUEST: i32 = 200;
 
@@ -247,7 +247,7 @@ async fn await_event(
 
 /// 一帧服务端消息的归类。
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum ServerFrame {
+pub(super) enum ServerFrame {
     /// 音频分片。
     Audio(Vec<u8>),
     /// 带事件号的 JSON 帧。
@@ -282,15 +282,15 @@ fn session_frame(event: i32, session_id: &str, payload: &[u8]) -> Vec<u8> {
     frame
 }
 
-fn start_connection_frame() -> Vec<u8> {
+pub(super) fn start_connection_frame() -> Vec<u8> {
     connection_frame(EVENT_START_CONNECTION, b"{}")
 }
 
-fn finish_connection_frame() -> Vec<u8> {
+pub(super) fn finish_connection_frame() -> Vec<u8> {
     connection_frame(EVENT_FINISH_CONNECTION, b"{}")
 }
 
-fn start_session_frame(session_id: &str, speaker: &str, speech_rate: i32) -> Vec<u8> {
+pub(super) fn start_session_frame(session_id: &str, speaker: &str, speech_rate: i32) -> Vec<u8> {
     let mut audio_params = serde_json::json!({
         "format": "pcm",
         "sample_rate": SAMPLE_RATE,
@@ -311,7 +311,7 @@ fn start_session_frame(session_id: &str, speaker: &str, speech_rate: i32) -> Vec
     session_frame(EVENT_START_SESSION, session_id, payload.as_bytes())
 }
 
-fn task_request_frame(session_id: &str, text: &str) -> Vec<u8> {
+pub(super) fn task_request_frame(session_id: &str, text: &str) -> Vec<u8> {
     let payload = serde_json::json!({
         "user": { "uid": "axon" },
         "event": EVENT_TASK_REQUEST,
@@ -324,12 +324,12 @@ fn task_request_frame(session_id: &str, text: &str) -> Vec<u8> {
     session_frame(EVENT_TASK_REQUEST, session_id, payload.as_bytes())
 }
 
-fn finish_session_frame(session_id: &str) -> Vec<u8> {
+pub(super) fn finish_session_frame(session_id: &str) -> Vec<u8> {
     session_frame(EVENT_FINISH_SESSION, session_id, b"{}")
 }
 
 /// 解析一帧服务端消息；字段不足时按「其它」处理，不 panic。
-fn parse_frame(frame: &[u8]) -> ServerFrame {
+pub(super) fn parse_frame(frame: &[u8]) -> ServerFrame {
     if frame.len() < 4 {
         return ServerFrame::Other;
     }
@@ -448,7 +448,7 @@ fn repair_wav(mut wav: Vec<u8>) -> Vec<u8> {
 }
 
 /// 构造握手请求。
-fn build_request(
+pub(super) fn build_request(
     cfg: &VolcTtsConfig,
 ) -> Result<tokio_tungstenite::tungstenite::handshake::client::Request, TtsError> {
     let mut request = cfg

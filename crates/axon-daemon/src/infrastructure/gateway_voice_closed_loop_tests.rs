@@ -8,10 +8,11 @@ use super::gateway_voice_worker::{BoxedTransport, HostLauncher};
 use super::test_support::{RecordingIngress, TEST_AUTH_TOKEN, TestServer, get, request};
 use crate::infrastructure::gateway_kernel::GatewayEvent;
 use axon_voice_bridge::axon_voice_protocol::{
-    Control, Final, Frame, Heartbeat, Warm, decode_frame,
+    AudioEnd, Control, Final, Frame, Heartbeat, Warm, decode_frame,
 };
 use axon_voice_bridge::{HostTransport, TransportError};
 use futures_util::{SinkExt, StreamExt};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio_tungstenite::tungstenite::Message;
@@ -23,6 +24,7 @@ type Socket =
 /// 进程内脚本宿主：收到控制帧就按脚本回帧，并把控制帧留给断言。
 struct ScriptedHost {
     controls: Arc<Mutex<Vec<Control>>>,
+    next_seq: AtomicU32,
     reply_tx: std::sync::mpsc::Sender<Frame>,
     replies: std::sync::mpsc::Receiver<Frame>,
 }
@@ -58,6 +60,16 @@ impl HostTransport for ScriptedHost {
                 seq: speak.seq,
                 audio: vec![0x11, u8::try_from(speak.seq).unwrap_or(0), 0x22, 0x33],
             }),
+            Control::SpeakFinish(finish) => {
+                self.reply(Frame::Control(Control::AudioEnd(AudioEnd {
+                    epoch: finish.epoch,
+                })));
+            }
+            Control::CueSpeak(cue) => self.reply(Frame::CueAudio {
+                cue_id: cue.cue_id,
+                seq: 1,
+                audio: vec![0x44, 0x55, 0x66, 0x77],
+            }),
             Control::Close => self.reply(Frame::Control(Control::Closed)),
             _ => {}
         }
@@ -68,8 +80,9 @@ impl HostTransport for ScriptedHost {
         let frame =
             decode_frame(bytes).map_err(|error| TransportError::Write(error.to_string()))?;
         if matches!(frame, Frame::AudioIn(_)) {
+            let seq = self.next_seq.fetch_add(1, Ordering::Relaxed);
             self.reply(Frame::Control(Control::Final(Final {
-                utterance_seq: 1,
+                utterance_seq: seq,
                 text: "打开设置。".to_owned(),
                 start_ms: 0,
                 end_ms: 10,
@@ -113,6 +126,7 @@ fn scripted_host() -> (HostLauncher, Arc<Mutex<Vec<Control>>>) {
         let (reply_tx, replies) = std::sync::mpsc::channel();
         Ok(Box::new(ScriptedHost {
             controls: Arc::clone(&captured),
+            next_seq: AtomicU32::new(1),
             reply_tx,
             replies,
         }) as BoxedTransport)
@@ -251,13 +265,17 @@ async fn push_final(socket: &mut Socket) -> serde_json::Value {
 }
 
 async fn wait_subscriber(egress: &Arc<super::test_support::ScriptedEgress>) {
+    wait_subscribers(egress, 1).await;
+}
+
+async fn wait_subscribers(egress: &Arc<super::test_support::ScriptedEgress>, wanted: usize) {
     for _ in 0..200 {
-        if egress.subscriber_count() > 0 {
+        if egress.subscriber_count() >= wanted {
             return;
         }
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
-    panic!("订阅线程未就绪");
+    panic!("订阅线程未就绪（期望 >= {wanted}）");
 }
 
 async fn wait_speak(controls: &Arc<Mutex<Vec<Control>>>) -> Control {
@@ -488,5 +506,108 @@ fn tts_disabled_submits_without_speaking_but_keeps_lifecycle() {
         .await;
         let state = next_json_type(&mut socket, "state").await;
         assert_eq!(state["phase"], "listening");
+    });
+}
+
+#[test]
+fn non_streaming_turn_delivers_all_tts_audio_before_stop_audio() {
+    let (launcher, _controls) = scripted_host();
+    let (server, egress) = TestServer::start_scripted(
+        RecordingIngress::idle(),
+        test_timeouts(Duration::from_secs(2)),
+        launcher,
+    );
+    let runtime = runtime();
+    runtime.block_on(async move {
+        let mut socket = open_session(&server, true).await;
+        let _turn = push_final(&mut socket).await;
+        wait_subscriber(&egress).await;
+
+        // 无增量直接给 turn_completed：必须先下发 0x02 音频再收到 AudioEnd 触发 stopAudio。
+        egress.push(turn_completed("第一句完成。第二句完成。"));
+        let audio = next_audio(&mut socket).await;
+        assert_eq!(audio[0], 0x02);
+        let stop = next_json_type(&mut socket, "stopAudio").await;
+        assert_eq!(stop["epoch"], 1);
+        assert_eq!(stop["reason"], "turn_end");
+    });
+}
+
+#[test]
+fn multi_turn_continuous_conversation_advances_epoch_and_keeps_session_alive() {
+    let (launcher, _controls) = scripted_host();
+    let (server, egress) = TestServer::start_scripted(
+        RecordingIngress::idle(),
+        test_timeouts(Duration::from_secs(2)),
+        launcher,
+    );
+    let runtime = runtime();
+    runtime.block_on(async move {
+        let mut socket = open_session(&server, true).await;
+
+        // 第 1 轮
+        let turn1 = push_final(&mut socket).await;
+        assert_eq!(turn1["epoch"], 1);
+        wait_subscriber(&egress).await;
+        egress.push(wire_delta("第一轮回复。"));
+        let _ = next_audio(&mut socket).await;
+        egress.push(turn_completed("第一轮回复。"));
+        let stop1 = next_json_type(&mut socket, "stopAudio").await;
+        assert_eq!(stop1["epoch"], 1);
+        send_json(
+            &mut socket,
+            serde_json::json!({"type": "playbackDrained", "epoch": 1}),
+        )
+        .await;
+        let back = next_json_type(&mut socket, "state").await;
+        assert_eq!(back["phase"], "listening");
+
+        // 第 2 轮：同一会话不断线、epoch 升至 2
+        let turn2 = push_final(&mut socket).await;
+        assert_eq!(turn2["epoch"], 2);
+        wait_subscribers(&egress, 2).await;
+        egress.push(wire_delta("第二轮回复。"));
+        let audio2 = next_audio(&mut socket).await;
+        assert_eq!(u32::from_be_bytes(audio2[1..5].try_into().unwrap()), 2);
+        egress.push(turn_completed("第二轮回复。"));
+        let stop2 = next_json_type(&mut socket, "stopAudio").await;
+        assert_eq!(stop2["epoch"], 2);
+    });
+}
+
+#[test]
+fn slow_tool_call_emits_cue_audio_before_assistant_speech() {
+    let (launcher, _controls) = scripted_host();
+    let (server, egress) = TestServer::start_scripted(
+        RecordingIngress::idle(),
+        test_timeouts(Duration::from_secs(2)),
+        launcher,
+    );
+    let runtime = runtime();
+    runtime.block_on(async move {
+        let mut socket = open_session(&server, true).await;
+        let _turn = push_final(&mut socket).await;
+        wait_subscriber(&egress).await;
+
+        // 推送一次 toolCall：600 ms 无正文即触发 cue 音频下发。
+        egress.push(GatewayEvent {
+            event_type: "wire_event".to_owned(),
+            payload_json: serde_json::json!({
+                "kind": {"type": "toolCall", "payload": {"name": "shell"}}
+            })
+            .to_string(),
+            cursor: None,
+            replay: false,
+        });
+        let cue_audio = next_audio(&mut socket).await;
+        assert_eq!(cue_audio[0], 0x02);
+        let seq = u32::from_be_bytes(cue_audio[5..9].try_into().unwrap());
+        assert_ne!(seq & 0x8000_0000, 0, "cue 音频应带高位标识位");
+        assert_eq!(&cue_audio[9..], &[0x44, 0x55, 0x66, 0x77]);
+
+        egress.push(wire_delta("查询好了。"));
+        let speech = next_audio(&mut socket).await;
+        assert_eq!(&speech[9..], &[0x11, 1, 0x22, 0x33]);
+        assert_eq!(status_metrics(&server)["cuesEmitted"], 1);
     });
 }

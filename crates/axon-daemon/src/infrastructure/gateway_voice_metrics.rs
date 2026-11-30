@@ -94,6 +94,10 @@ pub(crate) struct VoiceMetrics {
     queue_depth: AtomicU64,
     dropped_frames: AtomicU64,
     dropped_bytes: AtomicU64,
+    downlink_dropped_frames: AtomicU64,
+    downlink_dropped_bytes: AtomicU64,
+    cues_emitted: AtomicU64,
+    tts_warmup_ms: AtomicU64,
     rtf_milli: AtomicU64,
     audio_flushed: AtomicU64,
     drain_timeouts: AtomicU64,
@@ -126,6 +130,21 @@ impl VoiceMetrics {
     pub(crate) fn record_drop(&self, frames: u64, bytes: u64) {
         self.dropped_frames.fetch_add(frames, Ordering::Relaxed);
         self.dropped_bytes.fetch_add(bytes, Ordering::Relaxed);
+    }
+
+    pub(crate) fn record_downlink_drop(&self, frames: u64, bytes: u64) {
+        self.downlink_dropped_frames
+            .fetch_add(frames, Ordering::Relaxed);
+        self.downlink_dropped_bytes
+            .fetch_add(bytes, Ordering::Relaxed);
+    }
+
+    pub(crate) fn record_cue_emitted(&self) {
+        self.cues_emitted.fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub(crate) fn set_tts_warmup_ms(&self, ms: u64) {
+        self.tts_warmup_ms.store(ms.max(1), Ordering::Relaxed);
     }
 
     pub(crate) fn set_rtf(&self, rtf: f64) {
@@ -162,12 +181,17 @@ impl VoiceMetrics {
 
     pub(crate) fn snapshot(&self) -> serde_json::Value {
         let rtf = self.rtf_milli.load(Ordering::Relaxed);
+        let tts_warmup = self.tts_warmup_ms.load(Ordering::Relaxed);
         serde_json::json!({
             "sessionsStarted": self.sessions_started.load(Ordering::Relaxed),
             "sessionsActive": self.sessions_active.load(Ordering::Relaxed),
             "queueDepth": self.queue_depth.load(Ordering::Relaxed),
             "droppedFrames": self.dropped_frames.load(Ordering::Relaxed),
             "droppedBytes": self.dropped_bytes.load(Ordering::Relaxed),
+            "downlinkDroppedFrames": self.downlink_dropped_frames.load(Ordering::Relaxed),
+            "downlinkDroppedBytes": self.downlink_dropped_bytes.load(Ordering::Relaxed),
+            "cuesEmitted": self.cues_emitted.load(Ordering::Relaxed),
+            "ttsWarmupMs": (tts_warmup > 0).then_some(tts_warmup),
             "audioFlushed": self.audio_flushed.load(Ordering::Relaxed),
             "playbackDrainsTimedOut": self.drain_timeouts.load(Ordering::Relaxed),
             "rtfP50": (rtf > 0).then(|| rtf as f64 / 1_000.0),
@@ -187,6 +211,9 @@ mod tests {
         let metrics = VoiceMetrics::default();
         metrics.session_started();
         metrics.record_drop(2, 4_800);
+        metrics.record_downlink_drop(1, 6_400);
+        metrics.record_cue_emitted();
+        metrics.set_tts_warmup_ms(42);
         metrics.set_rtf(0.0913);
         metrics.record_error("backpressure");
         metrics.record_audio_flushed();
@@ -197,6 +224,10 @@ mod tests {
         assert_eq!(value["sessionsActive"], 1);
         assert_eq!(value["droppedFrames"], 2);
         assert_eq!(value["droppedBytes"], 4_800);
+        assert_eq!(value["downlinkDroppedFrames"], 1);
+        assert_eq!(value["downlinkDroppedBytes"], 6_400);
+        assert_eq!(value["cuesEmitted"], 1);
+        assert_eq!(value["ttsWarmupMs"], 42);
         assert_eq!(value["lastError"], "backpressure");
         assert_eq!(value["audioFlushed"], 1);
         assert_eq!(value["playbackDrainsTimedOut"], 1);

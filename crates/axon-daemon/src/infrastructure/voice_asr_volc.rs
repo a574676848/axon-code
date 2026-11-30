@@ -14,16 +14,17 @@
 
 use std::collections::VecDeque;
 use std::io::Read as _;
-use std::io::Write as _;
 use std::time::{Duration, Instant};
 
+#[path = "voice_asr_volc_codec.rs"]
+mod codec;
+use codec::*;
+
 use axon_voice_bridge::axon_voice_protocol::{
-    Control, ErrorMsg, Final, Frame, Partial, Warm, decode_frame,
+    Control, ErrorMsg, Final, Frame, Partial, Warm, decode_audio_in_slice,
 };
 use axon_voice_bridge::{HostTransport, TransportError};
-use flate2::Compression;
 use flate2::read::GzDecoder;
-use flate2::write::GzEncoder;
 use futures_util::{SinkExt, StreamExt};
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::http::HeaderValue;
@@ -44,37 +45,10 @@ pub(super) const DEFAULT_ASR_LANGUAGE: &str = "zh";
 
 /// 建连超时：与预热合同值一致。
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+/// 服务端 VAD 静音判停窗口（ms）：停顿超过该值即自动定稿，支撑免提连续对话。
+const DEFAULT_END_WINDOW_MS: u32 = 800;
 /// 首帧占用的序号；音频从它加一开始。
 const FIRST_AUDIO_SEQ: i32 = 2;
-
-/// 协议版本 1。
-const PROTOCOL_VERSION: u8 = 0b0001;
-/// 固定 4 字节头。
-const HEADER_SIZE: u8 = 0b0001;
-/// 完整客户端请求。
-const MT_FULL_REQUEST: u8 = 0b0001;
-/// 仅音频请求。
-const MT_AUDIO_ONLY: u8 = 0b0010;
-/// 服务端完整响应。
-const MT_SERVER_RESPONSE: u8 = 0b1001;
-/// 服务端确认。
-const MT_SERVER_ACK: u8 = 0b1011;
-/// 服务端错误。
-const MT_SERVER_ERROR: u8 = 0b1111;
-/// 带正序号。
-const FLAG_POSITIVE_SEQ: u8 = 0b0001;
-/// 末帧且不带序号。
-const FLAG_LAST_NO_SEQ: u8 = 0b0010;
-/// 末帧且带序号。
-const FLAG_LAST_WITH_SEQ: u8 = 0b0011;
-/// JSON 序列化。
-const SERIALIZATION_JSON: u8 = 0b0001;
-/// 不序列化（音频体）。
-const SERIALIZATION_NONE: u8 = 0b0000;
-/// gzip 压缩。
-const COMPRESSION_GZIP: u8 = 0b0001;
-/// 不压缩。
-const COMPRESSION_NONE: u8 = 0b0000;
 
 /// 附加头：凭据。
 const HEADER_API_KEY: HeaderName = HeaderName::from_static("x-api-key");
@@ -144,12 +118,22 @@ pub(super) struct VolcAsrTransport {
     config: VolcAsrConfig,
     /// 当前连接；两句之间为空，下一句开头再连。
     socket: Option<Socket>,
-    /// 待交付给上层的本地帧（预热回执等）。
+    /// 待交付给上层的本地帧（预热回执、连续定稿等）。
     pending: VecDeque<Frame>,
     /// 下一个音频帧序号。
     next_seq: i32,
-    /// 当前句序号，`final` 回填用。
-    utterance_seq: u32,
+    /// 下一句定稿序号（会话内从 1 单调递增）。
+    next_utterance_seq: u32,
+    /// 显式 `UtteranceEnd` 指定的句序号。
+    pending_stop_seq: Option<u32>,
+    /// 当前 WS 请求内已按 `definite: true` 定稿的分句数。
+    committed_utterances: usize,
+    /// 最近一次发出的中间文本，用于去重。
+    last_partial: String,
+    /// 上一次未定稿前是否推送过上行音频（区分静默断连与说完中断）。
+    has_uncommitted_audio: bool,
+    /// 上行二进制帧预分配复用缓冲区。
+    frame_buf: Vec<u8>,
     /// 首帧要带的语言，来自 `SessionStart`。
     language: String,
     /// 当前是否有未收尾的请求（已发首帧、未发末帧）。
@@ -175,7 +159,12 @@ impl VolcAsrTransport {
             socket: None,
             pending: VecDeque::new(),
             next_seq: FIRST_AUDIO_SEQ,
-            utterance_seq: 0,
+            next_utterance_seq: 1,
+            pending_stop_seq: None,
+            committed_utterances: 0,
+            last_partial: String::new(),
+            has_uncommitted_audio: false,
+            frame_buf: Vec::with_capacity(4096),
             language: config.language.clone(),
             request_open: false,
             closed: false,
@@ -222,16 +211,27 @@ impl VolcAsrTransport {
             self.connect()?;
         }
         self.next_seq = FIRST_AUDIO_SEQ;
+        self.committed_utterances = 0;
+        self.last_partial.clear();
         let language = self.language.clone();
         self.send_full_request(&language)?;
         self.request_open = true;
         Ok(())
     }
 
-    /// 退役当前连接：一次 `nostream` 请求到此为止，下一句重新建连。
+    fn alloc_seq(&mut self) -> u32 {
+        let seq = self.next_utterance_seq;
+        self.next_utterance_seq = self.next_utterance_seq.saturating_add(1);
+        seq
+    }
+
+    /// 退役当前连接：一次请求到此为止，下一句按需重新建连。
     fn retire_socket(&mut self) {
         self.socket = None;
         self.request_open = false;
+        self.committed_utterances = 0;
+        self.last_partial.clear();
+        self.has_uncommitted_audio = false;
     }
 
     /// 读一帧服务端消息；`Ok(None)` 表示对端正常关流。
@@ -259,7 +259,7 @@ impl VolcAsrTransport {
         }
     }
 
-    /// 发送首帧：语言、音频参数与结果形态都在这里定死。
+    /// 发送首帧：语言、音频参数、VAD 断句窗口与结果形态都在这里配置。
     fn send_full_request(&mut self, language: &str) -> Result<(), TransportError> {
         let mut request = serde_json::json!({
             "model_name": "bigmodel",
@@ -267,6 +267,7 @@ impl VolcAsrTransport {
             "enable_punc": true,
             "enable_ddc": true,
             "show_utterances": true,
+            "end_window_size": DEFAULT_END_WINDOW_MS,
             "result_type": "full",
         });
         if !language.eq_ignore_ascii_case("auto") && !language.trim().is_empty() {
@@ -297,7 +298,14 @@ impl VolcAsrTransport {
         // 末帧用负序号标记，与服务端约定一致。
         let seq = if last { -self.next_seq } else { self.next_seq };
         self.next_seq = self.next_seq.saturating_add(1);
-        self.send_binary(audio_frame(pcm, seq, last)?)
+        let mut buf = std::mem::take(&mut self.frame_buf);
+        let res = audio_frame_into(&mut buf, pcm, seq, last);
+        let send_res = match res {
+            Ok(()) => self.send_binary_slice(&buf),
+            Err(error) => Err(error),
+        };
+        self.frame_buf = buf;
+        send_res
     }
 
     fn send_binary(&mut self, bytes: Vec<u8>) -> Result<(), TransportError> {
@@ -307,6 +315,16 @@ impl VolcAsrTransport {
         let runtime = &self.runtime;
         runtime
             .block_on(socket.send(Message::Binary(bytes.into())))
+            .map_err(|error| TransportError::Write(format!("识别上行失败：{error}")))
+    }
+
+    fn send_binary_slice(&mut self, bytes: &[u8]) -> Result<(), TransportError> {
+        let Some(socket) = self.socket.as_mut() else {
+            return Err(TransportError::Closed);
+        };
+        let payload = tokio_tungstenite::tungstenite::Bytes::copy_from_slice(bytes);
+        self.runtime
+            .block_on(socket.send(Message::Binary(payload)))
             .map_err(|error| TransportError::Write(format!("识别上行失败：{error}")))
     }
 
@@ -364,34 +382,114 @@ impl VolcAsrTransport {
             Err(_) => return Ok(None),
         };
         let is_last = matches!(flags, FLAG_LAST_NO_SEQ | FLAG_LAST_WITH_SEQ);
-        let text = value
-            .get("result")
-            .and_then(|result| result.get("text"))
-            .and_then(|text| text.as_str())
-            .map(str::trim)
-            .unwrap_or_default()
-            .to_owned();
-        if text.is_empty() && !is_last {
-            return Ok(None);
+        self.ingest_server_json(&value, is_last);
+        Ok(self.pending.pop_front())
+    }
+
+    /// 消费服务端 JSON：`definite: true` 分句在流中立即定稿且保持长连；末帧按未提交残余兜底。
+    pub(super) fn ingest_server_json(&mut self, value: &serde_json::Value, is_last: bool) {
+        let utterances = value
+            .pointer("/result/utterances")
+            .and_then(serde_json::Value::as_array);
+        if !is_last {
+            if let Some(items) = utterances {
+                if self.committed_utterances > items.len() {
+                    self.committed_utterances = 0;
+                }
+                for item in items.iter().skip(self.committed_utterances) {
+                    if item.get("definite").and_then(serde_json::Value::as_bool) != Some(true) {
+                        break;
+                    }
+                    self.committed_utterances += 1;
+                    let text = item
+                        .get("text")
+                        .and_then(serde_json::Value::as_str)
+                        .map(str::trim)
+                        .unwrap_or_default();
+                    if text.is_empty() {
+                        continue;
+                    }
+                    let start_ms = item.get("start_time").and_then(|v| v.as_u64()).unwrap_or(0);
+                    let end_ms = item
+                        .get("end_time")
+                        .and_then(|v| v.as_u64())
+                        .unwrap_or(start_ms);
+                    let seq = self.alloc_seq();
+                    self.last_partial.clear();
+                    self.has_uncommitted_audio = false;
+                    self.pending.push_back(Frame::Control(Control::Final(Final {
+                        utterance_seq: seq,
+                        text: text.to_owned(),
+                        start_ms,
+                        end_ms,
+                        finalize_ms: end_ms,
+                    })));
+                }
+                let partial: String = items
+                    .iter()
+                    .skip(self.committed_utterances)
+                    .filter_map(|item| item.get("text").and_then(serde_json::Value::as_str))
+                    .map(str::trim)
+                    .filter(|t| !t.is_empty())
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                if !partial.is_empty() && partial != self.last_partial {
+                    self.last_partial = partial.clone();
+                    self.pending
+                        .push_back(Frame::Control(Control::Partial(Partial {
+                            utterance_seq: self.next_utterance_seq,
+                            text: partial,
+                        })));
+                }
+                return;
+            }
+            let text = result_text(value);
+            if !text.is_empty() && text != self.last_partial {
+                self.last_partial = text.clone();
+                self.pending
+                    .push_back(Frame::Control(Control::Partial(Partial {
+                        utterance_seq: self.next_utterance_seq,
+                        text,
+                    })));
+            }
+            return;
         }
-        if is_last {
-            let (start_ms, end_ms) = utterance_span(&value);
-            // 句序号沿用上层在 `UtteranceEnd` 里给的值：一请求一句，不自行递增。
-            let utterance_seq = self.utterance_seq;
-            // 结果已收完，服务端会关连接；主动退役，下一句重新建连。
-            self.retire_socket();
-            return Ok(Some(Frame::Control(Control::Final(Final {
+        let text = if let Some(items) = utterances {
+            if self.committed_utterances < items.len() {
+                items
+                    .iter()
+                    .skip(self.committed_utterances)
+                    .filter_map(|item| item.get("text").and_then(serde_json::Value::as_str))
+                    .map(str::trim)
+                    .filter(|t| !t.is_empty())
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            } else if self.committed_utterances == 0 {
+                result_text(value)
+            } else {
+                String::new()
+            }
+        } else if self.committed_utterances == 0 {
+            result_text(value)
+        } else {
+            String::new()
+        };
+        let (start_ms, end_ms) = utterance_span(value);
+        let should_emit = !text.is_empty() || self.committed_utterances == 0;
+        self.retire_socket();
+        if should_emit {
+            let utterance_seq = self
+                .pending_stop_seq
+                .take()
+                .unwrap_or_else(|| self.alloc_seq());
+            self.pending.push_back(Frame::Control(Control::Final(Final {
                 utterance_seq,
                 text,
                 start_ms,
                 end_ms,
                 finalize_ms: end_ms,
-            }))));
+            })));
         }
-        Ok(Some(Frame::Control(Control::Partial(Partial {
-            utterance_seq: self.utterance_seq,
-            text,
-        }))))
     }
 }
 
@@ -415,12 +513,16 @@ impl HostTransport for VolcAsrTransport {
                 if !start.lang.trim().is_empty() {
                     self.language = start.lang.clone();
                 }
-                self.utterance_seq = 0;
+                self.next_utterance_seq = 1;
+                self.pending_stop_seq = None;
+                self.has_uncommitted_audio = false;
                 // 会话一开始就发首帧：连接是 `open` 时建好的，中间不留空闲窗口。
                 self.begin_request()
             }
             Control::UtteranceEnd(end) => {
-                self.utterance_seq = end.utterance_seq;
+                self.pending_stop_seq = Some(end.utterance_seq);
+                self.next_utterance_seq = end.utterance_seq.saturating_add(1);
+                self.has_uncommitted_audio = false;
                 if !self.request_open {
                     return Ok(());
                 }
@@ -429,12 +531,13 @@ impl HostTransport for VolcAsrTransport {
                 self.request_open = false;
                 Ok(())
             }
-            Control::Cancel(_) => {
-                // 取消当前轮：能收尾就收尾，随后退役连接，等下一句重连。
-                if self.request_open {
+            Control::Cancel(cancel) => {
+                self.last_partial.clear();
+                self.has_uncommitted_audio = false;
+                if cancel.reason == "barge" && self.request_open {
                     self.send_audio(&[], true).ok();
+                    self.retire_socket();
                 }
-                self.retire_socket();
                 Ok(())
             }
             Control::Close => {
@@ -454,16 +557,17 @@ impl HostTransport for VolcAsrTransport {
         if self.closed {
             return Err(TransportError::Closed);
         }
-        let frame = decode_frame(bytes)
+        let pcm = decode_audio_in_slice(bytes)
             .map_err(|error| TransportError::Write(format!("管道帧非法：{error}")))?;
-        let Frame::AudioIn(pcm) = frame else {
-            return Err(TransportError::Write("识别只接受上行音频帧".to_owned()));
-        };
-        // 上一句已收尾时先开新请求：一次连接只服务一个请求。
+        if pcm.is_empty() {
+            return Ok(());
+        }
+        // 上一句已收尾时先开新请求：无感重连服务下一轮。
         if !self.request_open {
             self.begin_request()?;
         }
-        self.send_audio(&pcm, false)
+        self.has_uncommitted_audio = true;
+        self.send_audio(pcm, false)
     }
 
     fn recv(&mut self, timeout: Duration) -> Result<Frame, TransportError> {
@@ -482,8 +586,8 @@ impl HostTransport for VolcAsrTransport {
             let message = match self.next_message(remaining) {
                 Ok(Some(message)) => message,
                 Ok(None) => {
-                    // 服务端关连接：请求进行中属异常，两句之间属正常收尾。
-                    if self.request_open {
+                    // 仅当有未定稿音频进行中对端断开才判中断；静默间隙断开则退役等待下轮重连。
+                    if self.has_uncommitted_audio {
                         self.closed = true;
                         return Ok(Frame::Control(Control::Closed));
                     }
@@ -492,7 +596,7 @@ impl HostTransport for VolcAsrTransport {
                 }
                 Err(TransportError::Timeout) => return Err(TransportError::Timeout),
                 Err(error) => {
-                    if !self.request_open {
+                    if !self.has_uncommitted_audio {
                         self.retire_socket();
                         return Err(TransportError::Timeout);
                     }
@@ -507,7 +611,7 @@ impl HostTransport for VolcAsrTransport {
                     }
                 }
                 Message::Close(_) => {
-                    if self.request_open {
+                    if self.has_uncommitted_audio {
                         self.closed = true;
                         return Ok(Frame::Control(Control::Closed));
                     }
@@ -541,100 +645,6 @@ impl HostTransport for VolcAsrTransport {
         self.close_socket();
         self.closed = true;
     }
-}
-
-/// 构造 4 字节协议头。
-fn header(message_type: u8, flags: u8, serialization: u8, compression: u8) -> Vec<u8> {
-    vec![
-        (PROTOCOL_VERSION << 4) | HEADER_SIZE,
-        (message_type << 4) | flags,
-        (serialization << 4) | compression,
-        0x00,
-    ]
-}
-
-/// 组装一片上行音频帧。
-///
-/// 空载荷不能标 gzip：服务端会按标志去解压空 body，报 `ungzip payload: EOF`
-/// （`asr_45000000`）并拒绝整条请求。
-fn audio_frame(pcm: &[u8], seq: i32, last: bool) -> Result<Vec<u8>, TransportError> {
-    let (body, compression) = if pcm.is_empty() {
-        (Vec::new(), COMPRESSION_NONE)
-    } else {
-        (gzip(pcm)?, COMPRESSION_GZIP)
-    };
-    let flags = if last {
-        FLAG_LAST_WITH_SEQ
-    } else {
-        FLAG_POSITIVE_SEQ
-    };
-    let mut frame = header(MT_AUDIO_ONLY, flags, SERIALIZATION_NONE, compression);
-    frame.extend_from_slice(&seq.to_be_bytes());
-    frame.extend_from_slice(&(body.len() as u32).to_be_bytes());
-    frame.extend_from_slice(&body);
-    Ok(frame)
-}
-
-/// gzip 压缩。
-fn gzip(bytes: &[u8]) -> Result<Vec<u8>, TransportError> {
-    let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
-    encoder
-        .write_all(bytes)
-        .map_err(|error| TransportError::Write(format!("识别压缩失败：{error}")))?;
-    encoder
-        .finish()
-        .map_err(|error| TransportError::Write(format!("识别压缩收尾失败：{error}")))
-}
-
-fn read_u32(bytes: &[u8], offset: usize) -> Option<u32> {
-    let slice = bytes.get(offset..offset.checked_add(4)?)?;
-    Some(u32::from_be_bytes([slice[0], slice[1], slice[2], slice[3]]))
-}
-
-/// 读错误码与说明，尽力而为：解压失败时退回原始字节。
-fn read_error(bytes: &[u8], offset: usize, compression: u8) -> (u32, String) {
-    let Some(code) = read_u32(bytes, offset) else {
-        return (0, String::new());
-    };
-    let Some(size) = read_u32(bytes, offset + 4) else {
-        return (code, String::new());
-    };
-    let start = offset + 8;
-    let Some(body) = bytes.get(start..start.saturating_add(size as usize)) else {
-        return (code, String::new());
-    };
-    let raw = if compression == COMPRESSION_GZIP && !body.is_empty() {
-        let mut decoder = GzDecoder::new(body);
-        let mut out = Vec::new();
-        decoder
-            .read_to_end(&mut out)
-            .map_or_else(|_| body.to_vec(), |_| out)
-    } else {
-        body.to_vec()
-    };
-    (code, String::from_utf8_lossy(&raw).into_owned())
-}
-
-/// 取首句起点与末句终点；缺失时为 0。
-fn utterance_span(value: &serde_json::Value) -> (u64, u64) {
-    let Some(items) = value
-        .get("result")
-        .and_then(|result| result.get("utterances"))
-        .and_then(|items| items.as_array())
-    else {
-        return (0, 0);
-    };
-    let start = items
-        .first()
-        .and_then(|item| item.get("start_time"))
-        .and_then(serde_json::Value::as_u64)
-        .unwrap_or(0);
-    let end = items
-        .iter()
-        .rev()
-        .find_map(|item| item.get("end_time").and_then(serde_json::Value::as_u64))
-        .unwrap_or(start);
-    (start, end)
 }
 
 #[cfg(test)]

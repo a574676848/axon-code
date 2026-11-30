@@ -1,0 +1,283 @@
+//! 会话级双向流式 TTS 本地回环 WS 测试：验证多句复用、24k->16k 重采样、打断与 cue 缓存。
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
+
+use futures_util::{SinkExt, StreamExt};
+use tokio::net::TcpListener;
+use tokio_tungstenite::tungstenite::Message;
+
+use super::{TtsStreamEvent, TtsStreamHandle};
+use crate::infrastructure::gateway_http::{DashscopeTtsConfig, VoiceTtsConfig, VolcTtsConfig};
+
+fn volc_event_frame(message_type: u8, flags: u8, event: i32, payload: &[u8]) -> Vec<u8> {
+    let mut frame = vec![0x11, (message_type << 4) | flags, 0x10, 0x00];
+    frame.extend_from_slice(&event.to_be_bytes());
+    frame.extend_from_slice(&(payload.len() as u32).to_be_bytes());
+    frame.extend_from_slice(payload);
+    frame
+}
+
+fn volc_audio_frame(session_id: &str, pcm: &[u8]) -> Vec<u8> {
+    let mut frame = vec![0x11, 0xB4, 0x10, 0x00];
+    frame.extend_from_slice(&352i32.to_be_bytes());
+    frame.extend_from_slice(&(session_id.len() as u32).to_be_bytes());
+    frame.extend_from_slice(session_id.as_bytes());
+    frame.extend_from_slice(&(pcm.len() as u32).to_be_bytes());
+    frame.extend_from_slice(pcm);
+    frame
+}
+
+fn parse_client_volc_event(frame: &[u8]) -> (i32, String) {
+    let event = i32::from_be_bytes(frame[4..8].try_into().unwrap());
+    if event == 1 || event == 2 {
+        return (event, String::new());
+    }
+    let sid_len = u32::from_be_bytes(frame[8..12].try_into().unwrap()) as usize;
+    let sid = String::from_utf8(frame[12..12 + sid_len].to_vec()).unwrap();
+    (event, sid)
+}
+
+#[test]
+fn volc_duplex_tts_reuses_warm_connection_streams_multiple_sentences_and_resamples() {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let conn_count = Arc::new(AtomicUsize::new(0));
+    let session_count = Arc::new(AtomicUsize::new(0));
+    let conn_count_srv = Arc::clone(&conn_count);
+    let session_count_srv = Arc::clone(&session_count);
+
+    let listener = rt.block_on(TcpListener::bind("127.0.0.1:0")).unwrap();
+    let addr = listener.local_addr().unwrap();
+
+    std::thread::spawn(move || {
+        rt.block_on(async move {
+            while let Ok((stream, _)) = listener.accept().await {
+                let conn_c = Arc::clone(&conn_count_srv);
+                let sess_c = Arc::clone(&session_count_srv);
+                conn_c.fetch_add(1, Ordering::SeqCst);
+                tokio::spawn(async move {
+                    let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
+                    while let Some(Ok(Message::Binary(bytes))) = ws.next().await {
+                        let (ev, sid) = parse_client_volc_event(&bytes);
+                        match ev {
+                            1 => {
+                                let _ = ws
+                                    .send(Message::Binary(
+                                        volc_event_frame(0x09, 0x04, 50, b"{}").into(),
+                                    ))
+                                    .await;
+                            }
+                            100 => {
+                                sess_c.fetch_add(1, Ordering::SeqCst);
+                                let _ = ws
+                                    .send(Message::Binary(
+                                        volc_event_frame(0x09, 0x04, 150, b"{}").into(),
+                                    ))
+                                    .await;
+                            }
+                            200 => {
+                                // 300 个 24 kHz 样本（600 B）-> 经重采样产出 200 个 16 kHz 样本（400 B）。
+                                let pcm_24k = vec![0x10u8; 600];
+                                let _ = ws
+                                    .send(Message::Binary(volc_audio_frame(&sid, &pcm_24k).into()))
+                                    .await;
+                            }
+                            102 => {
+                                let _ = ws
+                                    .send(Message::Binary(
+                                        volc_event_frame(0x09, 0x04, 152, b"{}").into(),
+                                    ))
+                                    .await;
+                            }
+                            2 => break,
+                            _ => {}
+                        }
+                    }
+                });
+            }
+        });
+    });
+
+    let cfg = VolcTtsConfig {
+        endpoint: format!("ws://{addr}/tts"),
+        api_key: "test-key".to_owned(),
+        resource_id: "seed-tts-2.0".to_owned(),
+        speaker: "speaker-1".to_owned(),
+        speech_rate: 0,
+    };
+    let handle = TtsStreamHandle::spawn(VoiceTtsConfig::Volc(cfg));
+    assert!(handle.warmup(Duration::from_secs(2)).is_ok());
+
+    // 第 1 轮：连发两句 + FinishTurn
+    handle.speak(1, "第一句。".to_owned());
+    handle.speak(1, "第二句。".to_owned());
+    handle.finish_turn(1);
+
+    let mut turn1_pcm = 0usize;
+    let mut got_end_1 = false;
+    while let Some(ev) = handle.recv_timeout(Duration::from_secs(2)) {
+        match ev {
+            TtsStreamEvent::Audio { epoch: 1, pcm, .. } => turn1_pcm += pcm.len(),
+            TtsStreamEvent::AudioEnd { epoch: 1 } => {
+                got_end_1 = true;
+                break;
+            }
+            _ => {}
+        }
+    }
+    assert!(got_end_1);
+    assert_eq!(
+        turn1_pcm, 800,
+        "两句共 1200 B 24kHz 必须重采样为 800 B 16kHz"
+    );
+
+    // 第 2 轮：复用同一热连接再说一句
+    handle.speak(2, "第二轮。".to_owned());
+    handle.finish_turn(2);
+    let mut turn2_pcm = 0usize;
+    let mut got_end_2 = false;
+    while let Some(ev) = handle.recv_timeout(Duration::from_secs(2)) {
+        match ev {
+            TtsStreamEvent::Audio { epoch: 2, pcm, .. } => turn2_pcm += pcm.len(),
+            TtsStreamEvent::AudioEnd { epoch: 2 } => {
+                got_end_2 = true;
+                break;
+            }
+            _ => {}
+        }
+    }
+    assert!(got_end_2);
+    assert_eq!(turn2_pcm, 400);
+    assert_eq!(conn_count.load(Ordering::SeqCst), 1, "两轮应复用单条热连接");
+    assert_eq!(session_count.load(Ordering::SeqCst), 2, "两轮各开一次会话");
+    handle.shutdown();
+}
+
+#[test]
+fn dashscope_duplex_tts_streams_audio_and_caches_cue() {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let task_count = Arc::new(AtomicUsize::new(0));
+    let task_count_srv = Arc::clone(&task_count);
+
+    let listener = rt.block_on(TcpListener::bind("127.0.0.1:0")).unwrap();
+    let addr = listener.local_addr().unwrap();
+
+    std::thread::spawn(move || {
+        rt.block_on(async move {
+            while let Ok((stream, _)) = listener.accept().await {
+                let task_c = Arc::clone(&task_count_srv);
+                tokio::spawn(async move {
+                    let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
+                    while let Some(Ok(Message::Text(raw))) = ws.next().await {
+                        let v: serde_json::Value = serde_json::from_str(&raw).unwrap();
+                        let action = v["header"]["action"].as_str().unwrap_or_default();
+                        let tid = v["header"]["task_id"].as_str().unwrap_or_default();
+                        match action {
+                            "run-task" => {
+                                task_c.fetch_add(1, Ordering::SeqCst);
+                                let _ = ws
+                                    .send(Message::Text(
+                                        serde_json::json!({
+                                            "header": {"event": "task-started", "task_id": tid}
+                                        })
+                                        .to_string()
+                                        .into(),
+                                    ))
+                                    .await;
+                            }
+                            "continue-task" => {
+                                let _ = ws.send(Message::Binary(vec![0x22u8; 300].into())).await;
+                            }
+                            "finish-task" => {
+                                let _ = ws
+                                    .send(Message::Text(
+                                        serde_json::json!({
+                                            "header": {"event": "task-finished", "task_id": tid}
+                                        })
+                                        .to_string()
+                                        .into(),
+                                    ))
+                                    .await;
+                                break;
+                            }
+                            _ => {}
+                        }
+                    }
+                });
+            }
+        });
+    });
+
+    let cfg = DashscopeTtsConfig::new(
+        format!("ws://{addr}/ds"),
+        "sk-ds",
+        "qwen-audio-3.1-tts-plus",
+        "Cherry",
+        0,
+    );
+    let handle = TtsStreamHandle::spawn(VoiceTtsConfig::Dashscope(cfg));
+    assert!(handle.warmup(Duration::from_secs(2)).is_ok());
+
+    // 两次同一 kind 的 cue：第一次走云端并缓存，第二次直接命中内存缓存。
+    handle.cue_speak(1, "thinking".to_owned(), "稍等，我处理一下".to_owned());
+    let mut got_status = false;
+    let mut cue1_bytes = 0usize;
+    while let Some(ev) = handle.recv_timeout(Duration::from_secs(2)) {
+        match ev {
+            TtsStreamEvent::CueStatus { cached } => {
+                assert_eq!(cached, 1);
+                got_status = true;
+            }
+            TtsStreamEvent::CueAudio { cue_id: 1, pcm, .. } => {
+                cue1_bytes += pcm.len();
+                break;
+            }
+            _ => {}
+        }
+    }
+    assert!(got_status);
+    assert_eq!(cue1_bytes, 200);
+
+    handle.cue_speak(2, "thinking".to_owned(), "稍等，我处理一下".to_owned());
+    let mut cue2_bytes = 0usize;
+    while let Some(ev) = handle.recv_timeout(Duration::from_secs(2)) {
+        if let TtsStreamEvent::CueAudio { cue_id: 2, pcm, .. } = ev {
+            cue2_bytes += pcm.len();
+            break;
+        }
+    }
+    assert_eq!(cue2_bytes, 200);
+    assert_eq!(
+        task_count.load(Ordering::SeqCst),
+        1,
+        "第二次同一 cue 必须命中内存缓存，不得再次建连合成"
+    );
+
+    // 正常两句对话 + Cancel 中断。
+    handle.speak(1, "你好。".to_owned());
+    handle.speak(1, "世界。".to_owned());
+    handle.finish_turn(1);
+    let mut pcm_bytes = 0usize;
+    let mut ended = false;
+    while let Some(ev) = handle.recv_timeout(Duration::from_secs(2)) {
+        match ev {
+            TtsStreamEvent::Audio { epoch: 1, pcm, .. } => pcm_bytes += pcm.len(),
+            TtsStreamEvent::AudioEnd { epoch: 1 } => {
+                ended = true;
+                break;
+            }
+            _ => {}
+        }
+    }
+    assert!(ended);
+    assert_eq!(pcm_bytes, 400);
+    handle.cancel();
+    handle.shutdown();
+}

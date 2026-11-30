@@ -272,10 +272,10 @@ export function useComposerVoice({
     void ipc.voiceCancel('client_close').catch(() => undefined);
   }, [settle]);
 
-  /** 播报中显式打断：停止当前播放，保持连续对话并立刻恢复麦克风上行。 */
+  /** 播报中显式打断：立即静音当前播放队列，保持连续对话并恢复麦克风上行。 */
   const interrupt = React.useCallback(() => {
     if (mode !== 'conversation' || !activeRef.current || phaseRef.current !== 'speaking') return;
-    playerRef.current?.stop({ drain: true });
+    playerRef.current?.stop({ drain: false });
     void ipc.voiceCancel('user_cancel').catch(() => undefined);
     setPartial('');
     setPhase('interrupted');
@@ -351,6 +351,7 @@ export function useComposerVoice({
         case 'turn': {
           if (mode !== 'conversation') break;
           clearFinalizeTimer();
+          playerRef.current?.reset();
           const interactionId = frame.interactionId ?? '';
           epochRef.current = typeof frame.epoch === 'number' ? frame.epoch : 0;
           const utterance = pendingFinal.current;
@@ -377,6 +378,7 @@ export function useComposerVoice({
           if (epoch > 0) drainEpoch.current = epoch;
           const player = playerRef.current;
           if (player === null) acknowledgeDrain();
+          else if (frame.reason === 'turn_end') player.endOfStream();
           else player.stop({ drain: true });
           break;
         }

@@ -22,8 +22,6 @@ const WORKER_TICK: Duration = Duration::from_millis(20);
 /// 上行采样率与单样本字节数：实测 RTF 的音频时长按这两个常量折算。
 const ASR_SAMPLE_RATE_HZ: f64 = 16_000.0;
 const ASR_BYTES_PER_SAMPLE: f64 = 2.0;
-/// 管道音频帧头：kind 1 字节 + 载荷长度 4 字节，不计入音频时长。
-const FRAME_HEADER_BYTES: usize = 5;
 /// 丢帧时最多每秒上报一次 `backpressure`，避免错误帧自己形成洪水。
 const BACKPRESSURE_REPORT_INTERVAL: Duration = Duration::from_secs(1);
 /// 连续超限的恢复间隔：超过这个时长没有新的丢帧才算恢复。
@@ -32,8 +30,8 @@ const OVERLOAD_RECOVERY_GAP: Duration = Duration::from_secs(2);
 /// 会话开始后要处理的命令。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Command {
-    /// 上行音频。
-    Audio(Vec<u8>),
+    /// 上行音频（零拷贝 `Bytes` 切片）。
+    Audio(axum::body::Bytes),
     /// 结束当前句。
     Stop(u32),
     /// 取消当前轮；参数是合同原因值。
@@ -47,6 +45,15 @@ pub(super) enum Command {
         /// 句序号。
         seq: u32,
         /// 朗读稿。
+        text: String,
+    },
+    /// 通知 TTS 本轮文本已结束，等待所有音频产出完毕。
+    FinishSpeak(u32),
+    /// 触发一次慢工具口语 `cue`。
+    CueSpeak {
+        cue_id: u32,
+        generation: u32,
+        kind: String,
         text: String,
     },
     /// 收线。
@@ -80,6 +87,40 @@ pub(super) enum VoiceOut {
         /// s16le 载荷。
         pcm: Vec<u8>,
     },
+    /// 本轮流式 TTS 音频已全部产出完毕。
+    AudioEnd {
+        /// 轮次。
+        epoch: u32,
+    },
+    /// 慢工具口语 `cue` 音频（16 kHz PCM）。
+    CueAudio { cue_id: u32, seq: u32, pcm: Vec<u8> },
+}
+
+/// 工作线程往 WS 会话的有界发送端（音频超载丢新帧记指标，控制帧保证送达）。
+#[derive(Clone)]
+pub(super) struct VoiceOutSender {
+    tx: tokio_mpsc::Sender<VoiceOut>,
+    metrics: Arc<VoiceMetrics>,
+}
+
+impl VoiceOutSender {
+    pub(super) fn new(tx: tokio_mpsc::Sender<VoiceOut>, metrics: Arc<VoiceMetrics>) -> Self {
+        Self { tx, metrics }
+    }
+
+    pub(super) fn send_audio(&self, out: VoiceOut) {
+        let bytes = match &out {
+            VoiceOut::Audio { pcm, .. } | VoiceOut::CueAudio { pcm, .. } => pcm.len() as u64,
+            _ => 0,
+        };
+        if self.tx.try_send(out).is_err() {
+            self.metrics.record_downlink_drop(1, bytes);
+        }
+    }
+
+    pub(super) fn send_control(&self, out: VoiceOut) {
+        let _ = self.tx.blocking_send(out);
+    }
 }
 
 /// 入队结果。
@@ -131,7 +172,7 @@ impl CommandQueue {
     }
 
     /// 推入一帧音频；满则丢最旧的一帧（不关连接）。
-    pub(super) fn push_audio(&self, bytes: Vec<u8>) -> PushOutcome {
+    pub(super) fn push_audio(&self, bytes: axum::body::Bytes) -> PushOutcome {
         let mut state = self.guard();
         let mut dropped = PushOutcome::Queued;
         // 容量只约束音频帧：控制命令必须能进来，绝不因为音频挤占而被丢弃。
@@ -224,7 +265,7 @@ impl VoiceWorker {
     }
 
     /// 推入一帧音频。
-    pub(super) fn push_audio(&self, bytes: Vec<u8>) -> PushOutcome {
+    pub(super) fn push_audio(&self, bytes: axum::body::Bytes) -> PushOutcome {
         let outcome = self.queue.push_audio(bytes);
         self.metrics.set_queue_depth(self.queue.depth());
         if let PushOutcome::Dropped { frames, bytes } = outcome {
@@ -249,6 +290,21 @@ impl VoiceWorker {
             turn_id: turn_id.to_owned(),
             epoch,
             seq,
+            text: text.to_owned(),
+        });
+    }
+
+    /// 通知合成通道本轮文本已下发完毕。
+    pub(super) fn finish_speak(&self, epoch: u32) {
+        self.queue.push_control(Command::FinishSpeak(epoch));
+    }
+
+    /// 请求下发一条慢工具口语 `cue`。
+    pub(super) fn cue_speak(&self, cue_id: u32, generation: u32, kind: &str, text: &str) {
+        self.queue.push_control(Command::CueSpeak {
+            cue_id,
+            generation,
+            kind: kind.to_owned(),
             text: text.to_owned(),
         });
     }
@@ -287,12 +343,13 @@ impl VoiceWorker {
 /// 拉起工作线程；返回可推音频与收线的句柄。
 pub(super) fn spawn_worker(
     session_id: &str,
-    out: tokio_mpsc::UnboundedSender<VoiceOut>,
+    out: VoiceOutSender,
     warmup: Duration,
     metrics: Arc<VoiceMetrics>,
     runtime: &VoiceRuntime,
 ) -> Result<Arc<VoiceWorker>, (String, bool)> {
-    let session = open(runtime).map_err(|code| (error_json(code, "arming"), false))?;
+    let session =
+        open(runtime, Arc::clone(&metrics)).map_err(|code| (error_json(code, "arming"), false))?;
     Ok(spawn_worker_with(
         session,
         session_id.to_owned(),
@@ -313,7 +370,7 @@ pub(super) type HostLauncher = std::sync::Arc<dyn Fn() -> Result<BoxedTransport,
 pub(super) fn spawn_worker_with(
     session: ProviderSession,
     session_id: String,
-    out: tokio_mpsc::UnboundedSender<VoiceOut>,
+    out: VoiceOutSender,
     warmup: Duration,
     metrics: Arc<VoiceMetrics>,
 ) -> Arc<VoiceWorker> {
@@ -339,7 +396,7 @@ impl super::GatewayHttpState {
     pub(super) fn spawn_voice_worker(
         &self,
         session_id: &str,
-        out: tokio_mpsc::UnboundedSender<VoiceOut>,
+        out: VoiceOutSender,
         warmup: Duration,
         metrics: Arc<VoiceMetrics>,
     ) -> Result<Arc<VoiceWorker>, (String, bool)> {
@@ -372,7 +429,7 @@ struct WorkerConfig {
 fn run_worker(
     config: WorkerConfig,
     queue: Arc<CommandQueue>,
-    out: tokio_mpsc::UnboundedSender<VoiceOut>,
+    out: VoiceOutSender,
     warmup: Duration,
     metrics: Arc<VoiceMetrics>,
 ) {
@@ -396,7 +453,7 @@ fn run_worker(
                 _ => ("worker_unavailable".to_owned(), None),
             };
             metrics.record_error(&code);
-            let _ = out.send(VoiceOut::Text(error_json_with_family(
+            out.send_control(VoiceOut::Text(error_json_with_family(
                 &code,
                 "arming",
                 family.as_deref(),
@@ -407,11 +464,11 @@ fn run_worker(
     }
     if bridge.start(&session_id, "full_duplex", "zh", &[]).is_err() {
         metrics.record_error("protocol_sequence");
-        let _ = out.send(VoiceOut::Text(error_json("protocol_sequence", "arming")));
+        out.send_control(VoiceOut::Text(error_json("protocol_sequence", "arming")));
         bridge.shutdown();
         return;
     }
-    let _ = out.send(VoiceOut::Text(state_json("listening")));
+    out.send_control(VoiceOut::Text(state_json("listening")));
 
     // 实测 RTF：音频时长按 16 kHz/16 bit 单声道折算，处理耗时从「结束一句」算到定稿。
     let mut utterance_pcm_bytes: usize = 0;
@@ -421,8 +478,7 @@ fn run_worker(
         for command in queue.drain() {
             let outcome = match command {
                 Command::Audio(bytes) => {
-                    utterance_pcm_bytes = utterance_pcm_bytes
-                        .saturating_add(bytes.len().saturating_sub(FRAME_HEADER_BYTES));
+                    utterance_pcm_bytes = utterance_pcm_bytes.saturating_add(bytes.len());
                     bridge.push_audio(&bytes)
                 }
                 Command::Stop(utterance_seq) => {
@@ -445,6 +501,13 @@ fn run_worker(
                     speak_wait_started.get_or_insert_with(std::time::Instant::now);
                     bridge.speak(&turn_id, epoch, seq, &text)
                 }
+                Command::FinishSpeak(epoch) => bridge.finish_speak(epoch),
+                Command::CueSpeak {
+                    cue_id,
+                    generation,
+                    kind,
+                    text,
+                } => bridge.cue_speak(cue_id, generation, &kind, &text),
                 Command::Shutdown => {
                     bridge.shutdown();
                     return;
@@ -452,7 +515,7 @@ fn run_worker(
             };
             if outcome.is_err() {
                 metrics.record_error("protocol_sequence");
-                let _ = out.send(VoiceOut::Text(error_json("protocol_sequence", "listening")));
+                out.send_control(VoiceOut::Text(error_json("protocol_sequence", "listening")));
                 bridge.shutdown();
                 return;
             }
@@ -476,8 +539,15 @@ fn run_worker(
                     let micros = u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX);
                     metrics.record_first_audio(micros);
                 }
-                if let Some(text) = event_out(event) {
-                    let _ = out.send(text);
+                if let Some(voice_out) = event_out(event) {
+                    if matches!(
+                        voice_out,
+                        VoiceOut::Audio { .. } | VoiceOut::CueAudio { .. }
+                    ) {
+                        out.send_audio(voice_out);
+                    } else {
+                        out.send_control(voice_out);
+                    }
                 }
                 let frame_us =
                     u64::try_from(handle_started.elapsed().as_micros()).unwrap_or(u64::MAX);
@@ -487,7 +557,7 @@ fn run_worker(
             Err(_) => {
                 // 桥断了必须让客户端看见，不能静默等到超时。
                 metrics.record_error("worker_crashed");
-                let _ = out.send(VoiceOut::Text(error_json("worker_crashed", "worker")));
+                out.send_control(VoiceOut::Text(error_json("worker_crashed", "worker")));
                 break;
             }
         }
@@ -518,6 +588,12 @@ fn event_out(event: axon_voice_bridge::VoiceEvent) -> Option<VoiceOut> {
             seq,
             pcm: audio,
         }),
+        VoiceEvent::AudioEnd { epoch } => Some(VoiceOut::AudioEnd { epoch }),
+        VoiceEvent::CueAudio { cue_id, seq, audio } => Some(VoiceOut::CueAudio {
+            cue_id,
+            seq,
+            pcm: audio,
+        }),
         VoiceEvent::Error(error) => Some(VoiceOut::Text(error_json_with_family(
             &error.code,
             &error.stage,
@@ -529,7 +605,6 @@ fn event_out(event: axon_voice_bridge::VoiceEvent) -> Option<VoiceOut> {
         VoiceEvent::CueStatus(_)
         | VoiceEvent::Heartbeat(_)
         | VoiceEvent::Warm(_)
-        | VoiceEvent::CueAudio { .. }
         | VoiceEvent::Closed
         | VoiceEvent::Ignored(_) => None,
     }

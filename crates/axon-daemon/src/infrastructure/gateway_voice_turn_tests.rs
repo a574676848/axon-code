@@ -30,8 +30,8 @@ fn epoch_is_allocated_only_on_success() {
     assert_eq!(voice.epoch(), 1);
     assert_eq!(voice.phase(), TurnPhase::Thinking);
 
-    let (_, stop) = voice.on_turn_completed(Instant::now(), None);
-    assert_eq!(stop.expect("应停播").epoch, 1);
+    let plan = voice.on_turn_completed(Instant::now(), None);
+    assert_eq!(plan.stop.expect("应停播").epoch, 1);
     assert_eq!(
         voice.on_playback_drained(1),
         DrainedOutcome::Accepted,
@@ -94,7 +94,7 @@ fn render_keeps_code_urls_paths_and_tokens_out_of_speech() {
     let mut speaks = voice.on_assistant_delta(
         "```rust\nfn main() { secret(); }\n```\n完成后请查看 https://example.com/private 与 C:\\Users\\me\\a.txt，令牌 sk-abcdefghijklmnop 不要外泄。",
     );
-    speaks.extend(voice.on_turn_completed(Instant::now(), None).0);
+    speaks.extend(voice.on_turn_completed(Instant::now(), None).speaks);
     let spoken = speaks
         .iter()
         .map(|speak| speak.text.as_str())
@@ -114,17 +114,29 @@ fn render_keeps_code_urls_paths_and_tokens_out_of_speech() {
 }
 
 #[test]
-fn turn_end_stops_audio_and_waits_for_drained_receipt() {
+fn turn_end_waits_for_audio_end_and_drained_receipt() {
     let mut voice = voice();
     voice.submitted("interaction-1");
     voice.on_assistant_delta("第一句。");
     let now = Instant::now();
-    let (speaks, stop) = voice.on_turn_completed(now, None);
-    assert!(speaks.is_empty(), "没有缓冲残句时不应再补发");
-    let stop = stop.expect("一轮结束必须停播");
+    let plan = voice.on_turn_completed(now, None);
+    assert!(plan.speaks.is_empty(), "没有缓冲残句时不应再补发");
+    assert_eq!(plan.finish_speak_epoch, Some(1));
+    assert!(
+        plan.stop.is_none(),
+        "文本结束时不得抢先停播，必须等 TTS AudioEnd"
+    );
+    assert!(voice.accepts_audio(1), "等待 AudioEnd 期间音频必须放行");
+
+    // 模拟已发送 2 秒 16 kHz PCM（64,000 B），排空上限应顺延 2 秒。
+    voice.record_audio_sent(1, 64_000, now);
+    let stop = voice.on_audio_end(now, 1).expect("AudioEnd 后下发停播");
     assert_eq!(stop.reason, "turn_end");
     assert_eq!(voice.phase(), TurnPhase::Speaking, "回执前停在说话相位");
-    assert_eq!(voice.drain_deadline(), Some(now + DRAIN_TIMEOUT));
+    assert_eq!(
+        voice.drain_deadline(),
+        Some(now + DRAIN_TIMEOUT + Duration::from_secs(2))
+    );
 
     let value: serde_json::Value =
         serde_json::from_str(&stop_audio_json(&stop)).expect("合法 JSON");
@@ -150,6 +162,7 @@ fn drain_timeout_forces_cleanup_with_injectable_delay() {
     voice.on_assistant_delta("第一句。");
     let now = Instant::now();
     voice.on_turn_completed(now, None);
+    voice.on_audio_end(now, 1);
 
     assert!(
         !voice.on_drain_timeout(now + Duration::from_secs(9)),
@@ -190,8 +203,12 @@ fn audio_is_only_accepted_for_the_live_epoch() {
     assert!(!voice.accepts_audio(0), "0 不是合法对话轮次");
     assert!(!voice.accepts_audio(2), "未分配的轮次不得放行");
 
-    voice.on_turn_completed(Instant::now(), None);
-    assert!(!voice.accepts_audio(1), "停播后该轮音频一律丢弃");
+    let now = Instant::now();
+    assert!(!voice.on_assistant_delta("第一句。").is_empty());
+    voice.on_turn_completed(now, None);
+    assert!(voice.accepts_audio(1), "等待 AudioEnd 期间仍接收该轮音频");
+    voice.on_audio_end(now, 1);
+    assert!(!voice.accepts_audio(1), "AudioEnd 停播后该轮音频一律丢弃");
 
     voice.on_playback_drained(1);
     voice.submitted("interaction-2");
@@ -203,11 +220,12 @@ fn audio_is_only_accepted_for_the_live_epoch() {
 fn response_is_spoken_when_no_delta_arrived() {
     let mut voice = voice();
     voice.submitted("interaction-1");
-    let (speaks, stop) = voice.on_turn_completed(Instant::now(), Some("结果已经写进报告。"));
-    assert_eq!(speaks.len(), 1, "非流式回复必须兜底朗读");
-    assert_eq!(speaks[0].seq, 1);
-    assert!(speaks[0].text.contains("结果"));
-    assert!(stop.is_some());
+    let plan = voice.on_turn_completed(Instant::now(), Some("结果已经写进报告。"));
+    assert_eq!(plan.speaks.len(), 1, "非流式回复必须兜底朗读");
+    assert_eq!(plan.speaks[0].seq, 1);
+    assert!(plan.speaks[0].text.contains("结果"));
+    assert_eq!(plan.finish_speak_epoch, Some(1));
+    assert!(plan.stop.is_none());
 }
 
 #[test]
@@ -215,9 +233,9 @@ fn stop_is_idempotent_per_turn() {
     let mut voice = voice();
     voice.submitted("interaction-1");
     let now = Instant::now();
-    assert!(voice.on_turn_completed(now, None).1.is_some());
+    assert!(voice.on_turn_completed(now, None).stop.is_some());
     assert!(
-        voice.on_turn_completed(now, None).1.is_none(),
+        voice.on_turn_completed(now, None).stop.is_none(),
         "同一轮不得重复停播"
     );
     assert!(voice.on_client_cancel(now).is_none());
@@ -231,9 +249,40 @@ fn read_aloud_off_keeps_lifecycle_without_speech() {
     assert!(voice.on_assistant_delta("第一句。").is_empty());
     assert_eq!(voice.phase(), TurnPhase::Thinking, "不朗读不得进入说话相位");
 
-    let (speaks, stop) = voice.on_turn_completed(Instant::now(), Some("第一句。"));
-    assert!(speaks.is_empty(), "关闭朗读后终态兜底也不得补读");
-    assert!(stop.is_some(), "回合终态仍需停播闭环");
+    let plan = voice.on_turn_completed(Instant::now(), Some("第一句。"));
+    assert!(plan.speaks.is_empty(), "关闭朗读后终态兜底也不得补读");
+    assert!(plan.stop.is_some(), "关闭朗读时无需等 TTS，可直接停播闭环");
     assert_eq!(voice.on_playback_drained(1), DrainedOutcome::Accepted);
     assert_eq!(voice.phase(), TurnPhase::Listening);
+}
+
+#[test]
+fn slow_tool_call_triggers_single_cue_after_delay_unless_speech_started() {
+    let mut voice = voice();
+    voice.submitted("interaction-1");
+    let t0 = Instant::now();
+    voice.on_tool_call(t0);
+    assert!(
+        voice
+            .take_due_cue(t0 + Duration::from_millis(500))
+            .is_none()
+    );
+    let cue = voice
+        .take_due_cue(t0 + Duration::from_millis(600))
+        .expect("满 600 ms 应产出一次性 cue");
+    assert_eq!(cue.cue_id, 1);
+    assert_eq!(cue.kind, "thinking");
+    // 同一轮再次工具调用不得重复出 cue
+    voice.on_tool_call(t0 + Duration::from_millis(700));
+    assert!(voice.cue_deadline().is_none());
+
+    // 若 600 ms 前已经开始出字，则取消 cue 定时器
+    voice.on_turn_completed(t0 + Duration::from_secs(1), None);
+    assert_eq!(voice.on_playback_drained(1), DrainedOutcome::Accepted);
+    voice.submitted("interaction-2");
+    let t1 = Instant::now();
+    voice.on_tool_call(t1);
+    assert!(voice.cue_deadline().is_some());
+    assert!(!voice.on_assistant_delta("结果如下。").is_empty());
+    assert!(voice.cue_deadline().is_none());
 }

@@ -28,10 +28,14 @@ const AUDIO_FRAME_KIND: u8 = 0x01;
 const AUDIO_OUT_FRAME_KIND: u8 = 0x02;
 /// 下行音频帧的最小头部长度（1 字节类型 + 4 字节 epoch + 4 字节 seq）。
 const AUDIO_OUT_HEADER_LEN: usize = 9;
+/// 宿主往网关 WS 的有界出站通道容量（含预留给控制帧的槽位）。
+const OUTBOUND_QUEUE_CAPACITY: usize = 32;
+/// 预留给控制命令（stop/cancel/playbackDrained）的槽位数，音频超载时优先保控制。
+const CONTROL_RESERVED_SLOTS: usize = 4;
 
 /// 一路语音会话：出站命令通道、连接任务与当前句序号。
 struct VoiceSession {
-    tx: mpsc::UnboundedSender<Message>,
+    tx: mpsc::Sender<Message>,
     task: tauri::async_runtime::JoinHandle<()>,
     utterance_seq: Arc<AtomicU32>,
 }
@@ -84,7 +88,7 @@ pub async fn voice_start(
         tts.unwrap_or(false),
         submit.unwrap_or(false),
     );
-    let (tx, outbound) = mpsc::unbounded_channel();
+    let (tx, outbound) = mpsc::channel(OUTBOUND_QUEUE_CAPACITY);
     let (ready_tx, ready_rx) = oneshot::channel::<Result<(), String>>();
     let utterance_seq = Arc::new(AtomicU32::new(1));
     let task = tauri::async_runtime::spawn(run_session(
@@ -134,7 +138,7 @@ pub async fn voice_audio(request: tauri::ipc::Request<'_>) -> Result<(), String>
     if bytes.is_empty() {
         return Err("语音上行收到空帧".to_owned());
     }
-    forward(Message::Binary(audio_frame(bytes).into()))
+    forward_audio(Message::Binary(audio_frame(bytes).into()))
 }
 
 /// 结束当前句：会话保持，服务端回 `final` 后前端把定稿写入正文。
@@ -151,7 +155,7 @@ pub fn voice_stop() -> Result<(), String> {
     let Some(sequence) = sequence else {
         return Ok(());
     };
-    forward(Message::Text(stop_frame(sequence).into()))
+    forward_control(Message::Text(stop_frame(sequence).into()))
 }
 
 /// 取消当前轮或主动收线（`reason` 只允许 `"user_cancel"` 或 `"client_close"`）。
@@ -170,7 +174,7 @@ pub fn voice_cancel(reason: Option<String>) -> Result<(), String> {
         stop_current_session();
         return Ok(());
     }
-    let _ = forward(Message::Text(cancel_frame(normalized).into()));
+    let _ = forward_control(Message::Text(cancel_frame(normalized).into()));
     Ok(())
 }
 
@@ -184,7 +188,7 @@ pub fn voice_playback_drained(epoch: u32) -> Result<(), String> {
     if epoch == 0 {
         return Ok(());
     }
-    let _ = forward(Message::Text(playback_drained_frame(epoch).into()));
+    let _ = forward_control(Message::Text(playback_drained_frame(epoch).into()));
     Ok(())
 }
 
@@ -197,23 +201,40 @@ fn stop_current_session() {
     if let Some(session) = previous {
         let _ = session
             .tx
-            .send(Message::Text(cancel_frame("client_close").into()));
+            .try_send(Message::Text(cancel_frame("client_close").into()));
         session.task.abort();
     }
 }
 
-/// 把一条出站消息交给连接任务。
-fn forward(message: Message) -> Result<(), String> {
+/// 把一帧上行音频交给连接任务；队列接近上限时丢弃该帧并保住控制帧预留槽。
+fn forward_audio(message: Message) -> Result<(), String> {
     let slot = session_slot()
         .lock()
         .map_err(|_| "语音会话状态不可用".to_owned())?;
     let Some(session) = slot.as_ref() else {
         return Err("语音会话尚未开始".to_owned());
     };
-    session
-        .tx
-        .send(message)
-        .map_err(|_| "语音连接已断开".to_owned())
+    if session.tx.capacity() <= CONTROL_RESERVED_SLOTS {
+        return Ok(());
+    }
+    match session.tx.try_send(message) {
+        Ok(()) | Err(mpsc::error::TrySendError::Full(_)) => Ok(()),
+        Err(mpsc::error::TrySendError::Closed(_)) => Err("语音连接已断开".to_owned()),
+    }
+}
+
+/// 把一条控制消息交给连接任务（独占控制预留槽位，不受音频背压挤占）。
+fn forward_control(message: Message) -> Result<(), String> {
+    let slot = session_slot()
+        .lock()
+        .map_err(|_| "语音会话状态不可用".to_owned())?;
+    let Some(session) = slot.as_ref() else {
+        return Err("语音会话尚未开始".to_owned());
+    };
+    session.tx.try_send(message).map_err(|error| match error {
+        mpsc::error::TrySendError::Full(_) => "语音控制通道繁忙".to_owned(),
+        mpsc::error::TrySendError::Closed(_) => "语音连接已断开".to_owned(),
+    })
 }
 
 /// 连接、发送首帧并持续转发事件，直到连接结束。
@@ -221,7 +242,7 @@ async fn run_session(
     app: tauri::AppHandle,
     url: String,
     start: String,
-    mut outbound: mpsc::UnboundedReceiver<Message>,
+    mut outbound: mpsc::Receiver<Message>,
     ready: oneshot::Sender<Result<(), String>>,
     utterance_seq: Arc<AtomicU32>,
 ) {
@@ -251,6 +272,7 @@ async fn run_session(
         fail_ready(&mut ready, format!("发送语音会话首帧失败：{error}"));
         return;
     }
+    let mut b64_buf = String::with_capacity(9_000);
     loop {
         tokio::select! {
             message = outbound.recv() => {
@@ -304,9 +326,8 @@ async fn run_session(
                             break;
                         }
                     }
-                    // 下行音频与播放属于后续增量，本切片不把它转成界面事件。
                     Some(Ok(Message::Binary(bytes))) => {
-                        if let Some(frame) = decode_downlink_audio(&bytes) {
+                        if let Some(frame) = decode_downlink_audio_into(&bytes, &mut b64_buf) {
                             emit(&app, &frame);
                         }
                     }
@@ -428,8 +449,8 @@ fn playback_drained_frame(epoch: u32) -> String {
     .to_string()
 }
 
-/// 解码服务端下行的 `0x02` 音频帧（`[0x02][u32be epoch][u32be seq][s16le]`）。
-fn decode_downlink_audio(bytes: &[u8]) -> Option<serde_json::Value> {
+/// 解码服务端下行的 `0x02` 音频帧（`[0x02][u32be epoch][u32be seq][s16le]`），复用 base64 编码缓冲。
+fn decode_downlink_audio_into(bytes: &[u8], b64_buf: &mut String) -> Option<serde_json::Value> {
     use base64::Engine as _;
 
     if bytes.len() <= AUDIO_OUT_HEADER_LEN || bytes.first().copied() != Some(AUDIO_OUT_FRAME_KIND) {
@@ -441,12 +462,20 @@ fn decode_downlink_audio(bytes: &[u8]) -> Option<serde_json::Value> {
     if pcm.is_empty() || !pcm.len().is_multiple_of(2) {
         return None;
     }
+    b64_buf.clear();
+    base64::engine::general_purpose::STANDARD.encode_string(pcm, b64_buf);
     Some(serde_json::json!({
         "type": "audio",
         "epoch": epoch,
         "seq": seq,
-        "pcmBase64": base64::engine::general_purpose::STANDARD.encode(pcm),
+        "pcmBase64": b64_buf.as_str(),
     }))
+}
+
+#[cfg(test)]
+fn decode_downlink_audio(bytes: &[u8]) -> Option<serde_json::Value> {
+    let mut b64_buf = String::with_capacity(bytes.len() * 2);
+    decode_downlink_audio_into(bytes, &mut b64_buf)
 }
 
 /// 上行音频帧：协议要求首字节为 `0x01`，其后是 s16le PCM。

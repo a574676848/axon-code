@@ -22,6 +22,11 @@ pub(super) enum TurnSignal {
         /// 增量文本。
         text: String,
     },
+    /// 工具调用事件：触发慢工具口语等待计时器。
+    ToolCall {
+        /// 轮次。
+        epoch: u32,
+    },
     /// 本轮终态。
     Completed {
         /// 轮次。
@@ -40,6 +45,7 @@ pub(super) enum TurnSignal {
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum ParsedEvent {
     Delta(String),
+    ToolCall,
     Completed(Option<String>),
 }
 
@@ -49,7 +55,7 @@ pub(super) fn spawn_turn_subscription(
     workspace_id: String,
     interaction_id: String,
     epoch: u32,
-    sink: tokio_mpsc::UnboundedSender<TurnSignal>,
+    sink: tokio_mpsc::Sender<TurnSignal>,
     stop: Arc<AtomicBool>,
 ) {
     std::thread::spawn(move || {
@@ -61,7 +67,7 @@ pub(super) fn spawn_turn_subscription(
         let mut stream = match context.subscribe(request) {
             Ok(stream) => stream,
             Err(_) => {
-                let _ = sink.send(TurnSignal::Closed { epoch });
+                let _ = sink.blocking_send(TurnSignal::Closed { epoch });
                 return;
             }
         };
@@ -73,17 +79,18 @@ pub(super) fn spawn_turn_subscription(
                     };
                     let signal = match parsed {
                         ParsedEvent::Delta(text) => TurnSignal::Delta { epoch, text },
+                        ParsedEvent::ToolCall => TurnSignal::ToolCall { epoch },
                         ParsedEvent::Completed(response) => {
                             TurnSignal::Completed { epoch, response }
                         }
                     };
-                    if sink.send(signal).is_err() {
+                    if sink.blocking_send(signal).is_err() {
                         return;
                     }
                 }
                 Ok(None) => {}
                 Err(_) => {
-                    let _ = sink.send(TurnSignal::Closed { epoch });
+                    let _ = sink.blocking_send(TurnSignal::Closed { epoch });
                     return;
                 }
             }
@@ -94,7 +101,9 @@ pub(super) fn spawn_turn_subscription(
 /// 从网关事件里取出本轮可消费的内容。
 fn parse_turn_event(event: &GatewayEvent) -> Option<ParsedEvent> {
     match event.event_type.as_str() {
-        "wire_event" => assistant_delta(&event.payload_json).map(ParsedEvent::Delta),
+        "wire_event" => assistant_delta(&event.payload_json)
+            .map(ParsedEvent::Delta)
+            .or_else(|| is_tool_call(&event.payload_json).then_some(ParsedEvent::ToolCall)),
         "turn_completed" => Some(ParsedEvent::Completed(response_of(&event.payload_json))),
         "interaction.status" => {
             let status: String = serde_json::from_str(&event.payload_json).ok()?;
@@ -103,6 +112,18 @@ fn parse_turn_event(event: &GatewayEvent) -> Option<ParsedEvent> {
         }
         _ => None,
     }
+}
+
+fn is_tool_call(payload_json: &str) -> bool {
+    serde_json::from_str::<serde_json::Value>(payload_json)
+        .ok()
+        .and_then(|value| {
+            value
+                .pointer("/kind/type")
+                .and_then(serde_json::Value::as_str)
+                .map(|kind| kind == "toolCall")
+        })
+        .unwrap_or(false)
 }
 
 /// 只有增量助手消息才是可朗读文本；非增量消息由终态兜底，不重复。
@@ -155,11 +176,16 @@ mod tests {
     }
 
     #[test]
-    fn non_delta_and_other_kinds_are_ignored() {
+    fn tool_call_is_recognized_and_other_kinds_are_ignored() {
         let complete = r#"{"kind":{"type":"assistantMessage","payload":{"content":"最终消息","delta":false}}}"#;
         assert_eq!(parse_turn_event(&event("wire_event", complete)), None);
         let tool = r#"{"kind":{"type":"toolCall","payload":{"name":"shell"}}}"#;
-        assert_eq!(parse_turn_event(&event("wire_event", tool)), None);
+        assert_eq!(
+            parse_turn_event(&event("wire_event", tool)),
+            Some(ParsedEvent::ToolCall)
+        );
+        let reasoning = r#"{"kind":{"type":"reasoning","payload":{"content":"..."}}}"#;
+        assert_eq!(parse_turn_event(&event("wire_event", reasoning)), None);
     }
 
     #[test]

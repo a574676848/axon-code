@@ -6,10 +6,13 @@
 
 use std::sync::{Arc, RwLock};
 
+use super::gateway_voice_metrics::VoiceMetrics;
 use super::gateway_voice_worker::BoxedTransport;
 use super::voice_asr_dashscope::{DashscopeAsrConfig, DashscopeAsrTransport};
 use super::voice_asr_volc::{VolcAsrConfig, VolcAsrTransport};
+use super::voice_duplex_transport::DuplexVoiceTransport;
 use super::voice_tts_dashscope::DashscopeTtsConfig;
+use super::voice_tts_stream::TtsStreamHandle;
 use super::voice_tts_volc::VolcTtsConfig;
 
 /// 一次会话的提供方通道：传输、预热请求的族与模型标识。
@@ -79,14 +82,17 @@ pub struct VoiceTtsCatalogEntry {
     pub is_default: bool,
 }
 
-/// 打开一次语音识别会话的提供方通道。
+/// 打开一次双工语音会话通道（识别上行 + 可选流式合成下行）。
 ///
 /// # Errors
 ///
 /// 缺少识别配置或握手失败时返回 `provider_unavailable`。
-pub(super) fn open(runtime: &VoiceRuntime) -> Result<ProviderSession, &'static str> {
+pub(super) fn open(
+    runtime: &VoiceRuntime,
+    metrics: Arc<VoiceMetrics>,
+) -> Result<ProviderSession, &'static str> {
     let config = runtime.asr().ok_or("provider_unavailable")?;
-    let transport: BoxedTransport = match config {
+    let asr: BoxedTransport = match config {
         VoiceAsrConfig::Volc(volc) => {
             Box::new(VolcAsrTransport::open(volc).map_err(|_| "provider_unavailable")?)
         }
@@ -94,6 +100,8 @@ pub(super) fn open(runtime: &VoiceRuntime) -> Result<ProviderSession, &'static s
             Box::new(DashscopeAsrTransport::open(dashscope).map_err(|_| "provider_unavailable")?)
         }
     };
+    let tts = runtime.tts().cloned().map(TtsStreamHandle::spawn);
+    let transport: BoxedTransport = Box::new(DuplexVoiceTransport::new(asr, tts, metrics));
     Ok(ProviderSession {
         transport,
         family: "asr",

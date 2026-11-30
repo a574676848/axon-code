@@ -4,7 +4,9 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use axon_voice_protocol::{Control, ErrorDetail, ErrorMsg, Final, Frame, Heartbeat, Partial, Warm};
+use axon_voice_protocol::{
+    AudioEnd, Control, ErrorDetail, ErrorMsg, Final, Frame, Heartbeat, Partial, Warm,
+};
 
 use super::{BridgeError, BridgeState, HostTransport, TransportError, VoiceBridge, VoiceEvent};
 
@@ -85,6 +87,16 @@ impl HostTransport for ScriptedHost {
                 retryable: true,
                 detail: None,
             }))),
+            Control::Speak(speak) => self.reply(Frame::AudioOut {
+                epoch: speak.epoch,
+                seq: speak.seq,
+                audio: vec![1, 2, 3, 4],
+            }),
+            Control::SpeakFinish(finish) => {
+                self.reply(Frame::Control(Control::AudioEnd(AudioEnd {
+                    epoch: finish.epoch,
+                })))
+            }
             Control::Close => self.reply(Frame::Control(Control::Closed)),
             _ => {}
         }
@@ -382,4 +394,42 @@ fn into_inner_returns_transport() {
     let bridge = bridge(Mode::Warm);
     let host = bridge.into_inner();
     assert!(matches!(host.mode, Mode::Warm));
+}
+
+#[test]
+fn finish_speak_and_cue_speak_are_validated_and_mapped() {
+    let (mut bridge, sent) = bridge_with_sent(Mode::Warm);
+    bridge
+        .warmup("asr", "demo", Duration::from_secs(1))
+        .expect("预热应成功");
+    bridge.start("s-1", "full_duplex", "zh", &[]).expect("开始");
+
+    assert!(matches!(
+        bridge.finish_speak(0),
+        Err(BridgeError::Protocol(_))
+    ));
+    assert!(matches!(
+        bridge.cue_speak(1, 1, "thinking", " "),
+        Err(BridgeError::Protocol(_))
+    ));
+
+    bridge.finish_speak(2).expect("finish_speak 应成功");
+    bridge
+        .cue_speak(2, 1, "thinking", "稍等")
+        .expect("cue_speak 应成功");
+    let events = drain_events(&mut bridge, 4);
+    assert!(
+        events
+            .iter()
+            .any(|event| matches!(event, VoiceEvent::AudioEnd { epoch: 2 })),
+        "应收到 AudioEnd：{events:?}"
+    );
+    let sent = sent.lock().expect("锁");
+    assert!(
+        sent.iter()
+            .any(|control| matches!(control, Control::SpeakFinish(f) if f.epoch == 2))
+    );
+    assert!(sent.iter().any(
+        |control| matches!(control, Control::CueSpeak(c) if c.cue_id == 2 && c.text == "稍等")
+    ));
 }
