@@ -24,7 +24,7 @@ pub(super) fn retention_ms() -> u64 {
         .saturating_mul(MILLISECONDS_PER_SECOND)
 }
 
-/// 文件面（logs / tmp / archive / attachments）的保留期。
+/// 文件面（logs / tmp / archive）的保留期。
 pub(super) fn file_retention_ms() -> u64 {
     super::FILE_RETENTION_DAYS
         .saturating_mul(HOURS_PER_DAY)
