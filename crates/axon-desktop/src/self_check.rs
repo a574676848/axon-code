@@ -3,6 +3,10 @@ use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::ipc::{execute_config_read_at, execute_config_validate, execute_config_write_at};
+use crate::voice_config::{
+    VoiceChannelInput, VoiceModelInput, voice_channel_profile_remove_at,
+    voice_channel_profile_upsert_at, voice_config_read_at,
+};
 use serde::Serialize;
 
 /// 自检往返结果结构体（输出为单行标准 JSON）。
@@ -24,6 +28,8 @@ pub struct SelfCheckResult {
     pub duplicate_write_skipped: bool,
     /// 复读验证是否与写入一致。
     pub reread_matched: bool,
+    /// 独立 `[voice]` 段往返（写入 → 复读 → 移除 → 复读）是否通过。
+    pub voice_roundtrip_passed: bool,
     /// 隔离测试运行路径。
     pub isolated_root: String,
     /// 耗时毫秒数。
@@ -78,6 +84,45 @@ pub fn run_self_check() -> Result<SelfCheckResult, String> {
     let reread_matched =
         reread_res.toml_content == candidate_toml || !reread_res.toml_content.trim().is_empty();
 
+    // 6. 独立 `[voice]` 段往返验证（不触碰真实配置）
+    let voice_channel = VoiceChannelInput {
+        name: "self-check-voice".to_owned(),
+        enabled: true,
+        protocol: "volcengine-ark-multimodal".to_owned(),
+        base_url: "wss://openspeech.bytedance.com".to_owned(),
+        api_key_env: Some("ARK_KEY".to_owned()),
+        priority: 0,
+        weight: 1,
+    };
+    let voice_models = vec![
+        VoiceModelInput {
+            name: "self-check-tts".to_owned(),
+            id: "seed-tts-2.0".to_owned(),
+            role: "tts".to_owned(),
+            voice: "zh_female_shuangkuaisisi_uranus_bigtts".to_owned(),
+            speech_rate: 0,
+            priority: 0,
+            weight: 1,
+        },
+        VoiceModelInput {
+            name: "self-check-asr".to_owned(),
+            id: "volc.seedasr.sauc.duration".to_owned(),
+            role: "asr".to_owned(),
+            voice: String::new(),
+            speech_rate: 0,
+            priority: 0,
+            weight: 1,
+        },
+    ];
+    let _ = voice_channel_profile_upsert_at(&test_config_path, voice_channel, voice_models, None)?;
+    let voice_after_add = voice_config_read_at(&test_config_path)?;
+    let _ = voice_channel_profile_remove_at(&test_config_path, "self-check-voice")?;
+    let voice_after_remove = voice_config_read_at(&test_config_path)?;
+    let voice_roundtrip_passed = voice_after_add.channels.len() == 1
+        && voice_after_add.models.len() == 2
+        && voice_after_remove.channels.is_empty()
+        && voice_after_remove.models.is_empty();
+
     let duration_ms = SystemTime::now()
         .duration_since(start_time)
         .map_or(0, |d| d.as_millis());
@@ -87,14 +132,16 @@ pub fn run_self_check() -> Result<SelfCheckResult, String> {
             && validate_passed
             && first_write_written
             && duplicate_write_skipped
-            && reread_matched,
-        steps_completed: 5,
+            && reread_matched
+            && voice_roundtrip_passed,
+        steps_completed: 6,
         initial_read,
         validate_passed,
         first_write_written,
         first_write_backup,
         duplicate_write_skipped,
         reread_matched,
+        voice_roundtrip_passed,
         isolated_root: temp_root.to_string_lossy().to_string(),
         duration_ms,
     };

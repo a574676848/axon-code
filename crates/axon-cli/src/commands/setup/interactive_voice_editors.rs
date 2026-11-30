@@ -5,8 +5,8 @@ use std::path::Path;
 use axon_config::VoiceConfig;
 use axon_config::setup::{EnvKeyChange, SETUP_SECRET_PRESENT, secret_status};
 use axon_config::voice::{
-    VOICE_CHANNEL_PROTOCOLS, VOICE_ROLE_ASR, VOICE_ROLES, VOICE_WIRE_TRANSPORTS,
-    default_voice_api_key_env, default_voice_base_url,
+    VOICE_CHANNEL_PROTOCOLS, VOICE_ROLE_ASR, VOICE_ROLES, default_voice_api_key_env,
+    default_voice_base_url,
 };
 
 use super::{
@@ -72,17 +72,12 @@ pub(super) fn edit_voice_channel(
             env_path,
             env_changes,
         );
-        let ws_display = channel
-            .websocket_url
-            .as_deref()
-            .filter(|value| !value.trim().is_empty())
-            .unwrap_or("[未配置] (沿用接口地址)");
         let base_display = if channel.base_url.trim().is_empty() {
             "[未填写]"
         } else {
             channel.base_url.as_str()
         };
-        let choices = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "C", "D"]
+        let choices = ["1", "2", "3", "4", "5", "6", "7", "8", "C", "D"]
             .into_iter()
             .map(str::to_owned)
             .collect::<Vec<_>>();
@@ -92,7 +87,7 @@ pub(super) fn edit_voice_channel(
                     &[
                         format!("[1] 供应商标识       {}", channel.name),
                         format!("[2] 语音供应商       {}", channel.protocol),
-                        format!("[3] 接口地址         {base_display}"),
+                        format!("[3] WebSocket 地址   {base_display}"),
                         format!("[4] Key 环境变量名   {key_env_display}"),
                         format!("[5] API Key          {api_key_status}"),
                         format!(
@@ -103,11 +98,9 @@ pub(super) fn edit_voice_channel(
                                 "已停用"
                             }
                         ),
-                        format!("[7] 传输方式(高级)   {}", channel.wire_transport),
-                        format!("[8] WS 覆盖(高级)    {ws_display}"),
-                        format!("[9] 优先级(高级)     {}", channel.priority),
-                        format!("[10] 权重(高级)      {}", channel.weight),
-                        "[C] 清除可选项".to_owned(),
+                        format!("[7] 优先级(高级)     {}", channel.priority),
+                        format!("[8] 权重(高级)       {}", channel.weight),
+                        "[C] 清除 API Key".to_owned(),
                         paint(SetupStyle::Error, "[D] 删除此供应商（连带名下产品）"),
                     ],
                     focus,
@@ -193,26 +186,10 @@ pub(super) fn edit_voice_channel(
                     prompt_yes_no("是否启用该语音供应商", channel.enabled);
             }
             "7" => {
-                let transport = prompt_choice(
-                    "传输方式",
-                    "选择 WebSocket 或 HTTP 传输。",
-                    &VOICE_WIRE_TRANSPORTS,
-                    &channel.wire_transport,
-                );
-                if transport != ESCAPE_CHOICE {
-                    draft.channels[index].wire_transport = transport;
-                }
-            }
-            "8" => {
-                let current = channel.websocket_url.as_deref().unwrap_or("");
-                let value = prompt_string("WebSocket URL", "留空回车沿用接口地址。", current);
-                draft.channels[index].websocket_url = (!value.is_empty()).then_some(value);
-            }
-            "9" => {
                 draft.channels[index].priority =
                     prompt_i32("路由优先级", "数值越大越优先。", channel.priority);
             }
-            "10" => {
+            "8" => {
                 draft.channels[index].weight = prompt_u32(
                     "路由权重",
                     "同优先级供应商权重（至少为 1）。",
@@ -220,7 +197,10 @@ pub(super) fn edit_voice_channel(
                 )
                 .max(1);
             }
-            "c" => clear_voice_channel_field(draft, index, env_changes),
+            "c" => {
+                let env_name = ensure_env_name_for_channel(draft, index);
+                record_env_change(env_changes, EnvKeyChange::Clear(env_name));
+            }
             "d" => {
                 let owned = draft
                     .models
@@ -404,30 +384,6 @@ fn set_voice_model_channel(draft: &mut VoiceConfig, index: usize, current: &str)
     );
     if selected != ESCAPE_CHOICE {
         draft.models[index].channel = selected;
-    }
-}
-
-fn clear_voice_channel_field(
-    draft: &mut VoiceConfig,
-    index: usize,
-    env_changes: &mut Vec<EnvKeyChange>,
-) {
-    match prompt_choice(
-        "清除语音供应商字段",
-        "选择要清除的可选项。",
-        &["WebSocket URL", "API Key"],
-        "WebSocket URL",
-    )
-    .as_str()
-    {
-        "WebSocket URL" => {
-            draft.channels[index].websocket_url = None;
-        }
-        "API Key" => {
-            let env_name = ensure_env_name_for_channel(draft, index);
-            record_env_change(env_changes, EnvKeyChange::Clear(env_name));
-        }
-        _ => {}
     }
 }
 

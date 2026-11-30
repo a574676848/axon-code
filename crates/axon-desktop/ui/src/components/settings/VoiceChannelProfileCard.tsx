@@ -41,7 +41,6 @@ import {
   voiceBaseUrlHint,
   voiceProtocolLabel,
   voiceProtocolOptions,
-  voiceTransportOptions,
 } from './voiceOptions';
 
 /*
@@ -66,8 +65,6 @@ export interface VoiceChannelProfileCardProps {
   open: boolean;
   /** 协议权威候选。 */
   protocols?: readonly string[];
-  /** 传输链路权威候选。 */
-  wireTransports?: readonly string[];
   /** 能力角色权威候选。 */
   roles?: readonly string[];
   /** 切换展开状态。 */
@@ -85,7 +82,6 @@ export const VoiceChannelProfileCard: React.FC<VoiceChannelProfileCardProps> = (
   otherModelNames,
   open,
   protocols,
-  wireTransports,
   roles,
   onToggle,
   onChanged,
@@ -120,10 +116,7 @@ export const VoiceChannelProfileCard: React.FC<VoiceChannelProfileCardProps> = (
       const nextDraft = toVoiceChannelInput(current);
       setDraft(nextDraft);
       setDraftModels(currentModels.map(toVoiceModelInput));
-      setAdvancedOpen(
-        (nextDraft.websocketUrl ?? '').trim().length > 0 ||
-          nextDraft.wireTransport !== 'websocket',
-      );
+      setAdvancedOpen(nextDraft.priority !== 0 || nextDraft.weight !== 1);
     }
   }, [open, identity]);
 
@@ -242,7 +235,7 @@ export const VoiceChannelProfileCard: React.FC<VoiceChannelProfileCardProps> = (
                 }}
               />
             </FormField>
-            <FormField label="接口地址" className="col-span-2">
+            <FormField label="WebSocket 地址" className="col-span-2">
               <Input
                 value={draft.baseUrl}
                 placeholder={baseUrlPlaceholder(draft.protocol)}
@@ -305,31 +298,10 @@ export const VoiceChannelProfileCard: React.FC<VoiceChannelProfileCardProps> = (
                 size={12}
                 className={`transition-transform ${advancedOpen ? 'rotate-0' : '-rotate-90'}`}
               />
-              高级连接与调度设置
+              高级调度设置
             </Button>
             {advancedOpen && (
               <div className="mt-2 grid grid-cols-2 gap-3">
-                <FormField label="传输链路">
-                  <Select
-                    label="传输链路"
-                    value={draft.wireTransport}
-                    options={voiceTransportOptions(wireTransports, draft.wireTransport)}
-                    onChange={(value) => {
-                      setDraft({ ...draft, wireTransport: value });
-                      setError(null);
-                    }}
-                  />
-                </FormField>
-                <FormField label="WebSocket 覆盖地址">
-                  <Input
-                    value={draft.websocketUrl ?? ''}
-                    placeholder="留空则沿用接口地址"
-                    onChange={(event) => {
-                      setDraft({ ...draft, websocketUrl: event.target.value });
-                      setError(null);
-                    }}
-                  />
-                </FormField>
                 <FormField label="调度优先级">
                   <NumberInput
                     label="供应商调度优先级"

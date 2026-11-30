@@ -87,18 +87,16 @@ Axon 使用以下用户级目录布局：
 
 ### 语音
 
-语音配置独立成 `[voice]` 段，一期支持火山引擎（`volcengine-ark-multimodal`）与阿里百炼（`dashscope`）两家供应商，配好供应商与名下 ASR / TTS 语音产品即可用，没有总开关也没有默认模型；公共字段与 `[[providers]]` / `[[models]]` 同构，密钥同样只读 `.env`。同一角色的多个候选按「渠道优先级 → 模型优先级 → 渠道权重 × 模型权重 → 声明顺序」排序，运行时取第一个凭据齐全的候选。
+语音配置独立成 `[voice]` 段，一期支持火山引擎（`volcengine-ark-multimodal`）与阿里百炼（`dashscope`）两家供应商，统一走双向流式 WebSocket，配好供应商与名下 ASR / TTS 语音产品即可用，保存配置或密钥后即时热生效，没有总开关也没有默认模型。同一角色的多个候选按「渠道优先级 → 模型优先级 → 渠道权重 × 模型权重 → 声明顺序」排序，运行时取第一个凭据齐全的候选。
 
 | 配置项 | 类型 | 可选值/范围 | 默认值 |
 | --- | --- | --- | --- |
 | `voice.channels[].name` | 字符串 | 段内唯一，产品 `channel` 引用它 | `""` |
 | `voice.channels[].enabled` | 布尔值 | `true`、`false` | `true` |
 | `voice.channels[].protocol` | 字符串 | `volcengine-ark-multimodal`、`dashscope` | `"volcengine-ark-multimodal"` |
-| `voice.channels[].base_url` | 字符串 | 接入地址；火山引擎填 `wss://openspeech.bytedance.com` 即可同时承载 ASR 与 TTS（请勿使用 `https://ark.cn-beijing.volces.com/api/v3`） | `""` |
+| `voice.channels[].base_url` | 字符串 | `ws://` 或 `wss://` 地址；火山引擎填 `wss://openspeech.bytedance.com` 自动补齐双向流式 ASR/TTS 端点（请勿使用 `https://ark.cn-beijing.volces.com/api/v3`） | `""` |
 | `voice.channels[].api_key_env` | 字符串或省略 | 环境变量名，密钥只放 `.env`（默认 `ARK_KEY` / `DASHSCOPE_API_KEY`） | 无 |
 | `voice.channels[].api_key` | 字符串或省略 | 直接密钥，优先级高于 `api_key_env` | 无 |
-| `voice.channels[].wire_transport` | 字符串 | `websocket`、`http` | `"websocket"` |
-| `voice.channels[].websocket_url` | 字符串或省略 | WebSocket 覆盖地址，省略时沿用 `base_url` | 无 |
 | `voice.channels[].priority` | 整数 | 数值越大越优先 | `0` |
 | `voice.channels[].weight` | 无符号整数 | 同优先级组内权重 | `1` |
 | `voice.models[].name` | 字符串 | 段内唯一 | `""` |
@@ -397,6 +395,8 @@ axon setup --non-interactive --clear-websocket-url --clear-api-key
 | `OPENAI_API_KEY` | OpenAI |
 | `ANTHROPIC_API_KEY` | Anthropic |
 | `OPENROUTER_API_KEY` | OpenRouter |
+| `ARK_KEY` | 火山引擎方舟（豆包双向流式 ASR / TTS 与多模态） |
+| `DASHSCOPE_API_KEY` | 阿里百炼（DashScope 双向流式 ASR / TTS 与多模态） |
 | `AXON_LOG_LEVEL` | 日志级别：`trace` / `debug` / `info` / `warn` / `error`（`trace` 等价 `debug`），优先于 `[agent].log_level` |
 | `AXON_LOG_FILE` | 日志输出文件路径；设置后固定写该文件，不再按日期滚动，留空则滚动写入 `<root>/data/logs/axon-<日期>.log` |
 | `HTTP_PROXY` / `HTTPS_PROXY` / `NO_PROXY` | 代理配置 |

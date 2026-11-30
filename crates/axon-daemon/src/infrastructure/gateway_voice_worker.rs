@@ -5,7 +5,7 @@
 
 use super::gateway_voice_metrics::VoiceMetrics;
 use super::gateway_voice_out_frames::{error_json, error_json_with_family, state_json};
-use super::gateway_voice_provider::{Lane, ProviderSession, VoiceRuntime, open};
+use super::gateway_voice_provider::{ProviderSession, VoiceRuntime, open};
 use axon_voice_bridge::{BridgeError, HostTransport, VoiceBridge};
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -211,23 +211,16 @@ pub(super) struct VoiceWorker {
     queue: Arc<CommandQueue>,
     metrics: Arc<VoiceMetrics>,
     last_backpressure_at: Mutex<Option<Instant>>,
-    lane: Lane,
 }
 
 impl VoiceWorker {
-    /// 按车道构造句柄；队列与指标由两条车道共享。
-    pub(super) fn new(queue: Arc<CommandQueue>, metrics: Arc<VoiceMetrics>, lane: Lane) -> Self {
+    /// 构造句柄。
+    pub(super) fn new(queue: Arc<CommandQueue>, metrics: Arc<VoiceMetrics>) -> Self {
         Self {
             queue,
             metrics,
             last_backpressure_at: Mutex::new(None),
-            lane,
         }
-    }
-
-    /// 本会话是否走端到端 realtime；会话循环据此跳过 epoch 过滤。
-    pub(super) fn is_realtime(&self) -> bool {
-        self.lane == Lane::Realtime
     }
 
     /// 推入一帧音频。
@@ -325,11 +318,7 @@ pub(super) fn spawn_worker_with(
     metrics: Arc<VoiceMetrics>,
 ) -> Arc<VoiceWorker> {
     let queue = Arc::new(CommandQueue::new(AUDIO_QUEUE_CAPACITY));
-    let worker = Arc::new(VoiceWorker::new(
-        Arc::clone(&queue),
-        Arc::clone(&metrics),
-        Lane::Cascade,
-    ));
+    let worker = Arc::new(VoiceWorker::new(Arc::clone(&queue), Arc::clone(&metrics)));
     std::thread::spawn(move || {
         run_worker(
             WorkerConfig {
@@ -370,21 +359,8 @@ impl super::GatewayHttpState {
                 metrics,
             ));
         }
-        #[cfg(test)]
-        {
-            // 测试恒走级联脚本宿主：真实 realtime 连接只在生产运行，用例不依赖网络与凭据。
-            spawn_worker(session_id, out, warmup, metrics, &self.voice_runtime)
-        }
-        #[cfg(not(test))]
-        match self.voice_runtime.lane() {
-            Lane::Realtime => super::gateway_voice_realtime::spawn_realtime(
-                &self.voice_runtime,
-                out,
-                warmup,
-                metrics,
-            ),
-            Lane::Cascade => spawn_worker(session_id, out, warmup, metrics, &self.voice_runtime),
-        }
+        let runtime = self.voice_runtime.snapshot();
+        spawn_worker(session_id, out, warmup, metrics, &runtime)
     }
 }
 
@@ -440,6 +416,7 @@ fn run_worker(
     // 实测 RTF：音频时长按 16 kHz/16 bit 单声道折算，处理耗时从「结束一句」算到定稿。
     let mut utterance_pcm_bytes: usize = 0;
     let mut utterance_wait_started: Option<std::time::Instant> = None;
+    let mut speak_wait_started: Option<std::time::Instant> = None;
     loop {
         for command in queue.drain() {
             let outcome = match command {
@@ -456,6 +433,7 @@ fn run_worker(
                     // 取消的一句不产生定稿，计量状态必须清掉，避免串到下一句。
                     utterance_pcm_bytes = 0;
                     utterance_wait_started = None;
+                    speak_wait_started = None;
                     bridge.cancel(&reason)
                 }
                 Command::Speak {
@@ -463,7 +441,10 @@ fn run_worker(
                     epoch,
                     seq,
                     text,
-                } => bridge.speak(&turn_id, epoch, seq, &text),
+                } => {
+                    speak_wait_started.get_or_insert_with(std::time::Instant::now);
+                    bridge.speak(&turn_id, epoch, seq, &text)
+                }
                 Command::Shutdown => {
                     bridge.shutdown();
                     return;
@@ -479,6 +460,7 @@ fn run_worker(
         metrics.set_queue_depth(queue.depth());
         match bridge.poll(WORKER_TICK) {
             Ok(Some(event)) => {
+                let handle_started = std::time::Instant::now();
                 if matches!(&event, axon_voice_bridge::VoiceEvent::Final(_)) {
                     if let Some(started) = utterance_wait_started.take() {
                         let audio_secs = utterance_pcm_bytes as f64
@@ -488,10 +470,18 @@ fn run_worker(
                         }
                     }
                     utterance_pcm_bytes = 0;
+                } else if matches!(&event, axon_voice_bridge::VoiceEvent::Audio { .. })
+                    && let Some(started) = speak_wait_started.take()
+                {
+                    let micros = u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX);
+                    metrics.record_first_audio(micros);
                 }
                 if let Some(text) = event_out(event) {
                     let _ = out.send(text);
                 }
+                let frame_us =
+                    u64::try_from(handle_started.elapsed().as_micros()).unwrap_or(u64::MAX);
+                metrics.record_frame_latency(frame_us);
             }
             Ok(None) => {}
             Err(_) => {

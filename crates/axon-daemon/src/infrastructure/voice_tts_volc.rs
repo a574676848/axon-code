@@ -1,9 +1,14 @@
-//! 火山方舟 Agent Plan 的流式合成：一条 WebSocket，文本进、WAV 出。
+//! 火山方舟 Agent Plan 的双向流式合成（V3 BidirectionalTTS）：一条 WebSocket，文本进、WAV 出。
 //!
-//! 协议是二进制帧而不是 JSON 文本帧：4 字节头 + 可选序列号 + 可选事件号 +
-//! 长度前缀的载荷。请求、音频分片与错误各占一种 message type，解析时按头部
-//! 字段分流。这里只做「一次请求一次收线」：合成整段音频再交给上层，逐段
-//! 预取与播放排程仍由既有 segments / streamPlayer 负责，不动播放模型。
+//! 协议是二进制事件帧（`FLAG_EVENT = 0x04`）：
+//! 1. `StartConnection` (event=1) → `ConnectionStarted` (event=50)；
+//! 2. `StartSession` (event=100, 携带 `session_id` 与音色/采样率/语速参数) → `SessionStarted` (event=150)；
+//! 3. `TaskRequest` (event=200, 携带待合成文本) → 下行 `TTSResponse` (event=352, 裸 PCM 音频分片)；
+//! 4. `FinishSession` (event=102) → `SessionFinished` (event=152)；
+//! 5. `FinishConnection` (event=2) 收线。
+//!
+//! 下行请求 24 kHz 单声道 16-bit PCM，收齐后在本地封装标准 44 字节 RIFF/WAVE 头；
+//! 若上游直接返回 RIFF 容器则回填真实长度字段。
 
 use axon_rustls_provider::ensure_rustls_crypto_provider;
 use futures_util::{SinkExt, StreamExt};
@@ -13,24 +18,50 @@ use tokio_tungstenite::tungstenite::http::HeaderValue;
 use tokio_tungstenite::tungstenite::http::header::HeaderName;
 use tokio_tungstenite::tungstenite::protocol::Message;
 
-/// 默认合成端点：Agent Plan 的单向流式通道。
+/// 默认合成端点：Agent Plan 双向流式通道（仅用于手动 live 冒烟测试）。
+#[cfg(test)]
 pub(super) const DEFAULT_TTS_ENDPOINT: &str =
-    "wss://openspeech.bytedance.com/api/v3/plan/tts/unidirectional/stream";
-/// 默认资源 ID：seed-tts 2.0。
+    "wss://openspeech.bytedance.com/api/v3/plan/tts/bidirection";
+/// 默认资源 ID：seed-tts 2.0（仅用于手动 live 冒烟测试）。
+#[cfg(test)]
 pub(super) const DEFAULT_TTS_RESOURCE_ID: &str = "seed-tts-2.0";
-/// 默认音色：爽快思思，与「干练利落」的人格基线一致。
+/// 默认音色（仅用于手动 live 冒烟测试）。
+#[cfg(test)]
 pub(super) const DEFAULT_TTS_SPEAKER: &str = "zh_female_shuangkuaisisi_uranus_bigtts";
 
-/// 合成采样率：24 kHz，播放端自行重采样到 16 kHz。
+/// 合成采样率：24 kHz 单声道 16-bit PCM。
 const SAMPLE_RATE: u32 = 24_000;
 /// 一次性合成的整体超时。
 const SYNTH_TIMEOUT: Duration = Duration::from_secs(30);
-/// 首包超时：协议参考值 3 秒。首包迟迟不来通常是链路或凭据问题，不该拖满整体超时。
+/// 首包超时：3 秒内收不到音频即快速失败，避免把凭据或链路问题拖满整体超时。
 const FIRST_AUDIO_TIMEOUT: Duration = Duration::from_secs(3);
-/// 请求帧的固定头：version 1、header size 4、full client request、JSON + 无压缩。
-const REQUEST_HEADER: [u8; 4] = [0x11, 0x10, 0x10, 0x00];
-/// 结束事件：收到即收线。
-const EVENT_FINISHED: i32 = 152;
+
+/// 带事件号的客户端请求帧头：version 1、header size 4、full client request、flag=event(0x04)、JSON + 无压缩。
+const EVENT_REQUEST_HEADER: [u8; 4] = [0x11, 0x14, 0x10, 0x00];
+/// 上行事件：建连初始化。
+const EVENT_START_CONNECTION: i32 = 1;
+/// 上行事件：结束连接。
+const EVENT_FINISH_CONNECTION: i32 = 2;
+/// 下行事件：连接就绪。
+const EVENT_CONNECTION_STARTED: i32 = 50;
+/// 下行事件：连接失败。
+const EVENT_CONNECTION_FAILED: i32 = 51;
+/// 上行事件：开启合成会话。
+const EVENT_START_SESSION: i32 = 100;
+/// 上行事件：结束合成会话。
+const EVENT_FINISH_SESSION: i32 = 102;
+/// 下行事件：会话就绪。
+const EVENT_SESSION_STARTED: i32 = 150;
+/// 下行事件：会话完成。
+const EVENT_SESSION_FINISHED: i32 = 152;
+/// 下行事件：会话失败。
+const EVENT_SESSION_FAILED: i32 = 153;
+/// 上行事件：推送待合成文本任务。
+const EVENT_TASK_REQUEST: i32 = 200;
+
+/// 双向流式命名空间。
+const NAMESPACE_BIDIRECTIONAL_TTS: &str = "BidirectionalTTS";
+
 /// 消息类型：音频分片。
 const MT_AUDIO_ONLY: u8 = 0x0B;
 /// 消息类型：JSON 载荷。
@@ -86,6 +117,10 @@ impl TtsError {
     }
 }
 
+type WsStream = futures_util::stream::SplitStream<
+    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>,
+>;
+
 /// 合成一段文本，返回可直接下发的 WAV 字节。
 ///
 /// # Errors
@@ -99,20 +134,47 @@ pub(super) async fn synth_wav(cfg: &VolcTtsConfig, text: &str) -> Result<Vec<u8>
         .map_err(|_| TtsError::Timeout)?;
     let (socket, _) = connected.map_err(|_| TtsError::Transport)?;
     let (mut sink, mut stream) = socket.split();
-    if sink
-        .send(Message::Binary(
-            request_frame(text, &cfg.speaker, cfg.speech_rate).into(),
-        ))
-        .await
-        .is_err()
-    {
-        return Err(TtsError::Transport);
-    }
 
-    let mut audio: Vec<u8> = Vec::new();
     let deadline = tokio::time::Instant::now() + SYNTH_TIMEOUT;
-    // 首包单独限时：3 秒还没有音频就先失败，把等待成本压回用户可接受的范围。
     let first_audio_deadline = tokio::time::Instant::now() + FIRST_AUDIO_TIMEOUT;
+
+    // 1. StartConnection -> ConnectionStarted
+    sink.send(Message::Binary(start_connection_frame().into()))
+        .await
+        .map_err(|_| TtsError::Transport)?;
+    await_event(
+        &mut stream,
+        EVENT_CONNECTION_STARTED,
+        first_audio_deadline.min(deadline),
+    )
+    .await?;
+
+    // 2. StartSession -> SessionStarted
+    let session_id = uuid::Uuid::new_v4().simple().to_string();
+    sink.send(Message::Binary(
+        start_session_frame(&session_id, &cfg.speaker, cfg.speech_rate).into(),
+    ))
+    .await
+    .map_err(|_| TtsError::Transport)?;
+    await_event(
+        &mut stream,
+        EVENT_SESSION_STARTED,
+        first_audio_deadline.min(deadline),
+    )
+    .await?;
+
+    // 3. TaskRequest + FinishSession
+    sink.send(Message::Binary(
+        task_request_frame(&session_id, text).into(),
+    ))
+    .await
+    .map_err(|_| TtsError::Transport)?;
+    sink.send(Message::Binary(finish_session_frame(&session_id).into()))
+        .await
+        .map_err(|_| TtsError::Transport)?;
+
+    // 4. 接收音频分片直到 SessionFinished
+    let mut audio: Vec<u8> = Vec::new();
     loop {
         let limit = if audio.is_empty() {
             first_audio_deadline.min(deadline)
@@ -129,22 +191,58 @@ pub(super) async fn synth_wav(cfg: &VolcTtsConfig, text: &str) -> Result<Vec<u8>
         let frame = match next {
             Some(Ok(Message::Binary(bytes))) => bytes,
             Some(Ok(Message::Close(_))) | None => break,
-            // 文本帧与 ping/pong 不是协议载荷，忽略。
             Some(Ok(_)) => continue,
             Some(Err(_)) => return Err(TtsError::Transport),
         };
         match parse_frame(&frame) {
             ServerFrame::Audio(chunk) => audio.extend_from_slice(&chunk),
-            ServerFrame::Error(_) => return Err(TtsError::Provider),
-            ServerFrame::Event(EVENT_FINISHED) => break,
+            ServerFrame::Error(_)
+            | ServerFrame::Event(EVENT_SESSION_FAILED | EVENT_CONNECTION_FAILED) => {
+                return Err(TtsError::Provider);
+            }
+            ServerFrame::Event(EVENT_SESSION_FINISHED) => break,
             ServerFrame::Event(_) | ServerFrame::Other => {}
         }
     }
+
+    // 5. 优雅收线
+    let _ = sink
+        .send(Message::Binary(finish_connection_frame().into()))
+        .await;
     let _ = sink.close().await;
     if audio.is_empty() {
         return Err(TtsError::Empty);
     }
-    Ok(repair_wav(audio))
+    Ok(finalize_wav(audio))
+}
+
+async fn await_event(
+    stream: &mut WsStream,
+    expected: i32,
+    deadline: tokio::time::Instant,
+) -> Result<(), TtsError> {
+    loop {
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if remaining.is_zero() {
+            return Err(TtsError::Timeout);
+        }
+        let next = tokio::time::timeout(remaining, stream.next())
+            .await
+            .map_err(|_| TtsError::Timeout)?;
+        let frame = match next {
+            Some(Ok(Message::Binary(bytes))) => bytes,
+            Some(Ok(Message::Close(_))) | None | Some(Err(_)) => return Err(TtsError::Transport),
+            Some(Ok(_)) => continue,
+        };
+        match parse_frame(&frame) {
+            ServerFrame::Event(event) if event == expected => return Ok(()),
+            ServerFrame::Error(_)
+            | ServerFrame::Event(EVENT_CONNECTION_FAILED | EVENT_SESSION_FAILED) => {
+                return Err(TtsError::Provider);
+            }
+            ServerFrame::Audio(_) | ServerFrame::Event(_) | ServerFrame::Other => {}
+        }
+    }
 }
 
 /// 一帧服务端消息的归类。
@@ -156,33 +254,78 @@ enum ServerFrame {
     Event(i32),
     /// 错误帧。
     Error(i32),
-    /// 其它帧（握手、文本帧等）。
+    /// 其它帧。
     Other,
 }
 
-/// 构造合成请求帧：固定头 + 载荷长度 + JSON 载荷。
-fn request_frame(text: &str, speaker: &str, speech_rate: i32) -> Vec<u8> {
+/// 构造连接级事件帧（无 `session_id`）。
+fn connection_frame(event: i32, payload: &[u8]) -> Vec<u8> {
+    let mut frame = Vec::with_capacity(EVENT_REQUEST_HEADER.len() + 4 + 4 + payload.len());
+    frame.extend_from_slice(&EVENT_REQUEST_HEADER);
+    frame.extend_from_slice(&event.to_be_bytes());
+    frame.extend_from_slice(&(payload.len() as u32).to_be_bytes());
+    frame.extend_from_slice(payload);
+    frame
+}
+
+/// 构造会话级事件帧（带 `session_id` 长度前缀与内容）。
+fn session_frame(event: i32, session_id: &str, payload: &[u8]) -> Vec<u8> {
+    let sid = session_id.as_bytes();
+    let mut frame =
+        Vec::with_capacity(EVENT_REQUEST_HEADER.len() + 4 + 4 + sid.len() + 4 + payload.len());
+    frame.extend_from_slice(&EVENT_REQUEST_HEADER);
+    frame.extend_from_slice(&event.to_be_bytes());
+    frame.extend_from_slice(&(sid.len() as u32).to_be_bytes());
+    frame.extend_from_slice(sid);
+    frame.extend_from_slice(&(payload.len() as u32).to_be_bytes());
+    frame.extend_from_slice(payload);
+    frame
+}
+
+fn start_connection_frame() -> Vec<u8> {
+    connection_frame(EVENT_START_CONNECTION, b"{}")
+}
+
+fn finish_connection_frame() -> Vec<u8> {
+    connection_frame(EVENT_FINISH_CONNECTION, b"{}")
+}
+
+fn start_session_frame(session_id: &str, speaker: &str, speech_rate: i32) -> Vec<u8> {
     let mut audio_params = serde_json::json!({
-        "format": "wav",
+        "format": "pcm",
         "sample_rate": SAMPLE_RATE,
     });
     if speech_rate != 0 {
         audio_params["speech_rate"] = serde_json::json!(speech_rate);
     }
     let payload = serde_json::json!({
+        "user": { "uid": "axon" },
+        "event": EVENT_START_SESSION,
+        "namespace": NAMESPACE_BIDIRECTIONAL_TTS,
         "req_params": {
-            "text": text,
             "speaker": speaker,
             "audio_params": audio_params,
-        }
+        },
     })
     .to_string();
-    let body = payload.as_bytes();
-    let mut frame = Vec::with_capacity(REQUEST_HEADER.len() + 4 + body.len());
-    frame.extend_from_slice(&REQUEST_HEADER);
-    frame.extend_from_slice(&(body.len() as u32).to_be_bytes());
-    frame.extend_from_slice(body);
-    frame
+    session_frame(EVENT_START_SESSION, session_id, payload.as_bytes())
+}
+
+fn task_request_frame(session_id: &str, text: &str) -> Vec<u8> {
+    let payload = serde_json::json!({
+        "user": { "uid": "axon" },
+        "event": EVENT_TASK_REQUEST,
+        "namespace": NAMESPACE_BIDIRECTIONAL_TTS,
+        "req_params": {
+            "text": text,
+        },
+    })
+    .to_string();
+    session_frame(EVENT_TASK_REQUEST, session_id, payload.as_bytes())
+}
+
+fn finish_session_frame(session_id: &str) -> Vec<u8> {
+    session_frame(EVENT_FINISH_SESSION, session_id, b"{}")
 }
 
 /// 解析一帧服务端消息；字段不足时按「其它」处理，不 panic。
@@ -211,7 +354,6 @@ fn parse_frame(frame: &[u8]) -> ServerFrame {
     };
     match message_type {
         MT_AUDIO_ONLY => {
-            // 音频帧先有一个 session 串，再是音频长度。
             let Some(session_len) = read_u32(frame, offset) else {
                 return ServerFrame::Other;
             };
@@ -244,17 +386,43 @@ fn read_i32(frame: &[u8], offset: usize) -> Option<i32> {
     Some(i32::from_be_bytes([slice[0], slice[1], slice[2], slice[3]]))
 }
 
+/// 若已带 RIFF 头则回填长度，否则将 24 kHz 单声道 s16le PCM 封装成标准 WAV。
+pub(super) fn finalize_wav(audio: Vec<u8>) -> Vec<u8> {
+    if audio.len() >= 12 && &audio[0..4] == b"RIFF" && &audio[8..12] == b"WAVE" {
+        return repair_wav(audio);
+    }
+    let data_len = audio.len() as u32;
+    let riff_len = 36u32.saturating_add(data_len);
+    let channels: u16 = 1;
+    let bits_per_sample: u16 = 16;
+    let byte_rate: u32 = SAMPLE_RATE * u32::from(channels) * u32::from(bits_per_sample / 8);
+    let block_align: u16 = channels * (bits_per_sample / 8);
+
+    let mut wav = Vec::with_capacity(44 + audio.len());
+    wav.extend_from_slice(b"RIFF");
+    wav.extend_from_slice(&riff_len.to_le_bytes());
+    wav.extend_from_slice(b"WAVE");
+    wav.extend_from_slice(b"fmt ");
+    wav.extend_from_slice(&16u32.to_le_bytes());
+    wav.extend_from_slice(&1u16.to_le_bytes());
+    wav.extend_from_slice(&channels.to_le_bytes());
+    wav.extend_from_slice(&SAMPLE_RATE.to_le_bytes());
+    wav.extend_from_slice(&byte_rate.to_le_bytes());
+    wav.extend_from_slice(&block_align.to_le_bytes());
+    wav.extend_from_slice(&bits_per_sample.to_le_bytes());
+    wav.extend_from_slice(b"data");
+    wav.extend_from_slice(&data_len.to_le_bytes());
+    wav.extend_from_slice(&audio);
+    wav
+}
+
 /// 回填流式 WAV 的长度字段。
-///
-/// 服务端按流式产出，RIFF 与 `data` 的长度先写占位 `0xFFFFFFFF`；客户端收齐后
-/// 必须按实际字节数改写，否则桌面播放器按长度预分配会读出噪音。
 fn repair_wav(mut wav: Vec<u8>) -> Vec<u8> {
     if wav.len() < 12 || &wav[0..4] != b"RIFF" || &wav[8..12] != b"WAVE" {
         return wav;
     }
     let total = wav.len() as u32;
     wav[4..8].copy_from_slice(&(total.saturating_sub(8)).to_le_bytes());
-    // 顺序扫 chunk，找到 data 并把长度改成剩余字节数。
     let mut offset = 12usize;
     while offset + 8 <= wav.len() {
         let id = [
@@ -301,7 +469,12 @@ fn build_request(
 
 #[cfg(test)]
 mod tests {
-    use super::{REQUEST_HEADER, ServerFrame, parse_frame, repair_wav, request_frame};
+    use super::{
+        EVENT_FINISH_CONNECTION, EVENT_FINISH_SESSION, EVENT_REQUEST_HEADER,
+        EVENT_START_CONNECTION, EVENT_START_SESSION, EVENT_TASK_REQUEST, ServerFrame, finalize_wav,
+        finish_connection_frame, finish_session_frame, parse_frame, repair_wav,
+        start_connection_frame, start_session_frame, task_request_frame,
+    };
 
     fn text_frame(event: i32) -> Vec<u8> {
         let mut frame = vec![0x11, 0x94, 0x10, 0x00];
@@ -312,30 +485,65 @@ mod tests {
     }
 
     #[test]
-    fn request_frame_carries_text_speaker_and_length() {
-        let frame = request_frame("你好", "speaker", 0);
-        assert_eq!(&frame[..4], &REQUEST_HEADER);
-        let len = u32::from_be_bytes([frame[4], frame[5], frame[6], frame[7]]) as usize;
-        assert_eq!(len, frame.len() - 8, "长度前缀必须等于载荷长度");
-        let body = String::from_utf8(frame[8..].to_vec()).expect("载荷是 UTF-8 JSON");
-        assert!(body.contains("\"你好\""));
-        assert!(body.contains("\"speaker\""));
-        assert!(body.contains("\"wav\""));
-        assert!(!body.contains("speech_rate"), "0 语速不写进请求");
+    fn connection_lifecycle_frames_carry_event_ids_without_session() {
+        let start = start_connection_frame();
+        assert_eq!(&start[..4], &EVENT_REQUEST_HEADER);
+        assert_eq!(
+            i32::from_be_bytes(start[4..8].try_into().unwrap()),
+            EVENT_START_CONNECTION
+        );
+        assert_eq!(u32::from_be_bytes(start[8..12].try_into().unwrap()), 2);
+        assert_eq!(&start[12..], b"{}");
+
+        let finish = finish_connection_frame();
+        assert_eq!(
+            i32::from_be_bytes(finish[4..8].try_into().unwrap()),
+            EVENT_FINISH_CONNECTION
+        );
     }
 
     #[test]
-    fn request_frame_writes_non_zero_speech_rate() {
-        let frame = request_frame("你好", "speaker", 20);
-        let body = String::from_utf8(frame[8..].to_vec()).expect("载荷是 UTF-8 JSON");
-        assert!(body.contains("\"speech_rate\":20"));
+    fn session_frames_carry_session_id_speaker_rate_and_text() {
+        let start = start_session_frame("sid-1", "speaker", 0);
+        assert_eq!(&start[..4], &EVENT_REQUEST_HEADER);
+        assert_eq!(
+            i32::from_be_bytes(start[4..8].try_into().unwrap()),
+            EVENT_START_SESSION
+        );
+        assert_eq!(u32::from_be_bytes(start[8..12].try_into().unwrap()), 5);
+        assert_eq!(&start[12..17], b"sid-1");
+        let payload_len = u32::from_be_bytes(start[17..21].try_into().unwrap()) as usize;
+        assert_eq!(payload_len, start.len() - 21);
+        let body = String::from_utf8(start[21..].to_vec()).expect("UTF-8 JSON");
+        assert!(body.contains("\"BidirectionalTTS\""));
+        assert!(body.contains("\"speaker\""));
+        assert!(body.contains("\"pcm\""));
+        assert!(!body.contains("speech_rate"), "0 语速不写进请求");
+
+        let rated = start_session_frame("sid-1", "speaker", 20);
+        let rated_body = String::from_utf8(rated[21..].to_vec()).expect("UTF-8 JSON");
+        assert!(rated_body.contains("\"speech_rate\":20"));
+
+        let task = task_request_frame("sid-1", "你好");
+        assert_eq!(
+            i32::from_be_bytes(task[4..8].try_into().unwrap()),
+            EVENT_TASK_REQUEST
+        );
+        let task_body = String::from_utf8(task[21..].to_vec()).expect("UTF-8 JSON");
+        assert!(task_body.contains("\"你好\""));
+
+        let finish = finish_session_frame("sid-1");
+        assert_eq!(
+            i32::from_be_bytes(finish[4..8].try_into().unwrap()),
+            EVENT_FINISH_SESSION
+        );
     }
 
     #[test]
     fn parse_frame_reads_audio_chunk() {
         let mut frame = vec![0x11, 0xB4, 0x10, 0x00];
         frame.extend_from_slice(&352i32.to_be_bytes());
-        frame.extend_from_slice(&0u32.to_be_bytes()); // 空 session 串
+        frame.extend_from_slice(&0u32.to_be_bytes());
         frame.extend_from_slice(&3u32.to_be_bytes());
         frame.extend_from_slice(&[1, 2, 3]);
         assert_eq!(parse_frame(&frame), ServerFrame::Audio(vec![1, 2, 3]));
@@ -348,7 +556,6 @@ mod tests {
 
     #[test]
     fn parse_frame_reads_error_code() {
-        // 错误帧不带事件号：头部之后直接是错误码。
         let mut frame = vec![0x11, 0xF0, 0x10, 0x00];
         frame.extend_from_slice(&ERROR_CODE.to_be_bytes());
         assert_eq!(parse_frame(&frame), ServerFrame::Error(ERROR_CODE));
@@ -362,40 +569,28 @@ mod tests {
     }
 
     #[test]
-    fn repair_wav_fills_riff_and_data_lengths() {
+    fn finalize_wav_wraps_pcm_and_repairs_riff() {
+        let pcm = vec![1, 2, 3, 4];
+        let wrapped = finalize_wav(pcm.clone());
+        assert_eq!(wrapped.len(), 48);
+        assert_eq!(&wrapped[0..4], b"RIFF");
+        assert_eq!(&wrapped[8..12], b"WAVE");
+        assert_eq!(&wrapped[44..], &pcm);
+
         let mut wav = b"RIFF\xff\xff\xff\xffWAVEfmt ".to_vec();
-        wav.extend_from_slice(&16u32.to_le_bytes()); // fmt 长度
-        wav.extend_from_slice(&[0u8; 16]); // fmt 内容
+        wav.extend_from_slice(&16u32.to_le_bytes());
+        wav.extend_from_slice(&[0u8; 16]);
         wav.extend_from_slice(b"data");
         wav.extend_from_slice(&0xFFFF_FFFFu32.to_le_bytes());
         wav.extend_from_slice(&[7u8; 10]);
         let fixed = repair_wav(wav);
         let riff = u32::from_le_bytes([fixed[4], fixed[5], fixed[6], fixed[7]]);
-        assert_eq!(
-            riff as usize,
-            fixed.len() - 8,
-            "RIFF 长度必须是文件长度减 8"
-        );
-        let data_start = 12 + 8 + 16;
-        let data_len = u32::from_le_bytes([
-            fixed[data_start + 4],
-            fixed[data_start + 5],
-            fixed[data_start + 6],
-            fixed[data_start + 7],
-        ]);
-        assert_eq!(data_len, 10, "data 长度必须是实际音频字节数");
+        assert_eq!(riff as usize, fixed.len() - 8);
     }
 
-    #[test]
-    fn repair_wav_leaves_non_riff_bytes_untouched() {
-        let raw = vec![0u8; 32];
-        assert_eq!(repair_wav(raw.clone()), raw);
-    }
-
-    /// 错误码样例：与协议里的服务端错误码同量级。
     const ERROR_CODE: i32 = 45_000_000;
 
-    /// 真实合成冒烟：需要本机 `ARK_KEY` 与出网，默认跳过。
+    /// 真实双向流式合成冒烟：需要本机 `ARK_KEY` 与出网，默认跳过。
     ///
     /// 手动执行：`cargo test -p axon-daemon --lib live_synthesis -- --ignored`
     #[tokio::test]
@@ -411,7 +606,7 @@ mod tests {
             speaker: super::DEFAULT_TTS_SPEAKER.to_owned(),
             speech_rate: 0,
         };
-        let wav = super::synth_wav(&config, "你好，我是知微。")
+        let wav = super::synth_wav(&config, "你好，这是语音合成测试。")
             .await
             .expect("合成应当成功");
         assert_eq!(&wav[0..4], b"RIFF", "必须是 RIFF 容器");

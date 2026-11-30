@@ -83,15 +83,13 @@ fn voice_mutation_roundtrip_auto_fills_provider_defaults() {
 }
 
 #[test]
-fn voice_mutation_supports_rename_enable_toggle_clear_ws_and_removals() {
+fn voice_mutation_supports_rename_enable_toggle_secret_and_removals() {
     let mut config = AxonConfig::default();
     let add = voice_command(&[
         "--channel",
         "bailian",
         "--protocol",
         "dashscope",
-        "--websocket-url",
-        "wss://example.invalid/custom",
         "--model",
         "qwen-tts",
         "--id",
@@ -106,12 +104,8 @@ fn voice_mutation_supports_rename_enable_toggle_clear_ws_and_removals() {
         config.voice.channels[0].base_url,
         "wss://dashscope.aliyuncs.com/api-ws/v1/inference"
     );
-    assert_eq!(
-        config.voice.channels[0].websocket_url.as_deref(),
-        Some("wss://example.invalid/custom")
-    );
 
-    // 改名、停用、清除 websocket_url 并写入密钥
+    // 改名、停用并写入密钥
     let edit = voice_command(&[
         "--channel",
         "bailian",
@@ -119,14 +113,12 @@ fn voice_mutation_supports_rename_enable_toggle_clear_ws_and_removals() {
         "bailian-main",
         "--channel-enabled",
         "false",
-        "--clear-websocket-url",
         "--api-key",
         "sk-demo-voice-secret",
     ]);
     let (_, env_changes) = apply_voice_mutation(&mut config, &edit).unwrap();
     assert_eq!(config.voice.channels[0].name, "bailian-main");
     assert!(!config.voice.channels[0].enabled);
-    assert!(config.voice.channels[0].websocket_url.is_none());
     assert_eq!(
         config.voice.channels[0].api_key_env.as_deref(),
         Some("DASHSCOPE_API_KEY")

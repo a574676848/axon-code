@@ -1,512 +1,381 @@
-//! 云端语音提供方端口：阿里百炼与火山引擎 ASR/TTS 的唯一接入点。
+//! 云端语音提供方端口：火山引擎与阿里百炼双向流式 ASR / TTS 的唯一接入点。
 //!
-//! 识别与合成由云端提供方承担，daemon 侧只保留这个端口：协议帧、桥状态机、
-//! 回合编排与停播闭环都不依赖具体提供方。接入提供方时，只要在这里返回一个
-//! 实现了 [`HostTransport`] 的传输，并给出预热要请求的族与模型标识，
-//! daemon 其余模块不需要改动。
-//!
-//! 运行参数由 [`VoiceRuntime`] 承载：用户层 `[voice]` 段经 CLI 映射后注入，
-//! 未注入时按进程环境兜底。模型与参数都由这一份快照裁决，运行期不再反复读
-//! 环境变量，配置改动只在下次启动生效，行为可预期优先于热更新。
+//! 识别与合成统一走双向流式 WebSocket 通道，由 `[voice]` 配置驱动并通过
+//! [`VoiceRuntimeHandle`] 支持配置保存与密钥更新后热替换，无需重启 daemon。
+//! 缺配置或凭据时如实留空并回报 `provider_unavailable`，不做隐式环境变量兜底。
 
-use super::gateway_voice_realtime_protocol::{SessionConfig, TurnDetection};
+use std::sync::{Arc, RwLock};
+
 use super::gateway_voice_worker::BoxedTransport;
-use super::voice_asr_volc::{
-    DEFAULT_ASR_ENDPOINT, DEFAULT_ASR_LANGUAGE, DEFAULT_ASR_MODEL, DEFAULT_ASR_RESOURCE_ID,
-    VolcAsrConfig, VolcAsrTransport,
-};
-use super::voice_tts_volc::{
-    DEFAULT_TTS_ENDPOINT, DEFAULT_TTS_RESOURCE_ID, DEFAULT_TTS_SPEAKER, VolcTtsConfig,
-};
+use super::voice_asr_dashscope::{DashscopeAsrConfig, DashscopeAsrTransport};
+use super::voice_asr_volc::{VolcAsrConfig, VolcAsrTransport};
+use super::voice_tts_dashscope::DashscopeTtsConfig;
+use super::voice_tts_volc::VolcTtsConfig;
 
 /// 一次会话的提供方通道：传输、预热请求的族与模型标识。
 pub(super) struct ProviderSession {
     /// 与提供方之间的帧传输。
     pub(super) transport: BoxedTransport,
-    /// 预热请求的模型族（`vad`/`asr`/`tts`/`cue`）。
+    /// 预热请求的模型族（`asr`）。
     pub(super) family: &'static str,
     /// 预热请求的模型标识，由提供方配置给出。
     pub(super) model: String,
 }
 
-/// 打开一次级联会话的提供方通道。
+/// 双向流式语音识别提供方配置。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum VoiceAsrConfig {
+    /// 火山引擎 Agent Plan 双向流式识别（`bigmodel_async`）。
+    Volc(VolcAsrConfig),
+    /// 阿里百炼实时双向流式识别（`run-task` / `finish-task`）。
+    Dashscope(DashscopeAsrConfig),
+}
+
+impl VoiceAsrConfig {
+    /// 上报给运行态与 `ready` 帧的模型标识。
+    #[must_use]
+    pub fn model(&self) -> &str {
+        match self {
+            Self::Volc(cfg) => &cfg.model,
+            Self::Dashscope(cfg) => &cfg.model,
+        }
+    }
+}
+
+/// 双向流式语音合成提供方配置。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum VoiceTtsConfig {
+    /// 火山引擎 Agent Plan 双向流式合成（`BidirectionalTTS`）。
+    Volc(VolcTtsConfig),
+    /// 阿里百炼实时双向流式合成（`run-task` / `continue-task` / `finish-task`）。
+    Dashscope(DashscopeTtsConfig),
+}
+
+impl VoiceTtsConfig {
+    /// 当前合成条目的音色标识。
+    #[must_use]
+    pub fn speaker(&self) -> &str {
+        match self {
+            Self::Volc(cfg) => &cfg.speaker,
+            Self::Dashscope(cfg) => &cfg.speaker,
+        }
+    }
+}
+
+/// 已就绪的 TTS 音色目录项：投影自 `[voice.models]`（`role = "tts"` 且凭据齐全）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VoiceTtsCatalogEntry {
+    /// 模型路由名称，对应 `/api/v1/voice/presets` 的 `id`。
+    pub id: String,
+    /// 展示名称。
+    pub name: String,
+    /// 上游音色标识。
+    pub speaker: String,
+    /// 所属供应商协议（`volcengine-ark-multimodal` 或 `dashscope`）。
+    pub provider: String,
+    /// 实际合成连接参数。
+    pub config: VoiceTtsConfig,
+    /// 是否为当前排序第一的默认条目。
+    pub is_default: bool,
+}
+
+/// 打开一次语音识别会话的提供方通道。
 ///
 /// # Errors
 ///
-/// 返回对外错误码。级联车道缺少识别渠道配置或握手失败时为 `provider_unavailable`。
+/// 缺少识别配置或握手失败时返回 `provider_unavailable`。
 pub(super) fn open(runtime: &VoiceRuntime) -> Result<ProviderSession, &'static str> {
     let config = runtime.asr().ok_or("provider_unavailable")?;
-    let transport = VolcAsrTransport::open(config).map_err(|_| "provider_unavailable")?;
+    let transport: BoxedTransport = match config {
+        VoiceAsrConfig::Volc(volc) => {
+            Box::new(VolcAsrTransport::open(volc).map_err(|_| "provider_unavailable")?)
+        }
+        VoiceAsrConfig::Dashscope(dashscope) => {
+            Box::new(DashscopeAsrTransport::open(dashscope).map_err(|_| "provider_unavailable")?)
+        }
+    };
     Ok(ProviderSession {
-        transport: Box::new(transport),
+        transport,
         family: "asr",
-        model: config.model.clone(),
+        model: config.model().to_owned(),
     })
 }
 
-/// 语音车道。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Lane {
-    /// 级联：ASR → 文本回合 → TTS。尚未接入云端流式识别。
-    Cascade,
-    /// 端到端 realtime：一条 WS 连接完成识别、生成与合成。
-    Realtime,
-}
-
-/// realtime 车道的协议实现。
-///
-/// 配置里 `channel.protocol` 的厂商名在这里映射，构造期一次性分派到具体实现，
-/// 会话循环不感知厂商，也不在每帧做字符串匹配。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum RealtimeProtocol {
-    /// 阿里百炼 Qwen-Audio Realtime：JSON 事件 + 24 kHz 下行。
-    #[default]
-    Bailian,
-    /// 火山方舟实时语音：二进制帧 + 原生采样率下行。
-    Volc,
-}
-
-impl RealtimeProtocol {
-    /// 按配置里的协议名构造；未知取值回落百炼（M3 已验证的默认车道）。
-    #[must_use]
-    pub fn from_code(code: &str) -> Self {
-        match code {
-            "volcengine-ark-multimodal" | "volcengine_ark" | "volc" => Self::Volc,
-            _ => Self::Bailian,
-        }
-    }
-}
-
-/// realtime 车道的连接参数与会话配置。
-#[derive(Debug, Clone, PartialEq)]
-pub struct RealtimeEndpoint {
-    /// 完整 WS 地址，已带 `model` 查询参数。
-    pub url: String,
-    /// `Authorization: Bearer` 的凭据。
-    pub api_key: String,
-    /// 上报给运行态与 `ready` 帧的模型标识。
-    pub model: String,
-    /// 提供方协议；决定会话循环实例化哪个实现。
-    pub protocol: RealtimeProtocol,
-    /// 会话配置。
-    pub session: SessionConfig,
-}
-
-impl RealtimeEndpoint {
-    /// 用用户配置里的最小字段构造。
-    ///
-    /// 人格**不在这里定**：建会话时由 [`VoiceRuntime::persona_instructions`] 从
-    /// `SOUL.md` 现算，这里只放内置兜底。语速留给服务端：`[voice]` 段的语速是
-    /// 合成语义（-50..=100），与 realtime 的倍率语义（0.5..=2.0）不同，不能互相搬运。
-    #[must_use]
-    pub fn from_config(
-        base_url: &str,
-        api_key: String,
-        model: String,
-        voice: String,
-        language: &str,
-        turn_detection: &str,
-        protocol: RealtimeProtocol,
-    ) -> Self {
-        let url = with_model_query(base_url, &model);
-        Self {
-            url,
-            api_key,
-            model,
-            protocol,
-            session: SessionConfig {
-                voice,
-                instructions: DEFAULT_REALTIME_INSTRUCTIONS.to_owned(),
-                speech_rate: None,
-                language: language.to_owned(),
-                turn_detection: TurnDetection::from_code(turn_detection),
-                max_history_turns: None,
-            },
-        }
-    }
-
-    /// 建会话前注入本次的语音人格；人格由 `SOUL.md` 抽茧而来，不走配置。
-    #[must_use]
-    pub fn with_instructions(mut self, instructions: String) -> Self {
-        self.session.instructions = instructions;
-        self
-    }
-}
-
-/// 语音运行参数快照：一次装配、全会话只读。
-#[derive(Debug, Clone, PartialEq)]
+/// 语音运行参数快照：由 `[voice]` 配置段映射产生，支持经 [`VoiceRuntimeHandle`] 热替换。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct VoiceRuntime {
-    realtime: Option<RealtimeEndpoint>,
-    tts: Option<VolcTtsConfig>,
-    asr: Option<VolcAsrConfig>,
-    /// `SOUL.md` 路径：语音人格的唯一来源；None 时退回内置默认人格。
+    tts_catalog: Vec<VoiceTtsCatalogEntry>,
+    asr: Option<VoiceAsrConfig>,
+    /// `SOUL.md` 路径：语音人格的唯一来源；为空时退回中性默认提示。
     soul_path: Option<std::path::PathBuf>,
 }
 
 impl VoiceRuntime {
-    /// 按进程环境兜底装配。
-    ///
-    /// 用户层 `[voice]` 段未注入时走这条路径：凭据齐全才认为车道可用，
-    /// 缺凭据如实返回空，不拿空串去连。
+    /// 用已排序且凭据齐全的合成目录与识别配置装配。
     #[must_use]
-    pub fn from_env() -> Self {
+    pub fn new(tts_catalog: Vec<VoiceTtsCatalogEntry>, asr: Option<VoiceAsrConfig>) -> Self {
         Self {
-            realtime: realtime_from_env(),
-            tts: tts_from_env(),
-            asr: asr_from_env(),
-            soul_path: None,
-        }
-    }
-
-    /// 用已解析的部件装配。
-    #[must_use]
-    pub fn new(
-        realtime: Option<RealtimeEndpoint>,
-        tts: Option<VolcTtsConfig>,
-        asr: Option<VolcAsrConfig>,
-    ) -> Self {
-        Self {
-            realtime,
-            tts,
+            tts_catalog,
             asr,
             soul_path: None,
         }
     }
 
-    /// 绑定 `SOUL.md`：语音人格从这份文件抽茧，改完下一次会话就生效。
+    /// 绑定 `SOUL.md`：语音人格从这份文件抽茧。
     #[must_use]
     pub fn with_soul(mut self, soul_path: std::path::PathBuf) -> Self {
         self.soul_path = Some(soul_path);
         self
     }
 
-    /// 本次会话的语音人格：SOUL 抽茧，任何环节失败都回落到内置默认。
-    ///
-    /// 每次建会话现算而不是装配时缓存：改 SOUL 不用重启，也没有第二份配置可漂移。
+    /// 本次会话的语音人格：优先从 `SOUL.md` 抽茧，缺失时退回中性内置兜底。
     #[must_use]
     pub fn persona_instructions(&self) -> String {
         let Some(path) = self.soul_path.as_deref() else {
-            return DEFAULT_REALTIME_INSTRUCTIONS.to_owned();
+            return DEFAULT_VOICE_INSTRUCTIONS.to_owned();
         };
         std::fs::read_to_string(path)
             .ok()
             .and_then(|raw| axon_persona::SoulDocument::parse(&raw).ok())
             .map(|soul| axon_persona::render_voice_instructions(&soul.core))
             .filter(|text| !text.trim().is_empty())
-            .unwrap_or_else(|| DEFAULT_REALTIME_INSTRUCTIONS.to_owned())
+            .unwrap_or_else(|| DEFAULT_VOICE_INSTRUCTIONS.to_owned())
     }
 
-    /// realtime 车道参数；缺凭据时为 `None`。
+    /// 排序第一的默认合成渠道参数；未配置或缺少凭据时为 `None`。
     #[must_use]
-    pub fn realtime(&self) -> Option<&RealtimeEndpoint> {
-        self.realtime.as_ref()
+    pub fn tts(&self) -> Option<&VoiceTtsConfig> {
+        self.tts_catalog
+            .iter()
+            .find(|entry| entry.is_default)
+            .or_else(|| self.tts_catalog.first())
+            .map(|entry| &entry.config)
     }
 
-    /// 合成渠道参数；缺凭据时为 `None`。
+    /// 当前全部可用的合成条目清单（已按渠道/模型优先级与权重排好序）。
     #[must_use]
-    pub fn tts(&self) -> Option<&VolcTtsConfig> {
-        self.tts.as_ref()
+    pub fn tts_catalog(&self) -> &[VoiceTtsCatalogEntry] {
+        &self.tts_catalog
     }
 
-    /// 识别渠道参数；缺凭据时为 `None`。
+    /// 默认音色条目标识；无可用合成配置时为 `None`。
     #[must_use]
-    pub fn asr(&self) -> Option<&VolcAsrConfig> {
-        self.asr.as_ref()
+    pub fn default_tts_id(&self) -> Option<&str> {
+        self.tts_catalog
+            .iter()
+            .find(|entry| entry.is_default)
+            .or_else(|| self.tts_catalog.first())
+            .map(|entry| entry.id.as_str())
     }
 
-    /// 运行车道：realtime 配置齐全即走 realtime，否则如实回落到级联。
+    /// 按可选 `presetId` 解析目标合成配置（匹配模型名或音色标识）。
     #[must_use]
-    pub fn lane(&self) -> Lane {
-        if self.realtime.is_some() {
-            Lane::Realtime
-        } else {
-            Lane::Cascade
+    pub fn tts_for_preset(&self, preset_id: Option<&str>) -> PresetLookup<'_> {
+        let Some(requested) = preset_id.map(str::trim).filter(|id| !id.is_empty()) else {
+            return match self.tts() {
+                Some(config) => PresetLookup::Found(config),
+                None => PresetLookup::Unavailable,
+            };
+        };
+        match self
+            .tts_catalog
+            .iter()
+            .find(|entry| entry.id == requested || entry.speaker == requested)
+        {
+            Some(entry) => PresetLookup::Found(&entry.config),
+            None => PresetLookup::Unknown,
         }
     }
 
-    /// realtime 车道的模型标识；不可用时为空。
+    /// 识别渠道参数；未配置或缺少凭据时为 `None`。
     #[must_use]
-    pub fn realtime_model(&self) -> Option<String> {
-        self.realtime
-            .as_ref()
-            .map(|endpoint| endpoint.model.clone())
+    pub fn asr(&self) -> Option<&VoiceAsrConfig> {
+        self.asr.as_ref()
     }
 }
 
-/// 读取 realtime 配置。
-fn realtime_from_env() -> Option<RealtimeEndpoint> {
-    let api_key = first_env(&[ENV_REALTIME_API_KEY, ENV_DASHSCOPE_API_KEY])?;
-    let model = env_or(ENV_REALTIME_MODEL, DEFAULT_REALTIME_MODEL);
-    let base = env_or(ENV_REALTIME_URL, DEFAULT_REALTIME_BASE_URL);
-    Some(RealtimeEndpoint {
-        // 环境兜底路径没有 `[voice]` 段可读，固定走 M3 已验证的百炼车道。
-        protocol: RealtimeProtocol::Bailian,
-        url: with_model_query(&base, &model),
-        api_key,
-        model,
-        session: SessionConfig {
-            voice: env_or(ENV_REALTIME_VOICE, DEFAULT_REALTIME_VOICE),
-            // 人格只有一份真源（SOUL）；env 不能再成为第三种写法。
-            instructions: DEFAULT_REALTIME_INSTRUCTIONS.to_owned(),
-            speech_rate: env_number::<f32>(ENV_REALTIME_SPEECH_RATE)
-                .filter(|rate| (0.5..=2.0).contains(rate)),
-            language: env_or(ENV_REALTIME_LANGUAGE, "zh"),
-            turn_detection: match env_or(ENV_REALTIME_TURN_DETECTION, "server_vad").as_str() {
-                "manual" => TurnDetection::Manual,
-                _ => TurnDetection::ServerVad {
-                    threshold: env_number::<f32>(ENV_REALTIME_VAD_THRESHOLD)
-                        .filter(|value| (-1.0..=1.0).contains(value))
-                        .unwrap_or(super::gateway_voice_realtime_protocol::DEFAULT_VAD_THRESHOLD),
-                    silence_ms: env_number::<u32>(ENV_REALTIME_SILENCE_MS)
-                        .filter(|value| (200..=6_000).contains(value))
-                        .unwrap_or(super::gateway_voice_realtime_protocol::DEFAULT_SILENCE_MS),
-                },
-            },
-            max_history_turns: env_number::<u32>(ENV_REALTIME_MAX_HISTORY_TURNS)
-                .filter(|value| (1..=50).contains(value)),
-        },
-    })
+/// 音色预设查找结果。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PresetLookup<'a> {
+    /// 命中已配置且凭据齐全的合成条目。
+    Found(&'a VoiceTtsConfig),
+    /// 未指定 `presetId` 且当前无任何可用合成配置。
+    Unavailable,
+    /// 指定了非空 `presetId`，但在当前已配置的合成清单中不存在。
+    Unknown,
 }
 
-/// 读取合成渠道参数：语音专用变量优先，回退到方舟通用凭据。
-fn tts_from_env() -> Option<VolcTtsConfig> {
-    // 方舟的 Agent Plan 用同一把 ARK 凭据签语音，这里按「专用 → 通用」顺序取。
-    let api_key = first_env(&[ENV_TTS_API_KEY, ENV_ARK_KEY, ENV_VOLC_API_KEY])?;
-    Some(VolcTtsConfig {
-        endpoint: env_or(ENV_TTS_URL, DEFAULT_TTS_ENDPOINT),
-        api_key,
-        resource_id: env_or(ENV_TTS_RESOURCE_ID, DEFAULT_TTS_RESOURCE_ID),
-        speaker: env_or(ENV_TTS_SPEAKER, DEFAULT_TTS_SPEAKER),
-        speech_rate: env_number::<i32>(ENV_TTS_SPEECH_RATE)
-            .filter(|rate| (-50..=100).contains(rate))
-            .unwrap_or(0),
-    })
-}
-
-/// 读取识别渠道参数：识别专用变量优先，回退到方舟通用凭据。
+/// 线程安全的语音运行态热更新句柄。
 ///
-/// 端点缺省为 Agent Plan 的流式识别通道；`nostream` 指「一次连接一次请求」，
-/// 与上层「一句一收尾」的合同一致，不是禁用流式。
-fn asr_from_env() -> Option<VolcAsrConfig> {
-    let api_key = first_env(&[ENV_ASR_API_KEY, ENV_ARK_KEY, ENV_VOLC_API_KEY])?;
-    Some(VolcAsrConfig::new(
-        env_or(ENV_ASR_URL, DEFAULT_ASR_ENDPOINT),
-        api_key,
-        env_or(ENV_ASR_RESOURCE_ID, DEFAULT_ASR_RESOURCE_ID),
-        env_or(ENV_ASR_MODEL, DEFAULT_ASR_MODEL),
-        env_or(ENV_ASR_LANGUAGE, DEFAULT_ASR_LANGUAGE),
-    ))
+/// 每次请求通过 `snapshot()` 取走一份只读 `Arc<VoiceRuntime>`，写配置或密钥后通过
+/// `replace()` 原子替换，无需重启 daemon 即可立即生效。
+#[derive(Debug, Clone)]
+pub struct VoiceRuntimeHandle {
+    inner: Arc<RwLock<Arc<VoiceRuntime>>>,
 }
 
-/// 默认端点：百炼北京区 realtime 服务。
-const DEFAULT_REALTIME_BASE_URL: &str =
-    "wss://ws-twfnk5udhmcshkby.cn-beijing.maas.aliyuncs.com/api-ws/v1/realtime";
-/// 默认模型：探针验证过的端到端实时模型。
-const DEFAULT_REALTIME_MODEL: &str = "qwen-audio-3.1-realtime-flash";
-/// 默认音色：与 TTS 探针一致，避免两条车道听起来像两个人。
-const DEFAULT_REALTIME_VOICE: &str = "longanlingxin_v3.1";
-/// 内置兜底人格：SOUL 缺失或解析失败时才会用到。
-///
-/// 正常路径是 `SOUL.md` 经 [`VoiceRuntime::persona_instructions`] 抽茧；
-/// realtime 的 `instructions` 每轮随会话重发，整份 SOUL 会拖慢首包并稀释指令，
-/// 所以抽茧只留人格骨架与语音红线。
-const DEFAULT_REALTIME_INSTRUCTIONS: &str = "\
-你是知微，先生的私人助理。\
-性情知性干练、外冷内热：对技术只认规范与落地闭环，对生活直接给方案、不唠叨。\
-说话短句、口语、先说结论，一次最多两句话；不用列表、不用 markdown、不复述先生的话。\
-称呼对方为「先生」，自称「我」；不确定就直说不确定，不编造。";
-
-/// 专用凭据变量名。
-const ENV_REALTIME_API_KEY: &str = "AXON_VOICE_REALTIME_API_KEY";
-/// 百炼通用凭据变量名，作为专用变量缺省时的回退。
-const ENV_DASHSCOPE_API_KEY: &str = "DASHSCOPE_API_KEY";
-/// 端点覆盖。
-const ENV_REALTIME_URL: &str = "AXON_VOICE_REALTIME_URL";
-/// 模型覆盖。
-const ENV_REALTIME_MODEL: &str = "AXON_VOICE_REALTIME_MODEL";
-/// 音色覆盖。
-const ENV_REALTIME_VOICE: &str = "AXON_VOICE_REALTIME_VOICE";
-/// 语速覆盖。
-const ENV_REALTIME_SPEECH_RATE: &str = "AXON_VOICE_REALTIME_SPEECH_RATE";
-/// 转写语言覆盖。
-const ENV_REALTIME_LANGUAGE: &str = "AXON_VOICE_REALTIME_LANGUAGE";
-/// 历史轮数覆盖。
-const ENV_REALTIME_MAX_HISTORY_TURNS: &str = "AXON_VOICE_REALTIME_MAX_HISTORY_TURNS";
-/// VAD 静音时长覆盖。
-const ENV_REALTIME_SILENCE_MS: &str = "AXON_VOICE_REALTIME_SILENCE_MS";
-/// VAD 阈值覆盖。
-const ENV_REALTIME_VAD_THRESHOLD: &str = "AXON_VOICE_REALTIME_VAD_THRESHOLD";
-/// 轮次检测策略覆盖：`manual` 为按键说话，缺省走服务端 VAD。
-const ENV_REALTIME_TURN_DETECTION: &str = "AXON_VOICE_REALTIME_TURN_DETECTION";
-
-/// 合成专用凭据变量名。
-const ENV_TTS_API_KEY: &str = "AXON_VOICE_TTS_API_KEY";
-/// 方舟 Agent Plan 通用凭据：语音与时序模型共用同一把。
-const ENV_ARK_KEY: &str = "ARK_KEY";
-/// 火山引擎通用凭据。
-const ENV_VOLC_API_KEY: &str = "VOLC_API_KEY";
-/// 合成端点覆盖。
-const ENV_TTS_URL: &str = "AXON_VOICE_TTS_URL";
-/// 合成资源标识覆盖。
-const ENV_TTS_RESOURCE_ID: &str = "AXON_VOICE_TTS_RESOURCE_ID";
-/// 合成音色覆盖。
-const ENV_TTS_SPEAKER: &str = "AXON_VOICE_TTS_SPEAKER";
-/// 合成语速覆盖。
-const ENV_TTS_SPEECH_RATE: &str = "AXON_VOICE_TTS_SPEECH_RATE";
-
-/// 识别专用凭据变量名。
-const ENV_ASR_API_KEY: &str = "AXON_VOICE_ASR_API_KEY";
-/// 识别端点覆盖。
-const ENV_ASR_URL: &str = "AXON_VOICE_ASR_URL";
-/// 识别资源标识覆盖。
-const ENV_ASR_RESOURCE_ID: &str = "AXON_VOICE_ASR_RESOURCE_ID";
-/// 识别模型标识覆盖。
-const ENV_ASR_MODEL: &str = "AXON_VOICE_ASR_MODEL";
-/// 识别语言覆盖。
-const ENV_ASR_LANGUAGE: &str = "AXON_VOICE_ASR_LANGUAGE";
-
-fn env_or(name: &str, fallback: &str) -> String {
-    std::env::var(name)
-        .ok()
-        .map(|value| value.trim().to_owned())
-        .filter(|value| !value.is_empty())
-        .unwrap_or_else(|| fallback.to_owned())
-}
-
-fn first_env(names: &[&str]) -> Option<String> {
-    names.iter().find_map(|name| {
-        std::env::var(name)
-            .ok()
-            .map(|value| value.trim().to_owned())
-            .filter(|value| !value.is_empty())
-    })
-}
-
-fn env_number<T: std::str::FromStr>(name: &str) -> Option<T> {
-    std::env::var(name)
-        .ok()
-        .and_then(|value| value.trim().parse::<T>().ok())
-}
-
-/// 把 `model` 拼进查询串；端点已经带了 `model` 参数时原样尊重。
-fn with_model_query(base: &str, model: &str) -> String {
-    if base.contains("model=") {
-        return base.to_owned();
+impl Default for VoiceRuntimeHandle {
+    fn default() -> Self {
+        Self::new(VoiceRuntime::default())
     }
-    let separator = if base.contains('?') { '&' } else { '?' };
-    format!("{base}{separator}model={model}")
 }
+
+impl VoiceRuntimeHandle {
+    /// 用初始语音运行态构造句柄。
+    #[must_use]
+    pub fn new(runtime: VoiceRuntime) -> Self {
+        Self {
+            inner: Arc::new(RwLock::new(Arc::new(runtime))),
+        }
+    }
+
+    /// 获取当前只读运行态快照。
+    #[must_use]
+    pub fn snapshot(&self) -> Arc<VoiceRuntime> {
+        Arc::clone(
+            &self
+                .inner
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        )
+    }
+
+    /// 原子替换为最新运行态快照。
+    pub fn replace(&self, runtime: VoiceRuntime) {
+        *self
+            .inner
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Arc::new(runtime);
+    }
+}
+
+/// 中性内置兜底语音输出规范：SOUL 缺失或解析失败时使用。
+const DEFAULT_VOICE_INSTRUCTIONS: &str = "\
+你是 Axon 语音助手。\
+说话短句、口语化、先说结论；不用列表、不用 markdown；不确定就直说不确定，不编造。";
 
 #[cfg(test)]
 mod tests {
+    use super::super::voice_asr_dashscope::DashscopeAsrConfig;
     use super::super::voice_asr_volc::VolcAsrConfig;
+    use super::super::voice_tts_dashscope::DashscopeTtsConfig;
     use super::super::voice_tts_volc::VolcTtsConfig;
-    use super::{Lane, VoiceRuntime, with_model_query};
+    use super::{
+        PresetLookup, VoiceAsrConfig, VoiceRuntime, VoiceRuntimeHandle, VoiceTtsCatalogEntry,
+        VoiceTtsConfig,
+    };
 
-    /// 真实 `SOUL.md` 抽茧：只在开发机手动执行，确认格式与口径真的对得上。
-    #[test]
-    #[ignore = "读真实 ~/.axon/SOUL.md，按需手动执行"]
-    fn real_soul_renders_voice_instructions() {
-        let Some(home) = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME"))
-        else {
-            return;
-        };
-        let soul_path = std::path::PathBuf::from(home).join(".axon").join("SOUL.md");
-        if !soul_path.is_file() {
-            return;
+    fn volc_entry(id: &str, speaker: &str, is_default: bool) -> VoiceTtsCatalogEntry {
+        VoiceTtsCatalogEntry {
+            id: id.to_owned(),
+            name: id.to_owned(),
+            speaker: speaker.to_owned(),
+            provider: "volcengine-ark-multimodal".to_owned(),
+            config: VoiceTtsConfig::Volc(VolcTtsConfig {
+                endpoint: "wss://example.invalid/tts".to_owned(),
+                api_key: "key".to_owned(),
+                resource_id: "seed-tts-2.0".to_owned(),
+                speaker: speaker.to_owned(),
+                speech_rate: 0,
+            }),
+            is_default,
         }
-        let runtime = VoiceRuntime::new(None, None, None).with_soul(soul_path);
-        let text = runtime.persona_instructions();
-        assert!(text.contains("知微"), "抽茧必须带身份名，实际：{text}");
-        assert!(text.contains("语音红线"), "抽茧必须带语音红线");
-        assert!(text.len() <= 1_300, "抽茧超出预算：{} 字节", text.len());
     }
 
-    /// 没有 SOUL 时回落到内置兜底，不把会话打成空提示。
+    fn bailian_entry(id: &str, speaker: &str, is_default: bool) -> VoiceTtsCatalogEntry {
+        VoiceTtsCatalogEntry {
+            id: id.to_owned(),
+            name: id.to_owned(),
+            speaker: speaker.to_owned(),
+            provider: "dashscope".to_owned(),
+            config: VoiceTtsConfig::Dashscope(DashscopeTtsConfig::new(
+                "",
+                "sk-bailian",
+                "qwen-audio-3.1-tts-plus",
+                speaker,
+                0,
+            )),
+            is_default,
+        }
+    }
+
     #[test]
-    fn missing_soul_falls_back_to_builtin_persona() {
-        let runtime = VoiceRuntime::new(None, None, None);
+    fn missing_soul_falls_back_to_neutral_voice_instructions() {
+        let runtime = VoiceRuntime::default();
         let text = runtime.persona_instructions();
         assert!(text.contains("不用 markdown"));
-    }
-
-    fn tts_config() -> VolcTtsConfig {
-        VolcTtsConfig {
-            endpoint: "wss://example.invalid/tts".to_owned(),
-            api_key: "key".to_owned(),
-            resource_id: "seed-tts-2.0".to_owned(),
-            speaker: "speaker".to_owned(),
-            speech_rate: 0,
-        }
+        assert!(!text.contains("知微"));
     }
 
     #[test]
-    fn runtime_without_realtime_falls_back_to_cascade() {
-        let runtime = VoiceRuntime::new(None, Some(tts_config()), None);
-        assert_eq!(runtime.lane(), Lane::Cascade);
-        assert!(runtime.realtime().is_none());
-        assert!(runtime.tts().is_some(), "合成与 realtime 相互独立");
-        assert!(runtime.realtime_model().is_none());
+    fn default_runtime_has_no_capabilities() {
+        let runtime = VoiceRuntime::default();
+        assert!(runtime.asr().is_none());
+        assert!(runtime.tts().is_none());
+        assert!(runtime.tts_catalog().is_empty());
+        assert!(runtime.default_tts_id().is_none());
     }
 
     #[test]
-    fn runtime_without_tts_still_reports_its_lane() {
-        let runtime = VoiceRuntime::new(None, None, None);
-        assert_eq!(runtime.lane(), Lane::Cascade);
-        assert!(runtime.tts().is_none(), "缺凭据必须如实为空");
-    }
-
-    #[test]
-    fn asr_config_alone_keeps_the_cascade_lane() {
+    fn preset_resolution_supports_default_id_and_speaker_and_rejects_unknown() {
         let runtime = VoiceRuntime::new(
-            None,
-            None,
-            Some(VolcAsrConfig::new(
+            vec![
+                volc_entry("doubao-tts", "speaker-a", true),
+                bailian_entry("qwen-tts", "Cherry", false),
+            ],
+            Some(VoiceAsrConfig::Dashscope(DashscopeAsrConfig::new(
+                "",
+                "sk-bailian",
+                "paraformer-realtime-v2",
+                "zh",
+            ))),
+        );
+        assert_eq!(runtime.default_tts_id(), Some("doubao-tts"));
+        assert!(matches!(
+            runtime.tts_for_preset(None),
+            PresetLookup::Found(cfg) if cfg.speaker() == "speaker-a"
+        ));
+        assert!(matches!(
+            runtime.tts_for_preset(Some("qwen-tts")),
+            PresetLookup::Found(cfg) if cfg.speaker() == "Cherry"
+        ));
+        assert!(matches!(
+            runtime.tts_for_preset(Some("Cherry")),
+            PresetLookup::Found(cfg) if cfg.speaker() == "Cherry"
+        ));
+        assert_eq!(
+            runtime.tts_for_preset(Some("unknown")),
+            PresetLookup::Unknown
+        );
+        assert_eq!(
+            VoiceRuntime::default().tts_for_preset(None),
+            PresetLookup::Unavailable
+        );
+        assert_eq!(
+            runtime.asr().map(VoiceAsrConfig::model),
+            Some("paraformer-realtime-v2")
+        );
+    }
+
+    #[test]
+    fn handle_replaces_snapshot_atomically() {
+        let handle = VoiceRuntimeHandle::default();
+        assert!(handle.snapshot().asr().is_none());
+        handle.replace(VoiceRuntime::new(
+            vec![volc_entry("doubao-tts", "speaker-a", true)],
+            Some(VoiceAsrConfig::Volc(VolcAsrConfig::new(
                 "wss://example.invalid/asr",
                 "key",
                 "volc.seedasr.sauc.duration",
-                "",
+                "doubao-seed-asr-2.0",
                 "zh",
-            )),
-        );
-        assert_eq!(runtime.lane(), Lane::Cascade, "识别渠道本身不改变车道判定");
-        let asr = runtime.asr().expect("识别渠道应当装配出来");
-        assert_eq!(asr.model, super::DEFAULT_ASR_MODEL, "模型名缺省产品口径");
-        assert!(runtime.realtime_model().is_none());
-    }
-
-    #[test]
-    fn realtime_protocol_recognizes_config_codes() {
-        use super::RealtimeProtocol;
+            ))),
+        ));
+        let snap = handle.snapshot();
         assert_eq!(
-            RealtimeProtocol::from_code("dashscope"),
-            RealtimeProtocol::Bailian
+            snap.asr().map(VoiceAsrConfig::model),
+            Some("doubao-seed-asr-2.0")
         );
-        assert_eq!(
-            RealtimeProtocol::from_code("volcengine-ark-multimodal"),
-            RealtimeProtocol::Volc
-        );
-        assert_eq!(
-            RealtimeProtocol::from_code("volcengine_ark"),
-            RealtimeProtocol::Volc
-        );
-        assert_eq!(RealtimeProtocol::from_code("volc"), RealtimeProtocol::Volc);
-    }
-
-    #[test]
-    fn model_query_is_appended_once() {
-        assert_eq!(
-            with_model_query("wss://host/path", "m1"),
-            "wss://host/path?model=m1"
-        );
-        assert_eq!(
-            with_model_query("wss://host/path?x=1", "m1"),
-            "wss://host/path?x=1&model=m1"
-        );
-        assert_eq!(
-            with_model_query("wss://host/path?model=fixed", "m1"),
-            "wss://host/path?model=fixed",
-            "端点自带 model 时不再拼第二个"
-        );
+        assert_eq!(snap.tts().map(VoiceTtsConfig::speaker), Some("speaker-a"));
     }
 }

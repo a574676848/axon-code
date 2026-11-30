@@ -31,6 +31,8 @@ pub(crate) struct AdapterDeps<'a> {
     pub workbench: WorkbenchHttpAdapter,
     /// 多 Key 存储；打不开时为 None，管理面整族不注册（按 404 呈现而不是 500）。
     pub key_store: Option<Arc<GatewayKeyStore>>,
+    /// 配置或密钥变更后的语音运行态热刷新回调。
+    pub on_voice_changed: Arc<dyn Fn() + Send + Sync>,
 }
 
 /// 按既定顺序装配全部路由族。
@@ -57,12 +59,14 @@ pub(crate) fn compose(deps: AdapterDeps<'_>) -> Arc<dyn GatewayHttpRouteHandler>
             runtime_root.to_path_buf(),
         )),
         // 配置类六族：配置、密钥、供应商发现、MCP 配置、技能清单、人设与准则。
-        Arc::new(crate::config_http_adapter::ConfigHttpAdapter::new(
-            config_path.to_path_buf(),
-        )),
-        Arc::new(crate::secrets_http_adapter::SecretsHttpAdapter::new(
-            config_path.to_path_buf(),
-        )),
+        Arc::new(
+            crate::config_http_adapter::ConfigHttpAdapter::new(config_path.to_path_buf())
+                .with_on_saved(Arc::clone(&deps.on_voice_changed)),
+        ),
+        Arc::new(
+            crate::secrets_http_adapter::SecretsHttpAdapter::new(config_path.to_path_buf())
+                .with_on_changed(Arc::clone(&deps.on_voice_changed)),
+        ),
         Arc::new(crate::providers_http_adapter::ProvidersHttpAdapter::new(
             config_path.to_path_buf(),
         )),

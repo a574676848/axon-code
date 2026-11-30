@@ -5,7 +5,7 @@
  * 而语音配置与模型管理同构，独立成篇更便于对照维护。
  */
 
-/** 语音供应商渠道 DTO：密钥只以变量名与真实配置状态出现，绝无明文。 */
+/** 语音供应商渠道 DTO：统一双向流式 WebSocket，密钥只以变量名与真实配置状态出现，绝无明文。 */
 export interface VoiceChannelDto {
   name: string;
   enabled: boolean;
@@ -13,8 +13,6 @@ export interface VoiceChannelDto {
   baseUrl: string;
   apiKeyEnv: string | null;
   apiKeyConfigured: boolean;
-  wireTransport: string;
-  websocketUrl: string | null;
   priority: number;
   weight: number;
 }
@@ -38,7 +36,6 @@ export interface VoiceConfigDto {
   channels: VoiceChannelDto[];
   models: VoiceModelDto[];
   protocols?: string[];
-  wireTransports?: string[];
   roles?: string[];
 }
 
@@ -49,8 +46,6 @@ export interface VoiceChannelInput {
   protocol: string;
   baseUrl: string;
   apiKeyEnv?: string | null;
-  wireTransport: string;
-  websocketUrl?: string | null;
   priority: number;
   weight: number;
 }

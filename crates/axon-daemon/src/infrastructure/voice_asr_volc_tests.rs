@@ -122,7 +122,7 @@ fn live_recognition_returns_expected_text() {
         .build()
         .expect("合成运行时");
     let wav = synth_runtime
-        .block_on(synth_wav(&tts, "你好，我是知微。"))
+        .block_on(synth_wav(&tts, "你好，这是语音识别测试。"))
         .expect("合成应成功");
     // 必须先释放合成运行时：识别通道内部会自己 block_on。
     drop(synth_runtime);
@@ -181,5 +181,5 @@ fn live_recognition_returns_expected_text() {
     transport.shutdown();
     let text = final_text.expect("必须收到定稿");
     assert!(!text.trim().is_empty(), "识别结果不应为空");
-    assert!(text.contains("知微"), "识别文本应包含参考词，实际：{text}");
+    assert!(text.contains("语音"), "识别文本应包含参考词，实际：{text}");
 }

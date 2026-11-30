@@ -50,7 +50,7 @@ disabled = []
 # 一期支持火山引擎与阿里百炼；同一角色有多个候选时按渠道/模型优先级与权重顺序选第一个可用。
 [voice]
 
-# 语音供应商（同构于 [[providers]]；单张火山引擎渠道可同时承载 ASR 与 TTS 产品，共用一把 ARK_KEY）。
+# 语音供应商（同构于 [[providers]]；统一走双向流式 WebSocket，单张火山引擎渠道可同时承载 ASR 与 TTS，共用一把 ARK_KEY）。
 [[voice.channels]]
 # 渠道名称，段内唯一，供 voice.models[].channel 引用；默认值：""（必须填写）。
 name = "volcengine"
@@ -58,14 +58,12 @@ name = "volcengine"
 enabled = true
 # 供应商协议；主推 volcengine-ark-multimodal（火山引擎）与 dashscope（阿里百炼）；默认值："volcengine-ark-multimodal"。
 protocol = "volcengine-ark-multimodal"
-# 接入地址；火山引擎填根域名 wss://openspeech.bytedance.com 即由运行时按 ASR / TTS 自动补齐流式端点，
-# 也可填写完整端点覆盖（如 /api/v3/plan/tts/bidirection 或 /api/v3/plan/sauc/bigmodel_async）。
-# 请勿使用 https://ark.cn-beijing.volces.com/api/v3，会产生额外费用。
+# 双向流式 WebSocket 地址（仅接受 ws:// 或 wss://）；火山引擎填根域名 wss://openspeech.bytedance.com
+# 即由运行时按 ASR / TTS 自动补齐 /api/v3/plan/sauc/bigmodel_async 与 /api/v3/plan/tts/bidirection，
+# 也可直接填写完整端点覆盖；请勿使用 https://ark.cn-beijing.volces.com/api/v3，会产生额外费用。
 base_url = "wss://openspeech.bytedance.com"
 # API key 环境变量名；密钥只放 .env，不写明文进配置文件；默认值：无。
 api_key_env = "ARK_KEY"
-# 底层传输（高级选项）；可选值：websocket、http；默认值："websocket"。
-wire_transport = "websocket"
 # 渠道优先级（高级选项）；默认值：0。
 priority = 100
 # 同优先级权重（高级选项）；默认值：1。

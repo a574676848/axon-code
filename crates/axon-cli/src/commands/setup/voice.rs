@@ -145,15 +145,6 @@ pub(super) fn apply_voice_mutation(
         {
             channel.base_url = default_url.to_owned();
         }
-        if let Some(transport) = command.wire_transport {
-            channel.wire_transport = transport.as_config_value().to_owned();
-        }
-        if command.clear_websocket_url {
-            channel.websocket_url = None;
-        } else if let Some(url) = &command.websocket_url {
-            let trimmed = url.trim();
-            channel.websocket_url = (!trimmed.is_empty()).then(|| trimmed.to_owned());
-        }
         if let Some(env) = &command.api_key_env {
             let trimmed = env.trim();
             if trimmed.is_empty() {
@@ -361,8 +352,6 @@ struct RedactedVoiceChannel {
     base_url: String,
     api_key_env: Option<String>,
     api_key_configured: bool,
-    wire_transport: String,
-    websocket_url: Option<String>,
     priority: i32,
     weight: u32,
 }
@@ -394,8 +383,6 @@ impl RedactedVoiceConfig {
                     base_url: channel.base_url.clone(),
                     api_key_env: channel.api_key_env.clone(),
                     api_key_configured: channel.api_key.is_some() || env_ready,
-                    wire_transport: channel.wire_transport.clone(),
-                    websocket_url: channel.websocket_url.clone(),
                     priority: channel.priority,
                     weight: channel.weight,
                 }
@@ -494,11 +481,10 @@ fn render_text(report: &VoiceSetupReport) -> String {
                 None => "未设置".to_owned(),
             };
             text.push_str(&format!(
-                "  - {} [{}] protocol={} transport={} priority={} weight={} key={} url={}\n",
+                "  - {} [{}] protocol={} priority={} weight={} key={} url={}\n",
                 channel.name,
                 status,
                 channel.protocol,
-                channel.wire_transport,
                 channel.priority,
                 channel.weight,
                 key_label,

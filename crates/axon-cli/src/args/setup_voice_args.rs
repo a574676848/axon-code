@@ -1,6 +1,6 @@
 //! `axon setup voice` 参数定义。
 
-use super::{Args, OutputFormat, SetupWireTransport, ValueEnum};
+use super::{Args, OutputFormat, ValueEnum};
 use axon_config::voice::{VOICE_ROLE_ASR, VOICE_ROLE_TTS};
 use axon_config::{PROVIDER_PROTOCOL_DASHSCOPE, PROVIDER_PROTOCOL_VOLCENGINE_ARK_MULTIMODAL};
 
@@ -60,18 +60,9 @@ pub struct VoiceSetupCommand {
     /// 供应商协议（volcengine-ark-multimodal 或 dashscope）。
     #[arg(long, value_enum)]
     pub protocol: Option<VoiceProviderProtocolArg>,
-    /// 供应商接口地址；新建省略时按协议自动填入默认地址。
+    /// 供应商双向流式 WebSocket 地址；新建省略时按协议自动填入默认地址。
     #[arg(long)]
     pub base_url: Option<String>,
-    /// 供应商底层传输链路（高级选项，默认 websocket）。
-    #[arg(long, value_enum)]
-    pub wire_transport: Option<SetupWireTransport>,
-    /// 自定义 WebSocket 覆盖地址（高级选项）。
-    #[arg(long)]
-    pub websocket_url: Option<String>,
-    /// 清除供应商的 WebSocket 覆盖地址。
-    #[arg(long, conflicts_with = "websocket_url")]
-    pub clear_websocket_url: bool,
     /// API Key 环境变量名；新建省略时按协议自动填入 ARK_KEY 或 DASHSCOPE_API_KEY。
     #[arg(long)]
     pub api_key_env: Option<String>,
@@ -127,9 +118,6 @@ impl VoiceSetupCommand {
             || self.channel_enabled.is_some()
             || self.protocol.is_some()
             || self.base_url.is_some()
-            || self.wire_transport.is_some()
-            || self.websocket_url.is_some()
-            || self.clear_websocket_url
             || self.api_key_env.is_some()
             || self.api_key.is_some()
             || self.clear_api_key

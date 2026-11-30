@@ -9,12 +9,10 @@
 //! 通过网关 `/api/v1/secrets/status` 真实探测，不凭变量名非空假报已配置。
 
 use std::collections::{BTreeMap, BTreeSet};
-#[cfg(test)]
 use std::path::Path;
 
 use axon_config::voice::{
-    DEFAULT_VOICE_PROTOCOL, DEFAULT_VOICE_WIRE_TRANSPORT, VOICE_CHANNEL_PROTOCOLS, VOICE_ROLES,
-    VOICE_WIRE_TRANSPORTS, describe_voice_error,
+    DEFAULT_VOICE_PROTOCOL, VOICE_CHANNEL_PROTOCOLS, VOICE_ROLES, describe_voice_error,
 };
 use axon_config::{ConfigLoader, VoiceChannelConfig, VoiceConfig, VoiceModelConfig};
 use serde::{Deserialize, Serialize};
@@ -23,7 +21,7 @@ use crate::catalog::edit_config;
 use crate::config_gateway;
 use crate::ipc::{ConfigReadResponse, ConfigWriteResponse};
 
-/// 语音渠道 DTO：密钥只留变量名与真实配置状态，绝不含明文。
+/// 语音渠道 DTO：统一双向流式 WebSocket，密钥只留变量名与真实配置状态，绝不含明文。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct VoiceChannelDto {
@@ -33,16 +31,12 @@ pub struct VoiceChannelDto {
     pub enabled: bool,
     /// 供应商协议（volcengine-ark-multimodal / dashscope）。
     pub protocol: String,
-    /// API 基址。
+    /// WebSocket 接入地址。
     pub base_url: String,
     /// API Key 环境变量名；不携带明文。
     pub api_key_env: Option<String>,
     /// 该渠道是否已解析到真实密钥，仅用于展示。
     pub api_key_configured: bool,
-    /// 底层传输链路。
-    pub wire_transport: String,
-    /// WebSocket 地址，为空时由基址推导。
-    pub websocket_url: Option<String>,
     /// 渠道优先级。
     pub priority: i32,
     /// 同优先级权重。
@@ -82,9 +76,6 @@ pub struct VoiceConfigDto {
     /// 支持的语音供应商协议候选值。
     #[serde(default)]
     pub protocols: Vec<String>,
-    /// 支持的传输链路候选值。
-    #[serde(default)]
-    pub wire_transports: Vec<String>,
     /// 支持的语音能力角色候选值（asr / tts）。
     #[serde(default)]
     pub roles: Vec<String>,
@@ -100,14 +91,10 @@ pub struct VoiceChannelInput {
     pub enabled: bool,
     /// 供应商协议类型。
     pub protocol: String,
-    /// 接口地址。
+    /// WebSocket 接入地址。
     pub base_url: String,
     /// API Key 环境变量名。
     pub api_key_env: Option<String>,
-    /// 底层传输链路。
-    pub wire_transport: String,
-    /// 可选 WebSocket 地址。
-    pub websocket_url: Option<String>,
     /// 渠道优先级。
     pub priority: i32,
     /// 渠道权重。
@@ -123,8 +110,6 @@ impl Default for VoiceChannelInput {
             protocol: base.protocol,
             base_url: base.base_url,
             api_key_env: base.api_key_env,
-            wire_transport: base.wire_transport,
-            websocket_url: base.websocket_url,
             priority: base.priority,
             weight: base.weight,
         }
@@ -166,11 +151,8 @@ impl Default for VoiceModelInput {
     }
 }
 
-fn supported_url(url: &str) -> bool {
-    url.starts_with("ws://")
-        || url.starts_with("wss://")
-        || url.starts_with("http://")
-        || url.starts_with("https://")
+fn supported_ws_url(url: &str) -> bool {
+    url.starts_with("ws://") || url.starts_with("wss://")
 }
 
 fn to_dto_with_probe(config: &VoiceConfig, probe_secret: impl Fn(&str) -> bool) -> VoiceConfigDto {
@@ -202,8 +184,6 @@ fn to_dto_with_probe(config: &VoiceConfig, probe_secret: impl Fn(&str) -> bool) 
                     base_url: channel.base_url.clone(),
                     api_key_env: channel.api_key_env.clone(),
                     api_key_configured: channel.api_key.is_some() || env_configured,
-                    wire_transport: channel.wire_transport.clone(),
-                    websocket_url: channel.websocket_url.clone(),
                     priority: channel.priority,
                     weight: channel.weight,
                 }
@@ -227,10 +207,6 @@ fn to_dto_with_probe(config: &VoiceConfig, probe_secret: impl Fn(&str) -> bool) 
             .iter()
             .map(|item| (*item).to_owned())
             .collect(),
-        wire_transports: VOICE_WIRE_TRANSPORTS
-            .iter()
-            .map(|item| (*item).to_owned())
-            .collect(),
         roles: VOICE_ROLES.iter().map(|item| (*item).to_owned()).collect(),
     }
 }
@@ -250,11 +226,6 @@ fn from_dto(input: VoiceConfigDto, keys: &BTreeMap<String, Option<String>>) -> V
                     base_url: channel.base_url.trim().to_owned(),
                     api_key_env: channel
                         .api_key_env
-                        .map(|value| value.trim().to_owned())
-                        .filter(|value| !value.is_empty()),
-                    wire_transport: channel.wire_transport.trim().to_owned(),
-                    websocket_url: channel
-                        .websocket_url
                         .map(|value| value.trim().to_owned())
                         .filter(|value| !value.is_empty()),
                     priority: channel.priority,
@@ -286,32 +257,16 @@ fn build_channel(input: &VoiceChannelInput) -> Result<VoiceChannelConfig, String
     }
     let base_url = input.base_url.trim();
     if base_url.is_empty() {
-        return Err("语音供应商接口地址不能为空".to_owned());
+        return Err("语音供应商 WebSocket 地址不能为空".to_owned());
     }
-    if !supported_url(base_url) {
-        return Err("接口地址必须以 ws://、wss://、http:// 或 https:// 开头".to_owned());
+    if !supported_ws_url(base_url) {
+        return Err("WebSocket 地址必须以 ws:// 或 wss:// 开头".to_owned());
     }
     let protocol = if input.protocol.trim().is_empty() {
         DEFAULT_VOICE_PROTOCOL
     } else {
         input.protocol.trim()
     };
-    let wire_transport = if input.wire_transport.trim().is_empty() {
-        DEFAULT_VOICE_WIRE_TRANSPORT
-    } else {
-        input.wire_transport.trim()
-    };
-    let websocket_url = input
-        .websocket_url
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(str::to_owned);
-    if let Some(url) = websocket_url.as_deref()
-        && !supported_url(url)
-    {
-        return Err("WebSocket 地址必须以 ws://、wss://、http:// 或 https:// 开头".to_owned());
-    }
     let api_key_env = input
         .api_key_env
         .as_deref()
@@ -326,8 +281,6 @@ fn build_channel(input: &VoiceChannelInput) -> Result<VoiceChannelConfig, String
         base_url: base_url.to_owned(),
         api_key_env,
         api_key: None,
-        wire_transport: wire_transport.to_owned(),
-        websocket_url,
         priority: input.priority,
         weight: input.weight.max(1),
     })
@@ -388,8 +341,7 @@ fn remove_voice_profile_from(
         .map_err(|error| format!("移除语音供应商失败：{}", describe_voice_error(&error)))
 }
 
-/// 离线路径读取（仅用于单测与自检）。
-#[cfg(test)]
+/// 离线路径读取（用于单测与 `--self-check`）。
 pub(crate) fn voice_config_read_at(path: &Path) -> Result<VoiceConfigDto, String> {
     if let Some(parent) = path.parent() {
         let _ = axon_config::load_provider_credentials_from_env_file(&parent.join(".env"));
@@ -401,8 +353,7 @@ pub(crate) fn voice_config_read_at(path: &Path) -> Result<VoiceConfigDto, String
     }))
 }
 
-/// 离线路径保存语音渠道档案（仅用于单测）。
-#[cfg(test)]
+/// 离线路径保存语音渠道档案（用于单测与 `--self-check`）。
 pub(crate) fn voice_channel_profile_upsert_at(
     path: &Path,
     input: VoiceChannelInput,
@@ -425,8 +376,7 @@ pub(crate) fn voice_channel_profile_upsert_at(
     })
 }
 
-/// 离线路径移除语音渠道档案（仅用于单测）。
-#[cfg(test)]
+/// 离线路径移除语音渠道档案（用于单测与 `--self-check`）。
 pub(crate) fn voice_channel_profile_remove_at(
     path: &Path,
     name: &str,

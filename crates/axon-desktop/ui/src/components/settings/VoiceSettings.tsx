@@ -144,7 +144,6 @@ export const VoiceSettings: React.FC<VoiceSettingsProps> = ({ onChanged }) => {
             otherModelNames={config.models.map((item) => item.name)}
             open
             protocols={config.protocols}
-            wireTransports={config.wireTransports}
             roles={config.roles}
             onToggle={() => undefined}
             onChanged={handleChanged}
@@ -173,7 +172,6 @@ export const VoiceSettings: React.FC<VoiceSettingsProps> = ({ onChanged }) => {
                   .map((item) => item.name)}
                 open={openName === channel.name}
                 protocols={config.protocols}
-                wireTransports={config.wireTransports}
                 roles={config.roles}
                 onToggle={() => {
                   setCreating(false);

@@ -12,6 +12,7 @@
 
 use std::fs;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use axon_config::setup::{EnvKeyChange, SETUP_SECRET_PRESENT, render_env_from, secret_status};
 use axon_config::{set_provider_credential, write_with_backup};
@@ -48,6 +49,8 @@ const WRITE_FAILED: &str = "write_failed";
 pub(crate) struct SecretsHttpAdapter {
     /// 配置文件路径。
     config_path: PathBuf,
+    /// 密钥变更成功后的运行态刷新回调（如语音凭据热更新）。
+    on_changed: Option<Arc<dyn Fn() + Send + Sync>>,
 }
 
 impl SecretsHttpAdapter {
@@ -55,7 +58,15 @@ impl SecretsHttpAdapter {
     pub(crate) fn new(config_path: impl Into<PathBuf>) -> Self {
         Self {
             config_path: config_path.into(),
+            on_changed: None,
         }
+    }
+
+    /// 绑定密钥更新后的热刷新回调。
+    #[must_use]
+    pub(crate) fn with_on_changed(mut self, callback: Arc<dyn Fn() + Send + Sync>) -> Self {
+        self.on_changed = Some(callback);
+        self
     }
 
     /// `GET /api/v1/secrets/status?name=<变量名>`。
@@ -100,6 +111,9 @@ impl SecretsHttpAdapter {
         }
         match self.apply(&name, value) {
             Ok(configured) => {
+                if let Some(callback) = self.on_changed.as_deref() {
+                    callback();
+                }
                 GatewayHttpResponse::json(200, &json!({ "name": name, "configured": configured }))
             }
             Err(message) => error_with_message(500, WRITE_FAILED, message),

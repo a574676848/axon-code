@@ -121,15 +121,18 @@ fn speech_rate_bounds_are_enforced() {
 }
 
 #[test]
-fn duplicate_model_names_and_bad_transport_are_rejected() {
+fn duplicate_model_names_and_non_ws_base_url_are_rejected() {
     let mut config = sample_config();
     let duplicate = config.models[0].clone();
     config.models.push(duplicate);
     assert!(config.validate().is_err(), "段内模型重名必须拒绝");
 
-    let mut bad_transport = sample_config();
-    bad_transport.channels[0].wire_transport = "grpc".to_owned();
-    assert!(bad_transport.validate().is_err(), "非法传输链路必须拒绝");
+    let mut bad_url = sample_config();
+    bad_url.channels[0].base_url = "https://openspeech.bytedance.com/api/v3/plan/tts".to_owned();
+    assert!(
+        bad_url.validate().is_err(),
+        "语音通道仅支持 WebSocket 双向流式，非 ws/wss 地址必须拒绝"
+    );
 }
 
 #[test]
@@ -237,19 +240,19 @@ fn voice_endpoint_and_resource_id_resolution_and_strict_roles() {
     );
     assert_eq!(
         resolve_voice_endpoint(volc, "wss://openspeech.bytedance.com", VOICE_ROLE_TTS),
-        "wss://openspeech.bytedance.com/api/v3/plan/tts/unidirectional/stream"
+        "wss://openspeech.bytedance.com/api/v3/plan/tts/bidirection"
     );
     assert_eq!(
         resolve_voice_endpoint(volc, "wss://openspeech.bytedance.com/", VOICE_ROLE_ASR),
-        "wss://openspeech.bytedance.com/api/v3/plan/sauc/bigmodel_nostream"
+        "wss://openspeech.bytedance.com/api/v3/plan/sauc/bigmodel_async"
     );
     assert_eq!(
         resolve_voice_endpoint(
             volc,
-            "wss://openspeech.bytedance.com/api/v3/plan/tts/bidirection",
+            "wss://openspeech.bytedance.com/api/v3/tts/bidirection",
             VOICE_ROLE_TTS
         ),
-        "wss://openspeech.bytedance.com/api/v3/plan/tts/bidirection",
+        "wss://openspeech.bytedance.com/api/v3/tts/bidirection",
         "用户显式指定完整流式端点时必须原样保留"
     );
 

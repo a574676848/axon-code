@@ -147,16 +147,12 @@ fn try_run_daemon_host(
     // 在这里解析一次、各处复用，避免同一份路径被解析出两个结论。
     let axon_root = axon_config::runtime_axon_root_path(&command.config_path)
         .map_err(|error| format!("解析 Axon 运行时根目录失败: {error:?}"))?;
-    // 语音运行参数在装配 Gateway 前解析一次：之后所有请求只读这一份快照。
-    // 没有任何 `[voice]` 模型时退回进程环境，避免配置层把开发机已有的车道清空。
-    let voice_runtime = if loaded_config.config.voice.models.is_empty() {
-        axon_daemon::VoiceRuntime::from_env()
-    } else {
-        crate::voice_runtime_config::voice_runtime_from_config(
+    let (voice_runtime_handle, on_voice_changed) =
+        crate::voice_runtime_config::build_voice_runtime_handle_with_reload(
             &loaded_config.config.voice,
-            &axon_root,
-        )
-    };
+            command.config_path.clone(),
+            axon_root.clone(),
+        );
     // 多 Key 存储与鉴权层、管理面适配器共享同一个句柄：签发与吊销因此对下一次鉴权立即生效。
     let key_store = open_gateway_key_store(&axon_root, &gateway_config.auth_keys);
     let gateway_auth = axon_config::provider_credential(&gateway_config.api_token_env)
@@ -270,6 +266,7 @@ fn try_run_daemon_host(
             startup_snapshots: startup_snapshots.clone(),
             workbench,
             key_store,
+            on_voice_changed,
         });
     gateway_kernel
         .register_adapter(Arc::new(
@@ -277,7 +274,7 @@ fn try_run_daemon_host(
                 .with_route_handler(route_handler)
                 // 网关访问日志接入统一日志：慢请求与失败按 WARNING 落盘。
                 .with_log_sink(Arc::new(GatewayAccessLog))
-                .with_voice_runtime(voice_runtime),
+                .with_voice_runtime_handle(voice_runtime_handle),
         ))
         .map_err(|error| format!("注册 HTTP Gateway Adapter 失败: {error}"))?;
     gateway_kernel

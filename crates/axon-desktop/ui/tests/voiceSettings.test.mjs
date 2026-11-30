@@ -10,20 +10,16 @@ import {
   validateVoiceChannelDraft,
   voiceProtocolOptions,
   voiceRoleOptions,
-  voiceTransportOptions,
 } from '../src/components/settings/voiceOptions.ts';
 
 /*
  * 语音设置页纯逻辑契约：供应商选项与默认值联动、仅 ASR / TTS 角色约束、
- * 本地校验与提交归一化。
+ * 纯双向流式 WebSocket 校验与提交归一化。
  */
 
-test('供应商、传输链路与语音能力候选只包含权威值（火山与百炼、ASR 与 TTS）', () => {
+test('供应商与语音能力候选只包含权威值（火山与百炼、ASR 与 TTS）', () => {
   const protocols = voiceProtocolOptions().map((item) => item.value);
   assert.deepEqual(protocols, ['volcengine-ark-multimodal', 'dashscope']);
-
-  const transports = voiceTransportOptions().map((item) => item.value);
-  assert.deepEqual(transports, ['websocket', 'http']);
 
   const roles = voiceRoleOptions().map((item) => item.value);
   assert.deepEqual(roles, ['asr', 'tts']);
@@ -82,7 +78,7 @@ test('草稿校验拦住空名、重名、非法协议、非法角色、缺音�
     /不支持/,
   );
   assert.match(
-    validateVoiceChannelDraft({ ...baseChannel, baseUrl: 'ftp://invalid' }, [], [], []) ?? '',
+    validateVoiceChannelDraft({ ...baseChannel, baseUrl: 'https://invalid' }, [], [], []) ?? '',
     /ws:\/\//,
   );
   assert.match(
@@ -106,7 +102,6 @@ test('提交归一化修剪空白、清空空可选项并剥离 ASR 残留的 TT
       name: '  volcengine  ',
       baseUrl: '  wss://openspeech.bytedance.com  ',
       apiKeyEnv: '   ',
-      websocketUrl: '   ',
       weight: 0,
     },
     [
@@ -123,7 +118,6 @@ test('提交归一化修剪空白、清空空可选项并剥离 ASR 残留的 TT
   );
   assert.equal(normalized.channel.name, 'volcengine');
   assert.equal(normalized.channel.apiKeyEnv, null);
-  assert.equal(normalized.channel.websocketUrl, null);
   assert.equal(normalized.channel.weight, 1);
   assert.equal(normalized.models[0].name, 'doubao-asr');
   assert.equal(normalized.models[0].voice, '');
@@ -139,13 +133,10 @@ test('DTO 转 Input 保持字段完整并钳制最小权重为 1', () => {
     baseUrl: 'wss://dashscope.aliyuncs.com/api-ws/v1/inference',
     apiKeyEnv: null,
     apiKeyConfigured: false,
-    wireTransport: 'websocket',
-    websocketUrl: null,
     priority: 10,
     weight: 0,
   });
   assert.equal(channelInput.apiKeyEnv, '');
-  assert.equal(channelInput.websocketUrl, '');
   assert.equal(channelInput.weight, 1);
 
   const modelInput = toVoiceModelInput({

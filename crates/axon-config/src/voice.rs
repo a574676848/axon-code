@@ -11,8 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     DEFAULT_CHANNEL_PRIORITY, DEFAULT_CHANNEL_WEIGHT, PROVIDER_PROTOCOL_DASHSCOPE,
-    PROVIDER_PROTOCOL_VOLCENGINE_ARK_MULTIMODAL, PROVIDER_WIRE_TRANSPORT_HTTP,
-    PROVIDER_WIRE_TRANSPORT_WEBSOCKET,
+    PROVIDER_PROTOCOL_VOLCENGINE_ARK_MULTIMODAL,
 };
 
 /// 语音能力角色：语音识别（ASR）。
@@ -20,13 +19,13 @@ pub const VOICE_ROLE_ASR: &str = "asr";
 /// 语音能力角色：语音合成（TTS）。
 pub const VOICE_ROLE_TTS: &str = "tts";
 
-/// 火山引擎默认语音根域名（运行时按 ASR / TTS 自动补齐默认流式端点）。
+/// 火山引擎默认语音根域名（运行时按 ASR / TTS 自动补齐双向流式 WebSocket 端点）。
 pub const DEFAULT_VOLC_VOICE_BASE_URL: &str = "wss://openspeech.bytedance.com";
-/// 火山引擎默认流式合成端点路径。
-pub const DEFAULT_VOLC_TTS_PATH: &str = "/api/v3/plan/tts/unidirectional/stream";
-/// 火山引擎默认流式识别端点路径。
-pub const DEFAULT_VOLC_ASR_PATH: &str = "/api/v3/plan/sauc/bigmodel_nostream";
-/// 阿里百炼默认语音接入地址。
+/// 火山引擎默认双向流式合成端点路径。
+pub const DEFAULT_VOLC_TTS_PATH: &str = "/api/v3/plan/tts/bidirection";
+/// 火山引擎默认双向流式识别端点路径。
+pub const DEFAULT_VOLC_ASR_PATH: &str = "/api/v3/plan/sauc/bigmodel_async";
+/// 阿里百炼默认双向流式语音接入地址。
 pub const DEFAULT_DASHSCOPE_VOICE_BASE_URL: &str =
     "wss://dashscope.aliyuncs.com/api-ws/v1/inference";
 
@@ -35,18 +34,11 @@ pub const VOICE_CHANNEL_PROTOCOLS: [&str; 2] = [
     PROVIDER_PROTOCOL_VOLCENGINE_ARK_MULTIMODAL,
     PROVIDER_PROTOCOL_DASHSCOPE,
 ];
-/// 语音渠道支持的传输链路清单。
-pub const VOICE_WIRE_TRANSPORTS: [&str; 2] = [
-    PROVIDER_WIRE_TRANSPORT_WEBSOCKET,
-    PROVIDER_WIRE_TRANSPORT_HTTP,
-];
 /// 语音模型支持的能力角色清单（识别与合成）。
 pub const VOICE_ROLES: [&str; 2] = [VOICE_ROLE_ASR, VOICE_ROLE_TTS];
 
 /// 默认语音渠道协议。
 pub const DEFAULT_VOICE_PROTOCOL: &str = PROVIDER_PROTOCOL_VOLCENGINE_ARK_MULTIMODAL;
-/// 默认语音传输链路。
-pub const DEFAULT_VOICE_WIRE_TRANSPORT: &str = PROVIDER_WIRE_TRANSPORT_WEBSOCKET;
 /// 语速下限。
 pub const VOICE_SPEECH_RATE_MIN: i32 = -50;
 /// 语速上限。
@@ -123,14 +115,11 @@ fn voice_protocol_supported(protocol: &str) -> bool {
     VOICE_CHANNEL_PROTOCOLS.contains(&protocol)
 }
 
-fn voice_url_allowed(url: &str) -> bool {
-    url.starts_with("ws://")
-        || url.starts_with("wss://")
-        || url.starts_with("http://")
-        || url.starts_with("https://")
+fn voice_ws_url_allowed(url: &str) -> bool {
+    url.starts_with("ws://") || url.starts_with("wss://")
 }
 
-/// 语音渠道：公共字段与 `ProviderConfig` 同构。
+/// 语音渠道：统一走双向流式 WebSocket 通道，公共字段与 `ProviderConfig` 同构。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct VoiceChannelConfig {
@@ -140,16 +129,12 @@ pub struct VoiceChannelConfig {
     pub enabled: bool,
     /// 协议类型，复用 provider 协议族。
     pub protocol: String,
-    /// API 基址。
+    /// WebSocket 接入地址（火山引擎填根域名即可按 ASR / TTS 自动补齐双向流式端点）。
     pub base_url: String,
     /// API key 环境变量名。
     pub api_key_env: Option<String>,
     /// 直接配置的 API key，优先级高于 `api_key_env`。
     pub api_key: Option<String>,
-    /// 底层传输链路：http 或 websocket。
-    pub wire_transport: String,
-    /// WebSocket URL，为空时由 `base_url` 推导。
-    pub websocket_url: Option<String>,
     /// 渠道优先级，数值越大越优先。
     pub priority: i32,
     /// 同优先级渠道权重。
@@ -165,8 +150,6 @@ impl Default for VoiceChannelConfig {
             base_url: String::new(),
             api_key_env: None,
             api_key: None,
-            wire_transport: DEFAULT_VOICE_WIRE_TRANSPORT.to_owned(),
-            websocket_url: None,
             priority: DEFAULT_CHANNEL_PRIORITY,
             weight: DEFAULT_CHANNEL_WEIGHT,
         }
@@ -290,21 +273,10 @@ impl VoiceConfig {
                     channel.name, channel.protocol
                 )));
             }
-            if !matches!(
-                channel.wire_transport.as_str(),
-                PROVIDER_WIRE_TRANSPORT_HTTP | PROVIDER_WIRE_TRANSPORT_WEBSOCKET
-            ) {
-                return Err(AxonError::config_invalid(format!(
-                    "voice.channels[{}].wire_transport 只能是 http 或 websocket",
-                    channel.name
-                )));
-            }
-            if let Some(websocket_url) = channel.websocket_url.as_deref()
-                && !websocket_url.trim().is_empty()
-                && !voice_url_allowed(websocket_url.trim())
+            if !channel.base_url.trim().is_empty() && !voice_ws_url_allowed(channel.base_url.trim())
             {
                 return Err(AxonError::config_invalid(format!(
-                    "voice.channels[{}].websocket_url 必须为 ws、wss、http 或 https URL",
+                    "voice.channels[{}].base_url 必须为 ws:// 或 wss:// 地址",
                     channel.name
                 )));
             }

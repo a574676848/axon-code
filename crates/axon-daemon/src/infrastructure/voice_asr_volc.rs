@@ -30,10 +30,12 @@ use tokio_tungstenite::tungstenite::http::HeaderValue;
 use tokio_tungstenite::tungstenite::http::header::HeaderName;
 use tokio_tungstenite::tungstenite::protocol::Message;
 
-/// 默认识别端点：Agent Plan 的流式识别通道。
+/// 默认识别端点：Agent Plan 双向流式优化版通道（仅用于手动 live 冒烟测试）。
+#[cfg(test)]
 pub(super) const DEFAULT_ASR_ENDPOINT: &str =
-    "wss://openspeech.bytedance.com/api/v3/plan/sauc/bigmodel_nostream";
+    "wss://openspeech.bytedance.com/api/v3/plan/sauc/bigmodel_async";
 /// 默认资源 ID：流式识别按时长计费。
+#[cfg(test)]
 pub(super) const DEFAULT_ASR_RESOURCE_ID: &str = "volc.seedasr.sauc.duration";
 /// 默认模型：产品口径的标识，只用于上报与日志，协议里仍发 `bigmodel`。
 pub(super) const DEFAULT_ASR_MODEL: &str = "doubao-seed-asr-2.0";
@@ -131,11 +133,10 @@ impl VolcAsrConfig {
 type Socket =
     tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
 
-/// 火山识别通道：把二进制帧协议包装成同步传输。
+/// 火山双向流式识别通道：把二进制帧协议包装成同步传输。
 ///
-/// `bigmodel_nostream` 是「一次连接一次请求」：首帧开始、末帧收尾、结果回完
-/// 服务端即关连接。会话要连续听多句，所以每句收尾后由本模块退役旧连接，
-/// 下一句开头按同一份配置重连，上层无感。
+/// 边上行 PCM 边接收服务端流式 `Partial` 中间结果；每句末帧（负序号）后服务端返回
+/// 二遍精修的 `Final` 并关闭该请求流，随后由本模块退役旧连接，下一句开头按同一配置重连。
 pub(super) struct VolcAsrTransport {
     /// 单线程 runtime：只用来驱动 WS 读写，不并发。
     runtime: tokio::runtime::Runtime,

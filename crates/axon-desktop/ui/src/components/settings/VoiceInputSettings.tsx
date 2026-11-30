@@ -117,7 +117,7 @@ export const VoiceInputSettings: React.FC<VoiceInputSettingsProps> = ({ refreshK
               ? '正在读取语音服务状态'
               : runtime.available
                 ? '语音服务已就绪'
-                : '语音服务未就绪：配置语音渠道、模型与密钥并重启后台服务后生效'}
+                : '语音服务未就绪：配置语音供应商、ASR / TTS 产品与密钥后自动生效'}
           </Text>
         </div>
         <div className="flex shrink-0 items-center gap-2">

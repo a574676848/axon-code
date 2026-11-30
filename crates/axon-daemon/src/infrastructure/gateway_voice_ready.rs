@@ -1,60 +1,51 @@
 //! 语音运行态与连接级 `ready`：提供方可用性与降级字段的唯一事实来源。
 //!
-//! 两条能力分开判定，不合并成一个布尔：**建会话**取决于 realtime 车道，
-//! **朗读**取决于合成渠道。任一缺失都如实报不可用并给出稳定原因，不假装就绪，
-//! 也不编造模型名。`ready` 帧与 `/api/v1/voice/status` 共用同一判据，
-//! 不允许「建连说可用、status 说不可用」。
+//! 识别（ASR）与合成（TTS）两条能力分开判定，不合并成一个布尔。任一缺失都如实报
+//! 不可用并给出稳定中文原因，不假装就绪，也不编造模型名。`ready` 帧与
+//! `/api/v1/voice/status` 共用同一判据，不允许「建连说可用、status 说不可用」。
 
-use super::gateway_voice_provider::VoiceRuntime;
+use super::gateway_voice_provider::{VoiceAsrConfig, VoiceRuntime, VoiceTtsConfig};
 
-/// 识别能力的模型标识：realtime 优先，其次级联车道的识别渠道；不可用时为空。
-fn asr_model(runtime: &VoiceRuntime) -> Option<String> {
-    runtime
-        .realtime_model()
-        .or_else(|| runtime.asr().map(|config| config.model.clone()))
+/// 识别能力的模型标识；不可用时为空。
+fn asr_model(runtime: &VoiceRuntime) -> Option<&str> {
+    runtime.asr().map(VoiceAsrConfig::model)
 }
 
 /// 合成渠道的音色标识；不可用时为空。
-fn tts_model(runtime: &VoiceRuntime) -> Option<String> {
-    runtime.tts().map(|config| config.speaker.clone())
+fn tts_model(runtime: &VoiceRuntime) -> Option<&str> {
+    runtime.tts().map(VoiceTtsConfig::speaker)
 }
 
-/// 能否建立语音会话。
+/// 能否建立语音会话（ASR 识别配置与凭据齐全）。
 pub(super) fn provider_ready(runtime: &VoiceRuntime) -> bool {
     asr_model(runtime).is_some()
 }
 
-/// 能否朗读：合成渠道与凭据齐备即可，与会话车道无关。
+/// 能否朗读（TTS 合成配置与凭据齐全）。
 pub(super) fn tts_ready(runtime: &VoiceRuntime) -> bool {
     tts_model(runtime).is_some()
 }
 
 /// 不可用时的统一原因；可用时为空。
 pub(super) fn degraded_detail(ready: bool) -> Option<&'static str> {
-    (!ready).then_some("尚未接入云端语音提供方（阿里百炼或火山引擎）")
+    (!ready).then_some("尚未配置可用的云端语音识别（火山引擎或阿里百炼）")
 }
 
 /// 朗读不可用时的原因：合成渠道单独缺配置。
 pub(super) fn tts_degraded_detail(ready: bool) -> Option<&'static str> {
-    (!ready).then_some("尚未配置合成渠道与凭据（[voice] 或 ARK_KEY）")
+    (!ready).then_some("尚未配置可用的云端语音合成与凭据（[voice]）")
 }
 
 /// 连接级 `ready`：可用性与降级字段来自真实配置，不写占位。
-///
-/// `workspaceId`/`replyDestination`/`sessionId`/`epoch`/`phase`/`tts` 是**会话级**
-/// 数据，建连时还没有 `start`，按协议保留初始值，`start` 之后由 `state`/`turn`
-/// 帧承载真实值。
 pub(super) fn ready_json(runtime: &VoiceRuntime) -> String {
     let asr = asr_model(runtime);
     let tts = tts_model(runtime);
     let session_ready = asr.is_some();
     let speak_ready = tts.is_some();
-    // 严格按协议：`degraded` 表达「降级到哪个替代方案」，不是可用性开关；
-    // 当前没有系统音色兜底，两族一律 null，具体原因统一进 `detail`（中文）。
     serde_json::json!({
         "type": "ready",
-        "asrModel": asr.as_deref().unwrap_or("unavailable"),
-        "ttsModel": tts.as_deref().unwrap_or("none"),
+        "asrModel": asr.unwrap_or("unavailable"),
+        "ttsModel": tts.unwrap_or("none"),
         "sampleRate": 16_000,
         "workspaceId": "",
         "replyDestination": "",
@@ -75,21 +66,29 @@ pub(super) fn ready_json(runtime: &VoiceRuntime) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::super::gateway_voice_provider::VoiceRuntime;
+    use super::super::gateway_voice_provider::{
+        VoiceAsrConfig, VoiceRuntime, VoiceTtsCatalogEntry, VoiceTtsConfig,
+    };
     use super::super::voice_asr_volc::VolcAsrConfig;
     use super::super::voice_tts_volc::VolcTtsConfig;
     use super::{degraded_detail, provider_ready, ready_json, tts_degraded_detail, tts_ready};
 
     fn tts_only() -> VoiceRuntime {
         VoiceRuntime::new(
-            None,
-            Some(VolcTtsConfig {
-                endpoint: "wss://example.invalid/tts".to_owned(),
-                api_key: "key".to_owned(),
-                resource_id: "seed-tts-2.0".to_owned(),
+            vec![VoiceTtsCatalogEntry {
+                id: "doubao-tts".to_owned(),
+                name: "doubao-tts".to_owned(),
                 speaker: "speaker".to_owned(),
-                speech_rate: 0,
-            }),
+                provider: "volcengine-ark-multimodal".to_owned(),
+                config: VoiceTtsConfig::Volc(VolcTtsConfig {
+                    endpoint: "wss://example.invalid/tts".to_owned(),
+                    api_key: "key".to_owned(),
+                    resource_id: "seed-tts-2.0".to_owned(),
+                    speaker: "speaker".to_owned(),
+                    speech_rate: 0,
+                }),
+                is_default: true,
+            }],
             None,
         )
     }
@@ -106,9 +105,9 @@ mod tests {
     #[test]
     fn session_and_speech_readiness_are_independent() {
         let runtime = tts_only();
-        assert!(!provider_ready(&runtime), "没有 realtime 车道就不能建会话");
+        assert!(!provider_ready(&runtime), "没有识别渠道就不能建会话");
         assert!(tts_ready(&runtime), "有合成渠道就能朗读");
-        let empty = VoiceRuntime::new(None, None, None);
+        let empty = VoiceRuntime::default();
         assert!(!provider_ready(&empty));
         assert!(!tts_ready(&empty));
     }
@@ -145,8 +144,7 @@ mod tests {
     #[test]
     fn ready_keeps_every_protocol_field() {
         let value: serde_json::Value =
-            serde_json::from_str(&ready_json(&VoiceRuntime::new(None, None, None)))
-                .expect("合法 JSON");
+            serde_json::from_str(&ready_json(&VoiceRuntime::default())).expect("合法 JSON");
         assert_eq!(value["type"], "ready");
         assert_eq!(value["asrModel"], "unavailable");
         assert_eq!(value["ttsModel"], "none");
@@ -171,19 +169,18 @@ mod tests {
     }
 
     #[test]
-    fn cascade_provider_with_asr_reports_its_model() {
+    fn asr_provider_reports_its_model() {
         let runtime = VoiceRuntime::new(
-            None,
-            None,
-            Some(VolcAsrConfig::new(
+            Vec::new(),
+            Some(VoiceAsrConfig::Volc(VolcAsrConfig::new(
                 "wss://example.invalid/asr",
                 "key",
                 "volc.seedasr.sauc.duration",
                 "",
                 "zh",
-            )),
+            ))),
         );
-        assert!(provider_ready(&runtime), "级联识别渠道齐全即可建会话");
+        assert!(provider_ready(&runtime), "识别渠道齐全即可建会话");
         let value: serde_json::Value =
             serde_json::from_str(&ready_json(&runtime)).expect("合法 JSON");
         assert_eq!(value["asrModel"], "doubao-seed-asr-2.0");

@@ -328,11 +328,35 @@ impl TestServer {
         (server, egress)
     }
 
+    /// 用可热更新的语音句柄启动服务：验证预设投影与热更新立即生效。
+    pub(super) fn start_with_voice_handle(
+        ingress: Arc<RecordingIngress>,
+        voice_handle: gateway_voice_provider::VoiceRuntimeHandle,
+    ) -> Self {
+        Self::start_full(
+            ingress,
+            VoiceTimeouts::production(),
+            Arc::new(RejectingEgress),
+            None,
+            Some(voice_handle),
+        )
+    }
+
     fn start_with(
         ingress: Arc<RecordingIngress>,
         timeouts: VoiceTimeouts,
         egress: Arc<dyn GatewayEgress>,
         host: Option<HostLauncher>,
+    ) -> Self {
+        Self::start_full(ingress, timeouts, egress, host, None)
+    }
+
+    fn start_full(
+        ingress: Arc<RecordingIngress>,
+        timeouts: VoiceTimeouts,
+        egress: Arc<dyn GatewayEgress>,
+        host: Option<HostLauncher>,
+        voice_handle: Option<gateway_voice_provider::VoiceRuntimeHandle>,
     ) -> Self {
         let kernel = GatewayKernel::new_with_auth(
             Arc::clone(&ingress) as Arc<dyn GatewayIngress>,
@@ -348,6 +372,9 @@ impl TestServer {
         let mut adapter = HttpGatewayAdapter::new("127.0.0.1:0", test_providers())
             .with_log_sink(Arc::clone(&sink) as Arc<dyn LogSink>)
             .with_voice_timeouts(timeouts);
+        if let Some(handle) = voice_handle {
+            adapter = adapter.with_voice_runtime_handle(handle);
+        }
         if let Some(host) = host {
             adapter = adapter.with_voice_host(host);
         }

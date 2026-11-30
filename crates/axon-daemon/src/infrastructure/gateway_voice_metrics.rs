@@ -98,9 +98,9 @@ pub(crate) struct VoiceMetrics {
     audio_flushed: AtomicU64,
     drain_timeouts: AtomicU64,
     last_error: Mutex<Option<String>>,
-    /// 下行事件处理耗时：解码 + 重采样 + 分片下发（realtime 车道）。
+    /// 下行事件处理耗时：桥接事件解析与转发。
     frame_latency: LatencyHistogram,
-    /// 「说完 → 首片音频」耗时：`speech_stopped` 到首个 `AudioDelta` 下发。
+    /// 首片音频耗时：朗读/合成请求到音频就绪。
     first_audio_latency: LatencyHistogram,
 }
 

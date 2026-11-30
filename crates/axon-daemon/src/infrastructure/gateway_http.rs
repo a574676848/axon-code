@@ -27,12 +27,6 @@ mod gateway_voice_out_frames;
 mod gateway_voice_provider;
 #[path = "gateway_voice_ready.rs"]
 mod gateway_voice_ready;
-#[path = "gateway_voice_realtime.rs"]
-mod gateway_voice_realtime;
-#[path = "gateway_voice_realtime_protocol.rs"]
-mod gateway_voice_realtime_protocol;
-#[path = "gateway_voice_realtime_provider.rs"]
-mod gateway_voice_realtime_provider;
 #[path = "gateway_voice_tts.rs"]
 mod gateway_voice_tts;
 #[path = "gateway_voice_turn.rs"]
@@ -41,15 +35,22 @@ mod gateway_voice_turn;
 mod gateway_voice_turn_stream;
 #[path = "gateway_voice_worker.rs"]
 mod gateway_voice_worker;
+#[path = "voice_asr_dashscope.rs"]
+mod voice_asr_dashscope;
 #[path = "voice_asr_volc.rs"]
 mod voice_asr_volc;
+#[path = "voice_tts_dashscope.rs"]
+mod voice_tts_dashscope;
 #[path = "voice_tts_volc.rs"]
 mod voice_tts_volc;
 pub use super::gateway_http_handler::{GatewayHttpResponse, GatewayHttpRouteHandler};
 pub use gateway_voice::VoiceTimeouts;
-pub use gateway_voice_provider::{Lane, RealtimeEndpoint, RealtimeProtocol, VoiceRuntime};
-pub use gateway_voice_realtime_protocol::{SessionConfig, TurnDetection};
+pub use gateway_voice_provider::{
+    VoiceAsrConfig, VoiceRuntime, VoiceRuntimeHandle, VoiceTtsCatalogEntry, VoiceTtsConfig,
+};
+pub use voice_asr_dashscope::DashscopeAsrConfig;
 pub use voice_asr_volc::VolcAsrConfig;
+pub use voice_tts_dashscope::DashscopeTtsConfig;
 pub use voice_tts_volc::VolcTtsConfig;
 
 use super::event_scripts::EventProviderRegistry;
@@ -127,8 +128,8 @@ pub(super) struct GatewayHttpState {
     pub(super) voice_metrics: Arc<gateway_voice_metrics::VoiceMetrics>,
     /// 语音会话超时口径。
     pub(super) voice_timeouts: gateway_voice::VoiceTimeouts,
-    /// 语音运行参数快照：由 CLI 从 `[voice]` 段映射注入，缺省走环境变量兜底。
-    pub(super) voice_runtime: Arc<gateway_voice_provider::VoiceRuntime>,
+    /// 语音运行态热更新句柄：由 `[voice]` 段映射注入，配置或密钥保存后立即刷新。
+    pub(super) voice_runtime: gateway_voice_provider::VoiceRuntimeHandle,
     /// 测试注入的宿主传输工厂；生产恒为 `None`。
     #[cfg(test)]
     pub(super) voice_host: Option<gateway_voice_worker::HostLauncher>,
@@ -167,7 +168,7 @@ pub struct HttpGatewayAdapter {
     route_handler: Option<Arc<dyn GatewayHttpRouteHandler>>,
     log_sink: Option<Arc<dyn LogSink>>,
     voice_timeouts: gateway_voice::VoiceTimeouts,
-    voice_runtime: gateway_voice_provider::VoiceRuntime,
+    voice_runtime: gateway_voice_provider::VoiceRuntimeHandle,
     /// 测试注入的宿主传输工厂；生产恒为 `None`。
     #[cfg(test)]
     voice_host: Option<gateway_voice_worker::HostLauncher>,
@@ -197,7 +198,7 @@ impl HttpGatewayAdapter {
             route_handler: None,
             log_sink: None,
             voice_timeouts: gateway_voice::VoiceTimeouts::production(),
-            voice_runtime: gateway_voice_provider::VoiceRuntime::from_env(),
+            voice_runtime: gateway_voice_provider::VoiceRuntimeHandle::default(),
             #[cfg(test)]
             voice_host: None,
         }
@@ -224,10 +225,20 @@ impl HttpGatewayAdapter {
         self
     }
 
-    /// 注入语音运行参数（渠道、模型、音色与凭据的唯一来源）。
+    /// 注入语音运行参数快照（单次装配或测试用）。
     #[must_use]
     pub fn with_voice_runtime(mut self, runtime: gateway_voice_provider::VoiceRuntime) -> Self {
-        self.voice_runtime = runtime;
+        self.voice_runtime = gateway_voice_provider::VoiceRuntimeHandle::new(runtime);
+        self
+    }
+
+    /// 注入可热更新的语音运行态句柄。
+    #[must_use]
+    pub fn with_voice_runtime_handle(
+        mut self,
+        handle: gateway_voice_provider::VoiceRuntimeHandle,
+    ) -> Self {
+        self.voice_runtime = handle;
         self
     }
 
@@ -295,7 +306,7 @@ impl GatewayAdapter for HttpGatewayAdapter {
             readings: Arc::new(Semaphore::new(READING_CONCURRENCY)),
             voice_metrics: Arc::new(gateway_voice_metrics::VoiceMetrics::default()),
             voice_timeouts: self.voice_timeouts,
-            voice_runtime: Arc::new(self.voice_runtime.clone()),
+            voice_runtime: self.voice_runtime.clone(),
             #[cfg(test)]
             voice_host: self.voice_host.clone(),
         });

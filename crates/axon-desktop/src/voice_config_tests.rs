@@ -63,8 +63,6 @@ fn voice_channel_profile_lifecycle_add_edit_rename_and_remove() {
         protocol: "volcengine-ark-multimodal".to_owned(),
         base_url: "wss://openspeech.bytedance.com".to_owned(),
         api_key_env: Some("VOICE_TEST_UNSET_KEY".to_owned()),
-        wire_transport: "websocket".to_owned(),
-        websocket_url: None,
         priority: 100,
         weight: 1,
     };

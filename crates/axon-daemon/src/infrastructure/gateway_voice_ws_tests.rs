@@ -97,16 +97,17 @@ fn voice_status_reports_build_version_and_presets() {
         "status 必须给出构建版本：{body}"
     );
     let presets = value["presetIds"].as_array().expect("presetIds 是数组");
-    assert_eq!(presets.len(), 4, "预设清单长度应与 PRESETS 一致");
+    assert!(presets.is_empty(), "未配置 TTS 时预设清单必须为空：{body}");
     assert!(
-        presets.iter().any(|id| id == "calm-elegant"),
-        "默认音色必须在清单内"
+        value["defaultPreset"].is_null(),
+        "未配置 TTS 时默认音色必须为空"
     );
-    assert_eq!(value["defaultPreset"], "calm-elegant");
+    assert_eq!(value["presets"], 0);
     assert_eq!(
         value["runtimeAvailable"], false,
         "提供方尚未接入时必须如实报不可用"
     );
+    assert_eq!(value["ttsAvailable"], false);
     assert_eq!(value["degraded"], "voice_provider_unavailable");
     assert_eq!(value["warmupTimeoutSec"], 10, "预热上限必须回到合同值");
     assert_eq!(value["idleTimeoutSec"], 30);
@@ -178,4 +179,89 @@ fn voice_ws_requires_token_and_reports_provider_unavailable() {
             "错误帧必须带合同文案"
         );
     });
+}
+
+#[test]
+fn voice_presets_and_status_reflect_live_hot_reload() {
+    use super::gateway_voice_provider::{
+        VoiceAsrConfig, VoiceRuntime, VoiceRuntimeHandle, VoiceTtsCatalogEntry, VoiceTtsConfig,
+    };
+    use super::voice_asr_dashscope::DashscopeAsrConfig;
+    use super::voice_tts_dashscope::DashscopeTtsConfig;
+    use super::voice_tts_volc::VolcTtsConfig;
+
+    let handle = VoiceRuntimeHandle::default();
+    let server = TestServer::start_with_voice_handle(RecordingIngress::idle(), handle.clone());
+
+    let (status, body) = request(
+        &server,
+        &get("/api/v1/voice/presets", Some(TEST_AUTH_TOKEN)),
+    );
+    assert_eq!(status, 200, "{body}");
+    let before: serde_json::Value = serde_json::from_str(&body).expect("presets JSON");
+    assert_eq!(before["presets"].as_array().unwrap().len(), 0);
+
+    // 模拟配置或密钥更新后热替换运行态：无需重启服务即刻生效。
+    handle.replace(VoiceRuntime::new(
+        vec![
+            VoiceTtsCatalogEntry {
+                id: "doubao-tts".to_owned(),
+                name: "doubao-tts".to_owned(),
+                speaker: "zh_female_shuangkuaisisi_uranus_bigtts".to_owned(),
+                provider: "volcengine-ark-multimodal".to_owned(),
+                config: VoiceTtsConfig::Volc(VolcTtsConfig {
+                    endpoint: "wss://openspeech.bytedance.com/api/v3/plan/tts/bidirection"
+                        .to_owned(),
+                    api_key: "ark-key".to_owned(),
+                    resource_id: "seed-tts-2.0".to_owned(),
+                    speaker: "zh_female_shuangkuaisisi_uranus_bigtts".to_owned(),
+                    speech_rate: 0,
+                }),
+                is_default: true,
+            },
+            VoiceTtsCatalogEntry {
+                id: "qwen-tts".to_owned(),
+                name: "qwen-tts".to_owned(),
+                speaker: "Cherry".to_owned(),
+                provider: "dashscope".to_owned(),
+                config: VoiceTtsConfig::Dashscope(DashscopeTtsConfig::new(
+                    "",
+                    "bailian-key",
+                    "qwen-audio-3.1-tts-plus",
+                    "Cherry",
+                    0,
+                )),
+                is_default: false,
+            },
+        ],
+        Some(VoiceAsrConfig::Dashscope(DashscopeAsrConfig::new(
+            "",
+            "bailian-key",
+            "paraformer-realtime-v2",
+            "zh",
+        ))),
+    ));
+
+    let (status, body) = request(&server, &get("/api/v1/voice/status", Some(TEST_AUTH_TOKEN)));
+    assert_eq!(status, 200, "{body}");
+    let after: serde_json::Value = serde_json::from_str(&body).expect("status JSON");
+    assert_eq!(after["runtimeAvailable"], true);
+    assert_eq!(after["ttsAvailable"], true);
+    assert!(after["degraded"].is_null());
+    assert_eq!(after["defaultPreset"], "doubao-tts");
+    assert_eq!(after["presets"], 2);
+
+    let (status, body) = request(
+        &server,
+        &get("/api/v1/voice/presets", Some(TEST_AUTH_TOKEN)),
+    );
+    assert_eq!(status, 200, "{body}");
+    let presets: serde_json::Value = serde_json::from_str(&body).expect("presets JSON");
+    let items = presets["presets"].as_array().unwrap();
+    assert_eq!(items.len(), 2);
+    assert_eq!(items[0]["id"], "doubao-tts");
+    assert_eq!(items[0]["default"], true);
+    assert_eq!(items[1]["id"], "qwen-tts");
+    assert_eq!(items[1]["speaker"], "Cherry");
+    assert_eq!(items[1]["provider"], "dashscope");
 }

@@ -21,6 +21,7 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use axon_config::{
     AxonConfig, ConfigKeySpec, ConfigLoader, ConfigValue, ConfigValueKind, config_key_specs,
@@ -60,13 +61,15 @@ const READ_FAILED: &str = "read_failed";
 const ENV_FILE_NAME: &str = ".env";
 
 /// 仅展示的环境变量名清单：只透出名字，绝不透出取值。
-const DISPLAYED_ENV_KEYS: [&str; 6] = [
+const DISPLAYED_ENV_KEYS: [&str; 8] = [
     "AXON_RUNTIME_ROOT",
     "AXON_CONFIG_PATH",
     "ANTHROPIC_API_KEY",
     "OPENAI_API_KEY",
     "GLM_API_KEY",
     "DEEPSEEK_API_KEY",
+    "ARK_KEY",
+    "DASHSCOPE_API_KEY",
 ];
 
 /// 供应商协议候选值：与配置校验保持单一事实源。
@@ -104,6 +107,8 @@ const SUMMARY_VALID: &str = "权威内存校验通过 (语法与结构完整)";
 pub(crate) struct ConfigHttpAdapter {
     /// 配置文件路径。
     config_path: PathBuf,
+    /// 配置落盘成功后的运行态刷新回调（如语音配置热更新）。
+    on_saved: Option<Arc<dyn Fn() + Send + Sync>>,
 }
 
 impl ConfigHttpAdapter {
@@ -111,7 +116,15 @@ impl ConfigHttpAdapter {
     pub(crate) fn new(config_path: impl Into<PathBuf>) -> Self {
         Self {
             config_path: config_path.into(),
+            on_saved: None,
         }
+    }
+
+    /// 绑定配置保存后的热更新回调。
+    #[must_use]
+    pub(crate) fn with_on_saved(mut self, callback: Arc<dyn Fn() + Send + Sync>) -> Self {
+        self.on_saved = Some(callback);
+        self
     }
 
     /// 读取配置并投影成桌面端 `config_read` 的同构载荷。
@@ -349,14 +362,19 @@ impl ConfigHttpAdapter {
     /// 落盘：先备份再覆写，回执里如实报告是否生成了备份。
     fn persist(&self, canonical: &str, message: &str) -> GatewayHttpResponse {
         match write_with_backup(&self.config_path, canonical.as_bytes()) {
-            Ok(backup) => GatewayHttpResponse::json(
-                200,
-                &json!({
-                    "written": true,
-                    "message": message,
-                    "backup_created": backup.is_some(),
-                }),
-            ),
+            Ok(backup) => {
+                if let Some(callback) = self.on_saved.as_deref() {
+                    callback();
+                }
+                GatewayHttpResponse::json(
+                    200,
+                    &json!({
+                        "written": true,
+                        "message": message,
+                        "backup_created": backup.is_some(),
+                    }),
+                )
+            }
             Err(error) => error_with_message(500, WRITE_FAILED, format!("写入配置失败：{error:?}")),
         }
     }

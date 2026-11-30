@@ -21,8 +21,6 @@ export interface VoiceSelectOption {
 
 /** 支持的语音供应商协议清单（一期：火山引擎与阿里百炼）。 */
 export const DEFAULT_VOICE_PROTOCOLS = ['volcengine-ark-multimodal', 'dashscope'] as const;
-/** 传输链路兜底清单。 */
-export const DEFAULT_VOICE_TRANSPORTS = ['websocket', 'http'] as const;
 /** 语音能力角色清单（识别与合成）。 */
 export const DEFAULT_VOICE_ROLES = ['asr', 'tts'] as const;
 
@@ -39,19 +37,19 @@ const PROTOCOL_META: Record<string, ProtocolMeta> = {
     defaultBaseUrl: 'wss://openspeech.bytedance.com',
     defaultApiKeyEnv: 'ARK_KEY',
     baseUrlHint:
-      '填根域名即可同时承载 ASR 与 TTS，也可填控制台完整流式地址；请勿使用 https://ark.cn-beijing.volces.com/api/v3',
+      '统一走双向流式 WebSocket，填根域名即可自动匹配 ASR/TTS 端点；请勿使用 https://ark.cn-beijing.volces.com/api/v3',
   },
   dashscope: {
     label: '阿里百炼',
     defaultBaseUrl: 'wss://dashscope.aliyuncs.com/api-ws/v1/inference',
     defaultApiKeyEnv: 'DASHSCOPE_API_KEY',
-    baseUrlHint: '默认走阿里百炼实时语音推理地址，也可按控制台填写工作区专属地址',
+    baseUrlHint: '默认走阿里百炼双向流式 WebSocket 推理地址，也可按控制台填写工作区专属地址',
   },
 };
 
 const ROLE_LABELS: Record<string, { label: string; hint: string }> = {
-  asr: { label: '语音识别 (ASR)', hint: '流式转写' },
-  tts: { label: '语音合成 (TTS)', hint: '流式播报' },
+  asr: { label: '语音识别 (ASR)', hint: '双向流式转写' },
+  tts: { label: '语音合成 (TTS)', hint: '双向流式播报' },
 };
 
 /** 新建语音供应商的初始值（默认填入火山引擎接入基址与密钥变量名）。 */
@@ -61,8 +59,6 @@ export const EMPTY_VOICE_CHANNEL: VoiceChannelInput = {
   protocol: 'volcengine-ark-multimodal',
   baseUrl: PROTOCOL_META['volcengine-ark-multimodal'].defaultBaseUrl,
   apiKeyEnv: PROTOCOL_META['volcengine-ark-multimodal'].defaultApiKeyEnv,
-  wireTransport: 'websocket',
-  websocketUrl: '',
   priority: 0,
   weight: 1,
 };
@@ -105,18 +101,6 @@ export function voiceProtocolOptions(
     value,
     label: PROTOCOL_META[value]?.label ?? value,
     hint: PROTOCOL_META[value] !== undefined ? value : undefined,
-  }));
-}
-
-/** 构造传输链路选项。 */
-export function voiceTransportOptions(
-  transports?: readonly string[],
-  current?: string,
-): VoiceSelectOption[] {
-  return mergeValues(transports, DEFAULT_VOICE_TRANSPORTS, current).map((value) => ({
-    value,
-    label: value,
-    hint: value === 'websocket' ? '长连接流式' : value === 'http' ? 'HTTP 请求' : undefined,
   }));
 }
 
@@ -219,8 +203,6 @@ export function toVoiceChannelInput(channel: VoiceChannelDto): VoiceChannelInput
     protocol: channel.protocol,
     baseUrl: channel.baseUrl,
     apiKeyEnv: channel.apiKeyEnv ?? '',
-    wireTransport: channel.wireTransport,
-    websocketUrl: channel.websocketUrl ?? '',
     priority: channel.priority,
     weight: Math.max(1, channel.weight),
   };
@@ -239,14 +221,9 @@ export function toVoiceModelInput(model: VoiceModelDto): VoiceModelInput {
   };
 }
 
-/** 判断 URL 是否具备受支持的协议前缀。 */
-function hasSupportedScheme(raw: string): boolean {
-  return (
-    raw.startsWith('ws://') ||
-    raw.startsWith('wss://') ||
-    raw.startsWith('http://') ||
-    raw.startsWith('https://')
-  );
+/** 判断 URL 是否具备受支持的 WebSocket 协议前缀。 */
+function hasSupportedWsScheme(raw: string): boolean {
+  return raw.startsWith('ws://') || raw.startsWith('wss://');
 }
 
 /**
@@ -273,14 +250,10 @@ export function validateVoiceChannelDraft(
   }
   const baseUrl = channel.baseUrl.trim();
   if (baseUrl.length === 0) {
-    return '请填写接口地址';
+    return '请填写 WebSocket 地址';
   }
-  if (!hasSupportedScheme(baseUrl)) {
-    return '接口地址必须以 ws://、wss://、http:// 或 https:// 开头';
-  }
-  const wsUrl = (channel.websocketUrl ?? '').trim();
-  if (wsUrl.length > 0 && !hasSupportedScheme(wsUrl)) {
-    return 'WebSocket 地址必须以 ws://、wss://、http:// 或 https:// 开头';
+  if (!hasSupportedWsScheme(baseUrl)) {
+    return 'WebSocket 地址必须以 ws:// 或 wss:// 开头';
   }
 
   const seenModels = new Set<string>();
@@ -318,7 +291,6 @@ export function normalizeVoiceSubmission(
   models: readonly VoiceModelInput[],
 ): { channel: VoiceChannelInput; models: VoiceModelInput[] } {
   const apiKeyEnv = (channel.apiKeyEnv ?? '').trim();
-  const websocketUrl = (channel.websocketUrl ?? '').trim();
   return {
     channel: {
       ...channel,
@@ -326,8 +298,6 @@ export function normalizeVoiceSubmission(
       protocol: channel.protocol.trim(),
       baseUrl: channel.baseUrl.trim(),
       apiKeyEnv: apiKeyEnv.length > 0 ? apiKeyEnv : null,
-      wireTransport: channel.wireTransport.trim(),
-      websocketUrl: websocketUrl.length > 0 ? websocketUrl : null,
       weight: Math.max(1, channel.weight),
     },
     models: models.map((model) => {
