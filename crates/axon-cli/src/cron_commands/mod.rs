@@ -31,8 +31,8 @@ pub(crate) use application::{
     ensure_usage_rollup_cron, pricing_sync_cron_state, run_cron, set_pricing_sync_cron_enabled,
 };
 pub(crate) use execution::{
-    CRON_AGENT_CHANNEL, CRON_AGENT_CLIENT, CRON_AGENT_DESTINATION_PREFIX, CronExecutionAdapter,
-    execute_local_cron_agent, local_cron_session_key,
+    CRON_AGENT_CHANNEL, CRON_AGENT_CLIENT, CRON_AGENT_DESTINATION_PREFIX, CronAgentOutcome,
+    CronExecutionAdapter, execute_local_cron_agent, local_cron_session_key,
 };
 pub(crate) use tick::{execute_and_persist, run_due_cron_jobs};
 pub(crate) use wake::{CRON_WAKE_SOURCE_PREFIX, parse_wake};

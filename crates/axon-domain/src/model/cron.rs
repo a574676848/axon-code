@@ -201,6 +201,14 @@ pub struct CronRunRecord {
     pub finished_at_ms: u64,
     /// 是否成功。
     pub success: bool,
+    /// 本轮是否以「中断」收口（用户主动停止，或后台进程中断）。
+    ///
+    /// 中断既不是成功也不是失败：它没有可交付结果，但任务确实跑到过。分开记是为了让
+    /// 运行历史与唤醒通知说的都是真事，而不是把一次手工停止记成失败或成功。
+    ///
+    /// 旧记录没有这一列，读取时按 `false` 处理。
+    #[serde(default)]
+    pub interrupted: bool,
     /// 是否执行了 Agent。
     pub agent_executed: bool,
     /// 是否已按 `wake` 目标产生一次外部动作（登记投递项或注入一轮主 turn）。

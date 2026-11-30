@@ -134,7 +134,11 @@ fn cron_session_capability_block_allows_continuation() {
     let session = &fixture.payload()["session"];
     assert_eq!(session["kind"], "cron");
     assert_eq!(session["writable"], true);
-    assert_eq!(session["canInterrupt"], false);
+    // cron 轮与主会话轮同一条主 turn 管道、同一份取消令牌注册表，会话级中断因此可达。
+    assert_eq!(
+        session["canInterrupt"], true,
+        "cron 轮由主 turn 调度器驱动，必须允许用户停止本次运行"
+    );
     assert_eq!(session["canAnswerQuestions"], false);
 }
 

@@ -16,8 +16,8 @@ use axon_session::RuntimeStore as _;
 
 use crate::{
     cron_commands::{
-        CRON_AGENT_CHANNEL, CRON_AGENT_CLIENT, CRON_WAKE_SOURCE_PREFIX, CronExecutionAdapter,
-        execute_local_cron_agent,
+        CRON_AGENT_CHANNEL, CRON_AGENT_CLIENT, CRON_WAKE_SOURCE_PREFIX, CronAgentOutcome,
+        CronExecutionAdapter, execute_local_cron_agent,
     },
     runtime_paths::daemon_endpoint_for_root,
 };
@@ -151,7 +151,7 @@ impl CronExecutionAdapter for CronDaemonAdapter {
         &self.config_path
     }
 
-    fn execute_agent(&self, job: &CronJob, prompt: &str) -> Result<String, String> {
+    fn execute_agent(&self, job: &CronJob, prompt: &str) -> CronAgentOutcome {
         execute_local_cron_agent(&self.config_path, &self.axon_root, job, prompt)
     }
 

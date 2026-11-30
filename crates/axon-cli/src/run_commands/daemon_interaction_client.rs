@@ -273,6 +273,28 @@ pub(crate) fn execute_daemon_interaction(
     })
 }
 
+/// 这一轮是否以「中断」终态收口。
+///
+/// 中断既可能是用户亲手停止，也可能是后台进程中断：两种都没有可交付结果，因此调用方
+/// 必须能在「成功」与「失败」之外认出它来。判据只取服务端 durable 终态，不从订阅回执里
+/// 推断——中断轮同样会落 `turn_completed`，只看正文会把一次被停下的运行记成成功。
+///
+/// 查询失败时按「未中断」处理：沿用既有的成败口径，不因为一次探测失败改写运行记录。
+pub(crate) fn interaction_ended_interrupted(
+    interaction_id: &str,
+    config_path: Option<&Path>,
+) -> bool {
+    let Ok(endpoint) =
+        resolve_daemon_endpoint(crate::runtime_paths::DEFAULT_DAEMON_ENDPOINT, config_path)
+    else {
+        return false;
+    };
+    matches!(
+        super::daemon_subscription_recovery::query_interaction_status(&endpoint, interaction_id),
+        Ok(Some(axon_domain::InteractionStatus::Interrupted))
+    )
+}
+
 fn render_projection(
     projection: &DaemonTurnProjection,
     output: OutputFormat,

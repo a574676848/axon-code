@@ -80,6 +80,15 @@ fn session_row_facts(
         kind,
         SessionKind::Primary | SessionKind::Cron | SessionKind::Subagent
     );
+    /*
+     * 可中断性：由主 turn 调度器驱动的会话都在同一份进程内取消令牌注册表里，
+     * 会话级中断因此对主会话与 cron 都可达（cron 轮本来就是主 turn 管道上的一轮）。
+     *
+     * 子代理不在这里：它不是独立主 turn，取消令牌按代理路径挂在父轮执行器内部，
+     * 按会话标识查不到它，给 true 只会得到一个打不到任何东西的停止键。
+     * 目标执行的取消也只能由来源会话调用 Goal 工具发起，同样保持 false。
+     */
+    let interruptible = matches!(kind, SessionKind::Primary | SessionKind::Cron);
     let provider = provider.unwrap_or_default();
     let model = model.unwrap_or_default();
     let model_name = model_name.unwrap_or_default();
@@ -90,9 +99,8 @@ fn session_row_facts(
         "writable": writable,
         // 后台链不注入用户提问端口，因此只有主会话能答问。
         "canAnswerQuestions": primary,
-        // 只有主 turn 有进程内取消令牌。目标执行不经过中断接口：它的取消只能由来源
-        // 会话调用 Goal 工具发起；cron 与子会话同理不提供中断入口。
-        "canInterrupt": primary,
+        // 主会话与 cron 的轮次都有进程内取消令牌（同一张注册表），因此会话级中断可达。
+        "canInterrupt": interruptible,
         "provider": provider,
         "model": model,
         "modelName": model_name,

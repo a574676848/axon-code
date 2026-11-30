@@ -289,6 +289,8 @@ export interface CronRun {
   startedAtMs: number;
   finishedAtMs: number;
   success: boolean;
+  /** 本轮是否以中断收口（用户主动停止或后台中断）；旧记录没有这一列。 */
+  interrupted?: boolean;
   agentExecuted: boolean;
   deliveryEnqueued: boolean;
   stdoutEmpty: boolean;

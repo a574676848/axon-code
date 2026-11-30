@@ -132,7 +132,9 @@ mod run_tool_write_coordination;
 mod run_tool_benchmark_tests;
 
 pub(crate) use axon_agent_runtime::RunCancelToken;
-pub(crate) use daemon_interaction_client::{execute_daemon_interaction, run_daemon_interaction};
+pub(crate) use daemon_interaction_client::{
+    execute_daemon_interaction, interaction_ended_interrupted, run_daemon_interaction,
+};
 pub(crate) use daemon_interaction_submission::{
     submit_daemon_interaction, submit_prepared_daemon_interaction,
 };

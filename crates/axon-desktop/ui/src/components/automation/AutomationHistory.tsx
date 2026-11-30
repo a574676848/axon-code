@@ -12,6 +12,7 @@ import {
 } from "../ui/surfaces";
 import { Pagination } from "../ui/pagination";
 import { formatDateTime, formatDuration } from "../pageFormat";
+import { cronRunDotState, cronRunLabel, cronRunOutcome, cronRunSummaryIsFailure } from "./runOutcome";
 
 const pageCount = (total: number, pageSize: number) =>
   Math.max(1, Math.ceil(total / pageSize));
@@ -89,36 +90,43 @@ export const AutomationHistory: React.FC<AutomationHistoryProps> = ({
   );
 };
 
-const RunRow: React.FC<{ run: CronHistoryResult["runs"][number] }> = ({ run }) => (
-  <div className="flex items-start gap-2 px-3 py-2.5 hairline-b border-border-hairline last:border-b-0">
-    <StateDot state={run.success ? "done" : "error"} className="mt-1" />
-    <div className="min-w-0 flex-1">
-      <div className="flex items-baseline gap-2">
-        <Text size="sm" strong>
-          {run.success ? "执行成功" : "执行失败"}
-        </Text>
-        <Text tone="caption" size="xs" className="ml-auto shrink-0 tabular-nums">
-          {formatDateTime(run.startedAtMs)}
-        </Text>
-      </div>
-      <div className="mt-0.5 flex flex-wrap items-center gap-x-3 gap-y-0.5">
-        <Text tone="secondary" size="xs">
-          耗时 {formatDuration(run.finishedAtMs - run.startedAtMs)}
-        </Text>
-        <Text tone="secondary" size="xs">
-          {run.agentExecuted ? "Agent 会话" : "脚本任务"}
-        </Text>
-        {run.deliveryEnqueued && (
-          <Text tone="secondary" size="xs">
-            已进入投递队列
+const RunRow: React.FC<{ run: CronHistoryResult["runs"][number] }> = ({ run }) => {
+  const outcome = cronRunOutcome(run);
+  return (
+    <div className="flex items-start gap-2 px-3 py-2.5 hairline-b border-border-hairline last:border-b-0">
+      <StateDot state={cronRunDotState(outcome)} className="mt-1" />
+      <div className="min-w-0 flex-1">
+        <div className="flex items-baseline gap-2">
+          <Text size="sm" strong>
+            {cronRunLabel(outcome)}
           </Text>
+          <Text tone="caption" size="xs" className="ml-auto shrink-0 tabular-nums">
+            {formatDateTime(run.startedAtMs)}
+          </Text>
+        </div>
+        <div className="mt-0.5 flex flex-wrap items-center gap-x-3 gap-y-0.5">
+          <Text tone="secondary" size="xs">
+            耗时 {formatDuration(run.finishedAtMs - run.startedAtMs)}
+          </Text>
+          <Text tone="secondary" size="xs">
+            {run.agentExecuted ? "Agent 会话" : "脚本任务"}
+          </Text>
+          {run.deliveryEnqueued && (
+            <Text tone="secondary" size="xs">
+              已进入投递队列
+            </Text>
+          )}
+        </div>
+        {run.errorSummary != null && run.errorSummary.length > 0 && (
+          <pre
+            className={`mt-1 text-code whitespace-pre-wrap break-words font-mono ${
+              cronRunSummaryIsFailure(outcome) ? "text-danger" : "text-text-secondary"
+            }`}
+          >
+            {run.errorSummary}
+          </pre>
         )}
       </div>
-      {run.errorSummary != null && run.errorSummary.length > 0 && (
-        <pre className="mt-1 text-code text-danger whitespace-pre-wrap break-words font-mono">
-          {run.errorSummary}
-        </pre>
-      )}
     </div>
-  </div>
-);
+  );
+};

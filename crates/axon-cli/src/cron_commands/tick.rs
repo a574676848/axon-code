@@ -156,6 +156,7 @@ mod tests {
     use axon_domain::{CronJobInput, CronJobStatus};
     use chrono::{Local, TimeZone as _};
 
+    use super::super::execution::CronAgentOutcome;
     use super::*;
 
     /// 只统计执行次数、不触达外部系统的 adapter。
@@ -186,9 +187,9 @@ mod tests {
             &self.root
         }
 
-        fn execute_agent(&self, _job: &CronJob, _prompt: &str) -> Result<String, String> {
+        fn execute_agent(&self, _job: &CronJob, _prompt: &str) -> CronAgentOutcome {
             self.executed.fetch_add(1, Ordering::SeqCst);
-            Ok(String::new())
+            CronAgentOutcome::Completed(String::new())
         }
 
         fn wake_session(
