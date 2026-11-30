@@ -131,7 +131,7 @@ fn lane_child_sessions(
 ) -> Result<Vec<LaneChildSession>, String> {
     let limit = i64::try_from(limit).unwrap_or(i64::MAX);
     let rows = store
-        .with_read_connection(|connection| {
+        .with_snapshot_connection(|connection| {
             let mut statement = connection.prepare(
                 "SELECT session_id, agent_path, current_run_id, title, provider, model,
                         last_activity_at_ms

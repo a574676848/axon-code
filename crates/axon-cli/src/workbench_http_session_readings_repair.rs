@@ -454,7 +454,7 @@ fn in_flight_interactions(axon_root: &Path, interaction_ids: &[&str]) -> HashSet
         return HashSet::new();
     }
     let store = runtime_store(axon_root);
-    let Ok(in_flight) = store.with_read_connection(|connection| {
+    let Ok(in_flight) = store.with_snapshot_connection(|connection| {
         let placeholders = vec!["?"; interaction_ids.len()].join(",");
         let sql = format!("SELECT inbox_id FROM work_items WHERE inbox_id IN ({placeholders})");
         let mut statement = connection.prepare(&sql)?;

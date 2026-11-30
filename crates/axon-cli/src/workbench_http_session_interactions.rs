@@ -44,7 +44,7 @@ fn session_row_facts(
     use axon_session::SessionKind;
     use rusqlite::OptionalExtension as _;
     let row = runtime_store(axon_root)
-        .with_read_connection(|connection| {
+        .with_snapshot_connection(|connection| {
             connection
                 .query_row(
                     "SELECT s.kind, s.provider, s.model, s.model_name,

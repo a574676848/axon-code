@@ -245,7 +245,7 @@ impl SessionsHttpAdapter {
         store: &axon_session::SqliteRuntimeStore,
         session_id: &str,
     ) -> Result<&'static str, GatewayHttpResponse> {
-        let kind = store.with_read_connection(|connection| {
+        let kind = store.with_snapshot_connection(|connection| {
             connection.query_row(
                 "SELECT kind FROM sessions WHERE session_id=?1",
                 rusqlite::params![session_id],

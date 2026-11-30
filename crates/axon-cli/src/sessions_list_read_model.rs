@@ -104,7 +104,7 @@ impl SessionBaseRow {
 pub(crate) fn read_session_rows(
     store: &SqliteRuntimeStore,
 ) -> Result<Vec<SessionListRow>, RuntimeStoreError> {
-    let mut rows = store.with_read_connection(|connection| {
+    let mut rows = store.with_snapshot_connection(|connection| {
         let base = read_session_base(connection)?;
         if base.is_empty() {
             return Ok(Vec::new());

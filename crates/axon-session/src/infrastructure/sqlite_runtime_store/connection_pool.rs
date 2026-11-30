@@ -71,12 +71,20 @@ pub(super) fn set_wal_autocheckpoint_pages(pages: usize) {
 }
 
 /// 连接建立时执行的 PRAGMA 批次。
-fn connection_pragmas() -> String {
-    format!(
+///
+/// `read_only` 档额外加 `PRAGMA query_only = ON`：只读池里的连接连一条语句都写不进去，
+/// 「读连接被当成写连接用」这种误用在第一次写时就会当场失败，而不是悄悄拿到写锁。
+fn connection_pragmas(read_only: bool) -> String {
+    let base = format!(
         "PRAGMA foreign_keys = ON; PRAGMA synchronous = NORMAL; \
          PRAGMA journal_size_limit = 67108864; PRAGMA wal_autocheckpoint = {};",
         WAL_AUTOCHECKPOINT_PAGES.load(std::sync::atomic::Ordering::Relaxed)
-    )
+    );
+    if read_only {
+        format!("{base} PRAGMA query_only = ON;")
+    } else {
+        base
+    }
 }
 /// 守卫在连接被取走后再解引用时的显式失败信息。
 const CONNECTION_TAKEN: &str = "运行时连接在守卫释放前被取走";
@@ -85,6 +93,8 @@ const CONNECTION_TAKEN: &str = "运行时连接在守卫释放前被取走";
 pub(crate) struct ConnectionPool {
     path: PathBuf,
     busy_timeout: Duration,
+    /// 只读档：连接带 `query_only`，任何写入都会被 SQLite 当场拒绝。
+    read_only: bool,
     idle: Mutex<Vec<Connection>>,
 }
 
@@ -108,6 +118,17 @@ impl ConnectionPool {
         Self {
             path,
             busy_timeout,
+            read_only: false,
+            idle: Mutex::new(Vec::new()),
+        }
+    }
+
+    /// 同一数据库文件的只读池：连接带 `query_only`，只服务读路径。
+    pub(crate) fn read_only(path: PathBuf) -> Self {
+        Self {
+            path,
+            busy_timeout: DEFAULT_BUSY_TIMEOUT,
+            read_only: true,
             idle: Mutex::new(Vec::new()),
         }
     }
@@ -142,7 +163,7 @@ impl ConnectionPool {
             .busy_timeout(self.busy_timeout)
             .map_err(storage)?;
         connection
-            .execute_batch(&connection_pragmas())
+            .execute_batch(&connection_pragmas(self.read_only))
             .map_err(storage)?;
         Ok(connection)
     }

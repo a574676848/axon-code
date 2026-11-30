@@ -117,7 +117,7 @@ where
 fn freshness(axon_root: &Path, session_id: &str) -> Option<Freshness> {
     use rusqlite::OptionalExtension as _;
     let row = runtime_store(axon_root)
-        .with_read_connection(|connection| {
+        .with_snapshot_connection(|connection| {
             connection
                 .query_row(
                     "SELECT s.last_event_sequence,

@@ -189,6 +189,8 @@ struct DatabaseHandle {
     path: PathBuf,
     kind: schema::SchemaKind,
     pool: ConnectionPool,
+    /// 只读池：连接带 `query_only`，只服务读路径，写语句当场失败。
+    read_pool: ConnectionPool,
     schema_ready: AtomicBool,
     schema_init_lock: Mutex<()>,
 }
@@ -200,9 +202,10 @@ impl DatabaseHandle {
             None => ConnectionPool::new(path.clone()),
         };
         Self {
-            path,
+            path: path.clone(),
             kind,
             pool,
+            read_pool: ConnectionPool::read_only(path),
             schema_ready: AtomicBool::new(false),
             schema_init_lock: Mutex::new(()),
         }
@@ -210,6 +213,10 @@ impl DatabaseHandle {
 
     fn connection(&self) -> Result<PooledConnection<'_>, RuntimeStoreError> {
         self.pool.acquire()
+    }
+
+    fn read_connection(&self) -> Result<PooledConnection<'_>, RuntimeStoreError> {
+        self.read_pool.acquire()
     }
 
     fn ensure_schema(&self) -> Result<(), RuntimeStoreError> {
@@ -349,16 +356,25 @@ impl SqliteRuntimeStore {
         self.outbox.connection()
     }
 
-    /// 在共享连接池上执行一次只读查询。
+    /// 在共享（可写）连接池上执行一次查询。
     ///
-    /// 只读仪表读数（车道用量、耗时、工具摘要）走这一层：逐请求 `Connection::open`
-    /// 会绕过进程内连接池，每次都重新打开 SQLite 并重建空池，把单次读放大成
-    /// 一次文件打开加一组 PRAGMA。
+    /// 只给需要写的事务与既有调用点用；**读路径请用 [`Self::with_snapshot_connection`]**，
+    /// 那一层在只读池上跑，写语句会被 SQLite 当场拒绝。
     pub fn with_read_connection<T>(
         &self,
         f: impl FnOnce(&Connection) -> rusqlite::Result<T>,
     ) -> Result<T, RuntimeStoreError> {
         let connection = self.connection()?;
+        f(&connection).map_err(|error| RuntimeStoreError::Storage(error.to_string()))
+    }
+
+    /// 在只读池上执行一次查询：连接带 `query_only`，写语句当场被拒；需要写的事务走
+    /// [`Self::connection`]。
+    pub fn with_snapshot_connection<T>(
+        &self,
+        f: impl FnOnce(&Connection) -> rusqlite::Result<T>,
+    ) -> Result<T, RuntimeStoreError> {
+        let connection = self.control.read_connection()?;
         f(&connection).map_err(|error| RuntimeStoreError::Storage(error.to_string()))
     }
 
@@ -673,6 +689,9 @@ mod metrics_tests;
 #[cfg(test)]
 #[path = "sqlite_runtime_store_perf_tests.rs"]
 mod perf_tests;
+#[cfg(test)]
+#[path = "sqlite_runtime_store_read_pool_tests.rs"]
+mod read_pool_tests;
 #[cfg(test)]
 #[path = "sqlite_runtime_store_turn_activity_tests.rs"]
 mod turn_activity_tests;

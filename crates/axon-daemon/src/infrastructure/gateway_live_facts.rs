@@ -42,7 +42,7 @@ impl LiveTurnFactsStore for SqliteRuntimeStore {
     ) -> Result<LiveTurnFacts, RuntimeStoreError> {
         // 与既有读路径同口径：先确认 schema 版本，避免在旧库上读出不存在的列。
         self.initialize()?;
-        self.with_read_connection(|connection| {
+        self.with_snapshot_connection(|connection| {
             // 一条语句同时给出两个数：`MAX(CASE ...)` 取在跑行的租约上界，
             // `SUM(CASE ...)` 数排队行。没有候选行时两列都是空，下面各自归一。
             let (lease_expires_at_ms, queued_turns) = connection.query_row(

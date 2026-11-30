@@ -300,7 +300,7 @@ fn work_item_elapsed_ms(axon_root: &Path, interaction_ids: &[&str]) -> HashMap<S
         return HashMap::new();
     }
     let store = runtime_store(axon_root);
-    let Ok(map) = store.with_read_connection(|connection| {
+    let Ok(map) = store.with_snapshot_connection(|connection| {
         let placeholders = vec!["?"; interaction_ids.len()].join(",");
         let sql = format!(
             "SELECT inbox_id, finished_at_ms - started_at_ms FROM work_item_history \
@@ -490,7 +490,7 @@ pub(super) fn reflection_notice_payload(
 fn session_run_session_id(axon_root: &Path, session_id: &str) -> Option<String> {
     let store = runtime_store(axon_root);
     store
-        .with_read_connection(|connection| {
+        .with_snapshot_connection(|connection| {
             connection.query_row(
                 "SELECT current_run_id FROM sessions WHERE session_id = ?1",
                 [session_id],
