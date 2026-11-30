@@ -427,8 +427,15 @@ fn protected_release_paths(root: &Path, releases_dir: &Path) -> Result<BTreeSet<
             .and_then(|value| value.to_str())
             .and_then(|value| value.parse::<u32>().ok());
         if pid.is_some_and(|value| !release_owner_alive(value)) {
-            fs::remove_file(lease.path())
-                .map_err(|error| format!("删除失效运行 release 租约失败: {error}"))?;
+            // 租约可能在「判定失效」与「删除」之间被持有者自己收口：NotFound 说明这份
+            // 失效租约已经消失，属于幂等成功。整轮回收不能因为一条竞争消失的租约判死。
+            match fs::remove_file(lease.path()) {
+                Ok(()) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => {
+                    return Err(format!("删除失效运行 release 租约失败: {error}"));
+                }
+            }
             continue;
         }
         let release = fs::canonicalize(target.trim())
