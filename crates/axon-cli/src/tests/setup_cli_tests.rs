@@ -104,6 +104,7 @@ fn setup_quick_preserves_existing_provider_model_and_overwrites_explicit_secret(
         enable_request_compression: false,
         priority: 0,
         weight: 1,
+        thinking_off_wire: axon_config::ThinkingOffWire::ProtocolDefault,
     });
     config.models.push(ModelConfig {
         name: "alias".to_owned(),
@@ -396,6 +397,7 @@ fn setup_reset_provider_removes_provider_and_models() {
         enable_request_compression: false,
         priority: 0,
         weight: 1,
+        thinking_off_wire: axon_config::ThinkingOffWire::ProtocolDefault,
     });
     config.models.push(ModelConfig {
         name: "target-m".to_owned(),

@@ -66,6 +66,7 @@ Axon 使用以下用户级目录布局：
 | `providers[].websocket_url` | 字符串 | `ws`、`wss`、`http`、`https` URL 或省略 | 省略；由 `base_url` 推导 |
 | `providers[].enable_request_compression` | 布尔值 | `true`、`false` | `false` |
 | `providers[].priority` | 32 位整数 | 数值越大越优先 | `0` |
+| `providers[].thinking_off_wire` | 字符串 | `protocol_default`、`thinking_type` | `"protocol_default"` |
 
 `base_url` 的协议推导默认值为：`openai`/`openai-chatcompletions` 使用 `https://api.openai.com/v1`，`anthropic` 使用 `https://api.anthropic.com/v1`，`dashscope` 使用 `https://dashscope.aliyuncs.com/api/v1`，`volcengine-ark-multimodal` 使用 `https://ark.cn-beijing.volces.com/api/v3`。
 

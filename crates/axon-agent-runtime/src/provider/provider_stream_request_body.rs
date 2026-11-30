@@ -5,16 +5,23 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use axon_config::normalize_reasoning_effort;
+use axon_config::{
+    OPENAI_RESPONSES_THINKING_OFF_EFFORT, REASONING_EFFORT_NONE, THINKING_TYPE_DISABLED,
+    ThinkingOffWire, normalize_reasoning_effort,
+};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 
 use crate::{
-    AgentModelHistorySnapshot, AgentModelMessage, PromptCacheProviderWireFormat,
-    PromptCacheProviderWireInput, PromptCacheProviderWireRuntime, ProviderStreamProtocol,
-    ProviderStructuredOutputMode,
+    PromptCacheProviderWireFormat, PromptCacheProviderWireInput, PromptCacheProviderWireRuntime,
+    ProviderStreamProtocol,
 };
 
 use super::{ProviderStreamingHttpRequestInput, provider_stream_tools};
+
+#[path = "provider_stream_request_structured_output.rs"]
+mod structured_output;
+
+use structured_output::{apply_structured_output, structured_output_messages};
 
 pub(super) const SERVICE_TIER_DEFAULT: &str = "default";
 pub(super) const REASONING_SUMMARY_AUTO: &str = "auto";
@@ -26,8 +33,6 @@ const OPENAI_INPUT_TEXT_TYPE: &str = "input_text";
 const OPENAI_OUTPUT_TEXT_TYPE: &str = "output_text";
 const OPENAI_INPUT_IMAGE_TYPE: &str = "input_image";
 const OPENAI_IMAGE_URL_TYPE: &str = "image_url";
-const STRUCTURED_OUTPUT_NAME: &str = "axon_output";
-const JSON_SCHEMA_FORMAT_TYPE: &str = "json_schema";
 
 /// 单张图片附件不可用时的占位文案。
 ///
@@ -148,6 +153,41 @@ fn apply_openai_tool_choice(body: &mut serde_json::Value, has_tools: bool) {
     }
 }
 
+/// 本轮请求把思考参数翻译成什么线上写法。
+enum ReasoningWire<'a> {
+    /// 下发 effort 值：原样，或按供应商声明改写后的关闭值。
+    Effort(&'a str),
+    /// 下发供应商 `thinking` 开关的关闭值。
+    ThinkingDisabled,
+    /// 不下发任何思考参数。
+    Omit,
+}
+
+/// 依据协议与供应商声明，决定这一档 effort 在请求体里的落点。
+///
+/// `none` 不是所有厂商都能用 effort 表达的关闭意图：声明了 `thinking` 开关的供应商
+/// 走 `thinking.type=disabled`，Responses 端点按方舟口径改用 `minimal`；未声明时保持
+/// 协议默认行为，避免改动既有 Provider 的线上形状。
+fn reasoning_wire<'a>(
+    input: &ProviderStreamingHttpRequestInput,
+    effort: &'a str,
+) -> ReasoningWire<'a> {
+    if effort != REASONING_EFFORT_NONE
+        || input.capabilities.thinking_off_wire != ThinkingOffWire::ThinkingType
+    {
+        return match (input.protocol, effort == REASONING_EFFORT_NONE) {
+            (ProviderStreamProtocol::AnthropicMessages, true) => ReasoningWire::Omit,
+            _ => ReasoningWire::Effort(effort),
+        };
+    }
+    match input.protocol {
+        ProviderStreamProtocol::OpenAiResponses => {
+            ReasoningWire::Effort(OPENAI_RESPONSES_THINKING_OFF_EFFORT)
+        }
+        _ => ReasoningWire::ThinkingDisabled,
+    }
+}
+
 fn openai_responses_body(
     input: &ProviderStreamingHttpRequestInput,
     messages: &[serde_json::Value],
@@ -179,9 +219,10 @@ fn openai_responses_body(
         .reasoning_effort
         .as_deref()
         .and_then(normalize_reasoning_effort)
+        && let ReasoningWire::Effort(effort) = reasoning_wire(input, reasoning_effort)
     {
         body["reasoning"] = serde_json::json!({
-            "effort": reasoning_effort,
+            "effort": effort,
             "summary": non_empty_option(input.reasoning_summary.as_deref())
                 .unwrap_or(REASONING_SUMMARY_AUTO),
         });
@@ -221,7 +262,15 @@ fn openai_body(
         .as_deref()
         .and_then(normalize_reasoning_effort)
     {
-        body["reasoning_effort"] = serde_json::json!(reasoning_effort);
+        match reasoning_wire(input, reasoning_effort) {
+            ReasoningWire::Effort(effort) => {
+                body["reasoning_effort"] = serde_json::json!(effort);
+            }
+            ReasoningWire::ThinkingDisabled => {
+                body["thinking"] = serde_json::json!({ "type": THINKING_TYPE_DISABLED });
+            }
+            ReasoningWire::Omit => {}
+        }
     }
     // 刻意不发 `reasoning_summary`：那是 OpenAI Responses 的字段，Chat Completions
     // 协议里没有它，严格校验的 Provider 会直接 400（真机回执：UNKNOWN_FIELD
@@ -593,87 +642,26 @@ fn apply_anthropic_reasoning(
     input: &ProviderStreamingHttpRequestInput,
     body: &mut serde_json::Value,
 ) {
-    if let Some(reasoning_effort) = input
+    let Some(reasoning_effort) = input
         .reasoning_effort
         .as_deref()
         .and_then(normalize_reasoning_effort)
-    {
-        body["thinking"] = serde_json::json!({
-            "type": ANTHROPIC_THINKING_TYPE_ADAPTIVE,
-            "display": ANTHROPIC_THINKING_DISPLAY_SUMMARIZED,
-        });
-        body["output_config"]["effort"] = serde_json::json!(reasoning_effort);
-    }
-}
-
-fn apply_structured_output(
-    input: &ProviderStreamingHttpRequestInput,
-    body: &mut serde_json::Value,
-) {
-    let Some(contract) = input
-        .structured_output
-        .as_ref()
-        .filter(|contract| contract.mode == ProviderStructuredOutputMode::JsonSchema)
     else {
         return;
     };
-    let schema = &contract.schema;
-    match input.protocol {
-        ProviderStreamProtocol::OpenAiResponses => {
-            body["text"]["format"] = serde_json::json!({
-                "type": JSON_SCHEMA_FORMAT_TYPE,
-                "name": STRUCTURED_OUTPUT_NAME,
-                "schema": schema,
-                "strict": true,
+    match reasoning_wire(input, reasoning_effort) {
+        ReasoningWire::Effort(effort) => {
+            body["thinking"] = serde_json::json!({
+                "type": ANTHROPIC_THINKING_TYPE_ADAPTIVE,
+                "display": ANTHROPIC_THINKING_DISPLAY_SUMMARIZED,
             });
+            body["output_config"]["effort"] = serde_json::json!(effort);
         }
-        ProviderStreamProtocol::OpenAiCompatible => {
-            body["response_format"] = serde_json::json!({
-                "type": JSON_SCHEMA_FORMAT_TYPE,
-                "json_schema": {
-                    "name": STRUCTURED_OUTPUT_NAME,
-                    "schema": schema,
-                    "strict": true,
-                },
-            });
+        ReasoningWire::ThinkingDisabled => {
+            body["thinking"] = serde_json::json!({ "type": THINKING_TYPE_DISABLED });
         }
-        ProviderStreamProtocol::AnthropicMessages => {
-            body["output_config"]["format"] = serde_json::json!({
-                "type": JSON_SCHEMA_FORMAT_TYPE,
-                "schema": schema,
-            });
-        }
+        ReasoningWire::Omit => {}
     }
-}
-
-/// Prompt-only 降级时把 JSON Schema 契约并入 system prompt。
-fn structured_output_messages(
-    input: &ProviderStreamingHttpRequestInput,
-) -> AgentModelHistorySnapshot {
-    let mut messages = input.messages.clone();
-    let Some(contract) = input
-        .structured_output
-        .as_ref()
-        .filter(|contract| contract.mode == ProviderStructuredOutputMode::PromptOnly)
-    else {
-        return messages;
-    };
-    let contract_text = structured_output_prompt_contract(&contract.schema);
-    match messages.iter().position(|message| message.role == "system") {
-        Some(index) => messages[index].content.push_str(&contract_text),
-        None => messages.insert(
-            0,
-            AgentModelMessage::text("system", contract_text.trim_start().to_owned()),
-        ),
-    }
-    messages
-}
-
-fn structured_output_prompt_contract(schema: &serde_json::Value) -> String {
-    format!(
-        "\n\n当前 Provider 不支持 JSON Schema 严格模式。你必须直接输出一个 JSON 对象，\
-         不得输出 Markdown 代码块、前后缀说明或额外文本；该对象必须严格符合以下 JSON Schema：\n{schema}"
-    )
 }
 
 fn wire_format(protocol: ProviderStreamProtocol) -> PromptCacheProviderWireFormat {

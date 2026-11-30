@@ -213,6 +213,7 @@ impl ProviderStreamingTransportRuntime {
             input.protocol,
             &input.model_id,
             input.reasoning_effort.as_deref(),
+            input.capabilities.thinking_off_wire,
         );
         let mut structured_output = ProviderStructuredOutputNegotiation::new(
             &input.provider_name,

@@ -71,58 +71,11 @@ pub const PROVIDER_PROTOCOL_VOLCENGINE_ARK_MULTIMODAL: &str = "volcengine-ark-mu
 /// OpenAI 兼容多模态 embeddings provider 协议（网关多向量返回）。
 pub const PROVIDER_PROTOCOL_OPENAI_MULTIMODAL_EMBEDDINGS: &str = "openai-multimodal-embeddings";
 
-/// Provider 请求历史与缓存能力。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ProviderCapabilities {
-    /// 是否支持 provider prompt cache。
-    pub supports_prompt_cache: bool,
-    /// 是否支持显式 cache breakpoint。
-    pub supports_explicit_cache_breakpoint: bool,
-    /// 是否支持服务端会话状态引用。
-    pub supports_server_conversation_state: bool,
-    /// 是否要求每条历史 assistant 消息回传 `reasoning_content`。
-    pub requires_reasoning_content_on_assistant_messages: bool,
-}
+#[path = "provider_capabilities.rs"]
+mod provider_capabilities;
 
-impl ProviderCapabilities {
-    /// 根据 provider wire 协议声明默认能力。
-    #[must_use]
-    pub fn for_protocol(protocol: &str) -> Self {
-        match protocol {
-            PROVIDER_PROTOCOL_OPENAI => Self {
-                supports_prompt_cache: true,
-                supports_explicit_cache_breakpoint: false,
-                supports_server_conversation_state: true,
-                requires_reasoning_content_on_assistant_messages: false,
-            },
-            PROVIDER_PROTOCOL_ANTHROPIC => Self {
-                supports_prompt_cache: true,
-                supports_explicit_cache_breakpoint: true,
-                supports_server_conversation_state: false,
-                requires_reasoning_content_on_assistant_messages: false,
-            },
-            _ => Self::stateless(),
-        }
-    }
+pub use provider_capabilities::{ProviderCapabilities, ThinkingOffWire};
 
-    /// 无 provider 状态和缓存时的能力集合。
-    #[must_use]
-    pub const fn stateless() -> Self {
-        Self {
-            supports_prompt_cache: false,
-            supports_explicit_cache_breakpoint: false,
-            supports_server_conversation_state: false,
-            requires_reasoning_content_on_assistant_messages: false,
-        }
-    }
-
-    /// 应用模型级兼容声明：模型要求回传推理正文时打开对应能力位。
-    #[must_use]
-    pub fn with_model_reasoning_content_passback(mut self, required: bool) -> Self {
-        self.requires_reasoning_content_on_assistant_messages = required;
-        self
-    }
-}
 /// Provider 默认 HTTP/SSE 传输。
 pub const PROVIDER_WIRE_TRANSPORT_HTTP: &str = "http";
 /// Provider WebSocket 传输。
@@ -390,6 +343,8 @@ pub struct ProviderConfig {
     pub priority: i32,
     /// 渠道权重，同优先级组内加权负载均衡的相对配额；运行时按 max(weight, 1) 兜底。
     pub weight: u32,
+    /// 关闭思考时的线上写法；默认按协议默认值，供应商用 `thinking` 开关时显式声明。
+    pub thinking_off_wire: ThinkingOffWire,
 }
 
 impl ProviderConfig {
@@ -413,6 +368,7 @@ impl ProviderConfig {
             enable_request_compression: false,
             priority: DEFAULT_CHANNEL_PRIORITY,
             weight: DEFAULT_CHANNEL_WEIGHT,
+            thinking_off_wire: ThinkingOffWire::ProtocolDefault,
         }
     }
 
@@ -420,6 +376,7 @@ impl ProviderConfig {
     #[must_use]
     pub fn capabilities(&self) -> ProviderCapabilities {
         ProviderCapabilities::for_protocol(&self.protocol)
+            .with_thinking_off_wire(self.thinking_off_wire)
     }
 }
 
@@ -437,6 +394,7 @@ impl Default for ProviderConfig {
             enable_request_compression: false,
             priority: DEFAULT_CHANNEL_PRIORITY,
             weight: DEFAULT_CHANNEL_WEIGHT,
+            thinking_off_wire: ThinkingOffWire::ProtocolDefault,
         }
     }
 }

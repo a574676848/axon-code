@@ -6,7 +6,7 @@
 use axon_client_identity::{ClientChannel, user_agent};
 use axon_config::{
     ANTHROPIC_REASONING_EFFORT_VALUES, OPENAI_REASONING_EFFORT_VALUES, ProviderCapabilities,
-    normalize_reasoning_effort,
+    REASONING_EFFORT_NONE, ThinkingOffWire, normalize_reasoning_effort,
 };
 use axon_domain::{AxonError, AxonResult};
 use std::path::PathBuf;
@@ -213,15 +213,23 @@ fn validate_input(input: &ProviderStreamingHttpRequestInput) -> AxonResult<()> {
         ));
     }
     if let Some(effort) = input.reasoning_effort.as_deref() {
-        validate_reasoning_effort(input.protocol, effort)?;
+        validate_reasoning_effort(input.protocol, effort, input.capabilities.thinking_off_wire)?;
     }
     Ok(())
 }
 
-fn validate_reasoning_effort(protocol: ProviderStreamProtocol, effort: &str) -> AxonResult<()> {
+fn validate_reasoning_effort(
+    protocol: ProviderStreamProtocol,
+    effort: &str,
+    thinking_off: ThinkingOffWire,
+) -> AxonResult<()> {
     let Some(effort) = normalize_reasoning_effort(effort) else {
         return Err(AxonError::invalid_input("reasoning_effort 不能为空字符串"));
     };
+    // 声明用 `thinking` 开关关闭思考的供应商：`none` 由开关字段表达，不受协议 effort 值域约束。
+    if thinking_off == ThinkingOffWire::ThinkingType && effort == REASONING_EFFORT_NONE {
+        return Ok(());
+    }
     let supported = match protocol {
         ProviderStreamProtocol::OpenAiResponses | ProviderStreamProtocol::OpenAiCompatible => {
             OPENAI_REASONING_EFFORT_VALUES
@@ -420,6 +428,10 @@ mod archive_image_tests;
 #[cfg(test)]
 #[path = "provider_stream_request_structured_output_tests.rs"]
 mod structured_output_tests;
+
+#[cfg(test)]
+#[path = "provider_stream_request_thinking_tests.rs"]
+mod thinking_tests;
 
 #[cfg(test)]
 #[path = "provider_stream_request_tool_result_tests.rs"]

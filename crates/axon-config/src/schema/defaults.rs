@@ -11,6 +11,12 @@ pub const DEFAULT_AGENT_REASONING_EFFORT: &str = "medium";
 /// OpenAI 与 Anthropic API reasoning effort 官方值并集。
 pub const REASONING_EFFORT_VALUES: &[&str] =
     &["none", "minimal", "low", "medium", "high", "xhigh", "max"];
+/// 「关闭思考」对应的 effort 取值。
+pub const REASONING_EFFORT_NONE: &str = "none";
+/// OpenAI Responses 端点表达关闭思考时使用的 effort 值（火山方舟官方口径）。
+pub const OPENAI_RESPONSES_THINKING_OFF_EFFORT: &str = "minimal";
+/// 供应商 `thinking` 开关里表示关闭思考的取值。
+pub const THINKING_TYPE_DISABLED: &str = "disabled";
 /// OpenAI Responses / Chat Completions reasoning effort 官方值。
 pub const OPENAI_REASONING_EFFORT_VALUES: &[&str] =
     &["none", "minimal", "low", "medium", "high", "xhigh", "max"];

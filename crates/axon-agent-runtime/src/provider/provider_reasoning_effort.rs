@@ -6,8 +6,8 @@ use std::{
 };
 
 use axon_config::{
-    ANTHROPIC_REASONING_EFFORT_VALUES, OPENAI_REASONING_EFFORT_VALUES, REASONING_EFFORT_VALUES,
-    normalize_reasoning_effort,
+    ANTHROPIC_REASONING_EFFORT_VALUES, OPENAI_REASONING_EFFORT_VALUES, REASONING_EFFORT_NONE,
+    REASONING_EFFORT_VALUES, ThinkingOffWire, normalize_reasoning_effort,
 };
 
 use crate::{ProviderStreamProtocol, ProviderStreamingTransportError};
@@ -56,6 +56,7 @@ impl ProviderReasoningEffortNegotiation {
         protocol: ProviderStreamProtocol,
         model_id: &str,
         requested: Option<&str>,
+        thinking_off: ThinkingOffWire,
     ) -> Self {
         let Some(requested) = requested else {
             return Self {
@@ -82,9 +83,17 @@ impl ProviderReasoningEffortNegotiation {
                 capability_downgraded: false,
             };
         }
-        let effective = protocol_values(protocol)
-            .contains(&normalized)
-            .then(|| normalized.to_owned());
+        // 声明了 `thinking` 开关的供应商，`none` 是厂商自己的关闭档：它不进 effort 值域
+        // 判断（Anthropic 官方档位里没有 none），原样保留给请求体层翻译成开关字段。
+        let vendor_thinking_switch =
+            thinking_off == ThinkingOffWire::ThinkingType && normalized == REASONING_EFFORT_NONE;
+        let effective = if vendor_thinking_switch {
+            Some(normalized.to_owned())
+        } else {
+            protocol_values(protocol)
+                .contains(&normalized)
+                .then(|| normalized.to_owned())
+        };
         let key = ReasoningEffortCacheKey {
             provider_name: provider_name.to_owned(),
             protocol: protocol_code(protocol),
@@ -211,21 +220,58 @@ mod tests {
     use super::*;
 
     const PROTOCOL: ProviderStreamProtocol = ProviderStreamProtocol::OpenAiCompatible;
+    const OFF_WIRE: ThinkingOffWire = ThinkingOffWire::ProtocolDefault;
+
+    #[test]
+    fn vendor_thinking_switch_keeps_none_off_the_effort_value_domain() {
+        let thinking_off = ThinkingOffWire::ThinkingType;
+
+        // Anthropic 官方档位里没有 none：供应商声明用 thinking 开关时，none 必须原样保留，
+        // 否则请求体层拿不到「关闭」这个意图，只能退化成不下发思考参数。
+        let anthropic = ProviderReasoningEffortNegotiation::new(
+            "vendor-thinking-switch",
+            ProviderStreamProtocol::AnthropicMessages,
+            "test-model",
+            Some("none"),
+            thinking_off,
+        );
+        assert_eq!(anthropic.effective(), Some("none"));
+
+        // 未声明时保持既有口径：Anthropic 协议下 none 不是合法档位，直接不收敛。
+        let default_anthropic = ProviderReasoningEffortNegotiation::new(
+            "default-effort",
+            ProviderStreamProtocol::AnthropicMessages,
+            "test-model",
+            Some("none"),
+            OFF_WIRE,
+        );
+        assert_eq!(default_anthropic.effective(), None);
+    }
 
     #[test]
     fn capability_downgrade_is_cached_after_success() {
         let provider = "effort-capability-downgrade";
         let model = "test-model";
-        let mut negotiation =
-            ProviderReasoningEffortNegotiation::new(provider, PROTOCOL, model, Some("max"));
+        let mut negotiation = ProviderReasoningEffortNegotiation::new(
+            provider,
+            PROTOCOL,
+            model,
+            Some("max"),
+            OFF_WIRE,
+        );
         let error = capability_error();
 
         assert!(negotiation.downgrade_for(&error));
         assert_eq!(negotiation.effective(), Some("xhigh"));
         negotiation.remember_success();
 
-        let cached =
-            ProviderReasoningEffortNegotiation::new(provider, PROTOCOL, model, Some("max"));
+        let cached = ProviderReasoningEffortNegotiation::new(
+            provider,
+            PROTOCOL,
+            model,
+            Some("max"),
+            OFF_WIRE,
+        );
         assert_eq!(cached.effective(), Some("xhigh"));
     }
 
@@ -233,17 +279,33 @@ mod tests {
     fn lower_request_does_not_reduce_existing_capability_ceiling() {
         let provider = "effort-existing-capability-ceiling";
         let model = "test-model";
-        let mut negotiation =
-            ProviderReasoningEffortNegotiation::new(provider, PROTOCOL, model, Some("max"));
+        let mut negotiation = ProviderReasoningEffortNegotiation::new(
+            provider,
+            PROTOCOL,
+            model,
+            Some("max"),
+            OFF_WIRE,
+        );
         assert!(negotiation.downgrade_for(&capability_error()));
         negotiation.remember_success();
 
-        let lower = ProviderReasoningEffortNegotiation::new(provider, PROTOCOL, model, Some("low"));
+        let lower = ProviderReasoningEffortNegotiation::new(
+            provider,
+            PROTOCOL,
+            model,
+            Some("low"),
+            OFF_WIRE,
+        );
         assert_eq!(lower.effective(), Some("low"));
         lower.remember_success();
 
-        let cached =
-            ProviderReasoningEffortNegotiation::new(provider, PROTOCOL, model, Some("max"));
+        let cached = ProviderReasoningEffortNegotiation::new(
+            provider,
+            PROTOCOL,
+            model,
+            Some("max"),
+            OFF_WIRE,
+        );
         assert_eq!(cached.effective(), Some("xhigh"));
     }
 

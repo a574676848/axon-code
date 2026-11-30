@@ -141,6 +141,26 @@ api_key_env = "DASHSCOPE_API_KEY"
 
 具体模型可能只支持协议集合的子集。模型明确返回 effort 能力错误时，Axon 会在同一渠道按协议支持值由高到低静默重试，并按 Provider、协议与模型缓存当前进程内成功档位；最低档仍不支持时省略 effort 字段。鉴权、限流、上下文溢出或其他 400 错误不会触发该降级。
 
+### 关闭思考的厂商写法
+
+`none` 在 OpenAI 系里是 effort 档位，在 DeepSeek 与火山方舟上却是另一个字段：Chat Completions 与 Anthropic 端点要求显式下发 `thinking.type=disabled`，Responses 端点按方舟口径改用 `reasoning.effort=minimal`。Axon 默认按协议默认值下发；供应商用 `thinking` 开关表达关闭时，在该 Provider 上声明 `thinking_off_wire = "thinking_type"`：
+
+```toml
+[[providers]]
+name = "volcengine-ark"
+protocol = "openai-chatcompletions"
+base_url = "https://ark.cn-beijing.volces.com/api/v3"
+api_key_env = "ARK_API_KEY"
+thinking_off_wire = "thinking_type"
+```
+
+| `thinking_off_wire` | OpenAI Responses | Chat Completions | Anthropic Messages |
+| --- | --- | --- | --- |
+| `protocol_default`（默认） | `reasoning.effort=none` | `reasoning_effort=none` | 不下发思考参数 |
+| `thinking_type` | `reasoning.effort=minimal` | `thinking.type=disabled` | `thinking.type=disabled` |
+
+该声明只改写「关闭思考」这一档的线上形状：`minimal` 及以上仍按协议字段下发，未声明时保持原有请求形状不变。它只在 `config.toml` 维护，桌面端编辑供应商档案时保持原值，不会把已有声明重置为默认值。
+
 ### 思考内容来源
 
 - OpenAI Responses：可见思考来自流式 `response.reasoning_text.delta` 或 `response.reasoning_summary_text.delta`。Axon 不会从最终 `response.output_item.done.item.summary` 回填正文；如果上游只在最终事件中提供摘要而没有发送 delta，TUI 不显示空的思考块。

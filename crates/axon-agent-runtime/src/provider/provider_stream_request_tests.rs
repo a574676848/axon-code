@@ -212,6 +212,7 @@ fn provider_capability_combinations_gate_cache_state_and_protocol_fields() {
         supports_explicit_cache_breakpoint: false,
         supports_server_conversation_state: false,
         requires_reasoning_content_on_assistant_messages: false,
+        thinking_off_wire: axon_config::ThinkingOffWire::ProtocolDefault,
     };
     prompt_only.server_conversation_state_ref = Some("ignored".to_owned());
     prompt_only.prompt_cache_plan = request_prompt_cache_plan(&prompt_only);
@@ -245,6 +246,7 @@ fn provider_capability_combinations_gate_cache_state_and_protocol_fields() {
         supports_explicit_cache_breakpoint: false,
         supports_server_conversation_state: false,
         requires_reasoning_content_on_assistant_messages: false,
+        thinking_off_wire: axon_config::ThinkingOffWire::ProtocolDefault,
     };
     anthropic.prompt_cache_plan = request_prompt_cache_plan(&anthropic);
     let anthropic_body: serde_json::Value = serde_json::from_str(

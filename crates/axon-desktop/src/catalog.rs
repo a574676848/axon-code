@@ -242,7 +242,7 @@ fn upsert_into(
     models: Vec<ModelInput>,
     original_name: Option<String>,
 ) -> Result<(), String> {
-    let provider = build_provider(&input)?;
+    let mut provider = build_provider(&input)?;
     let final_name = provider.name.clone();
     let previous_name = original_name
         .map(|value| value.trim().to_string())
@@ -280,6 +280,9 @@ fn upsert_into(
             if duplicated {
                 return Err("provider.name 不能重复".to_string());
             }
+            // 关闭思考写法只在 config.toml 维护：档案表单整体替换供应商时保持原值，
+            // 否则在桌面端改一次 base_url 就会把用户声明的厂商写法悄悄抹掉。
+            provider.thinking_off_wire = config.providers[index].thinking_off_wire;
             config.providers[index] = provider;
         }
         None => {
