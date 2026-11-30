@@ -125,6 +125,6 @@ pub(super) fn transport_result(
     }
 }
 
-pub(super) fn websocket_protocol_supported(protocol: ProviderStreamProtocol) -> bool {
+pub(crate) fn websocket_protocol_supported(protocol: ProviderStreamProtocol) -> bool {
     protocol == ProviderStreamProtocol::OpenAiResponses
 }

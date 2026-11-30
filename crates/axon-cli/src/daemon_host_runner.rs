@@ -260,6 +260,7 @@ fn try_run_daemon_host(
     let voice_wiring = crate::daemon_host_runner_voice::assemble_daemon_voice_wiring(
         command.config_path.clone(),
         loaded_config.config.clone(),
+        voice_runtime_handle.clone(),
         on_voice_changed,
         active_primary_turns.clone(),
         voice_question_store,

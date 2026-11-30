@@ -10,6 +10,8 @@ import {
   describeVoiceError,
   joinDraft,
   phaseFromServerState,
+  resolveVoiceTurnSessionId,
+  shouldCloseVoiceOnSessionChange,
   type VoicePhase,
   type VoiceServerFrame,
 } from '../../speech/voiceProtocol';
@@ -76,10 +78,10 @@ export interface ComposerVoiceOptions {
   /** 首屏没有会话时先建一条，返回可用的会话目标。 */
   ensureSession?: () => Promise<VoiceEntry | null>;
   /** 连续对话模式：网关为本轮分配了 Interaction。 */
-  onTurn?: (interactionId: string, utterance: string) => void;
-  /** 后台委派任务的显式模型标识（可选）。 */
+  onTurn?: (interactionId: string, utterance: string, sessionId?: string) => void;
+  /** 主会话异步委派的显式模型标识（可选）。 */
   model?: string;
-  /** 后台委派任务的显式推理强度（可选）。 */
+  /** 主会话异步委派的显式推理强度（可选）。 */
   reasoningEffort?: string | null;
 }
 
@@ -176,6 +178,11 @@ export function useComposerVoice({
   activeRef.current = active;
   const phaseRef = React.useRef(phase);
   phaseRef.current = phase;
+  const boundSessionIdRef = React.useRef<string | null>(null);
+  const boundWorkspaceIdRef = React.useRef<string | null>(null);
+  const boundConfirmedRef = React.useRef(false);
+  const sessionIdRef = React.useRef(sessionId);
+  sessionIdRef.current = sessionId;
   const startRef = React.useRef<() => void>(() => undefined);
 
   const access = useVoicePermission({
@@ -245,6 +252,9 @@ export function useComposerVoice({
   const settle = React.useCallback(
     (nextPhase: VoicePhase) => {
       deadRef.current = true;
+      boundSessionIdRef.current = null;
+      boundWorkspaceIdRef.current = null;
+      boundConfirmedRef.current = false;
       clearFinalizeTimer();
       stopCapture();
       stopElapsed();
@@ -361,9 +371,11 @@ export function useComposerVoice({
         case 'turn': {
           if (mode !== 'conversation') break;
           const interactionId = frame.interactionId ?? '';
+          const targetSessionId = resolveVoiceTurnSessionId(frame.sessionId, boundSessionIdRef.current);
+          if (targetSessionId === null) break;
           if (frame.background === true) {
             if (interactionId.length > 0) {
-              onTurnRef.current?.(interactionId, frame.text ?? '');
+              onTurnRef.current?.(interactionId, frame.text ?? '', targetSessionId);
             }
             break;
           }
@@ -375,7 +387,7 @@ export function useComposerVoice({
           if (interactionId.length > 0) {
             setPhase('thinking');
             if (readAloudRef.current) rememberStreamedTurn(interactionId);
-            onTurnRef.current?.(interactionId, utterance);
+            onTurnRef.current?.(interactionId, utterance, targetSessionId);
           }
           break;
         }
@@ -483,6 +495,9 @@ export function useComposerVoice({
       lastFinalSeq.current = null;
       deadRef.current = false;
       discardRef.current = false;
+      boundSessionIdRef.current = session;
+      boundWorkspaceIdRef.current = workspace;
+      boundConfirmedRef.current = sessionIdRef.current.trim() === session;
       setPhase('arming');
       setActive(true);
       startElapsed();
@@ -528,6 +543,9 @@ export function useComposerVoice({
         captureRef.current?.stop();
         captureRef.current = null;
         releasePlayer();
+        boundSessionIdRef.current = null;
+        boundWorkspaceIdRef.current = null;
+        boundConfirmedRef.current = false;
         setActive(false);
         setPhase('idle');
         stopElapsed();
@@ -619,6 +637,27 @@ export function useComposerVoice({
     if (available || !active) return;
     closeToIdle();
   }, [active, available, closeToIdle]);
+
+  React.useEffect(() => {
+    const bound = boundSessionIdRef.current;
+    if ((!active && phase === 'idle') || bound === null) return;
+    const current = sessionId.trim();
+    if (current === bound) {
+      boundConfirmedRef.current = true;
+      return;
+    }
+    if (
+      shouldCloseVoiceOnSessionChange({
+        boundSessionId: bound,
+        boundWorkspaceId: boundWorkspaceIdRef.current,
+        boundConfirmed: boundConfirmedRef.current,
+        currentSessionId: current,
+        currentWorkspaceId: workspaceId,
+      })
+    ) {
+      closeToIdle();
+    }
+  }, [active, closeToIdle, phase, sessionId, workspaceId]);
 
   React.useEffect(
     () => () => {

@@ -8,7 +8,7 @@ use super::GatewayHttpState;
 use super::gateway_http_response::{bearer, unauthorized};
 use super::gateway_voice_dual_brain::{
     DualBrainSession, VoiceWorkspaceGuard, apply_turn_complete_plan, new_session_id, reject_reason,
-    send_speaks, voice_envelope,
+    send_speaks, spawn_front_brain_prewarm, voice_envelope,
 };
 use super::gateway_voice_frames::{CancelReason, Classified, StartRequest, classify};
 use super::gateway_voice_metrics::VoiceMetrics;
@@ -23,6 +23,7 @@ use super::gateway_voice_worker::{
     MAX_AUDIO_FRAME_BYTES, PushOutcome, VoiceOut, VoiceOutSender, VoiceWorker,
 };
 use crate::infrastructure::gateway_auth::query_token;
+use axon_domain::DaemonSessionId;
 use axum::extract::State;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::http::{HeaderMap, Uri};
@@ -252,6 +253,10 @@ async fn serve_session(
                         last_activity = Instant::now();
                         match classify(started, &text) {
                             Ok(Classified::Start(request_wire)) => {
+                                if dual.bind_session(&request_wire.session_id).is_err() {
+                                    reject(&mut socket, "protocol_sequence").await;
+                                    break;
+                                }
                                 let Some(guard) = VoiceWorkspaceGuard::try_acquire(
                                     &state.active_voice_workspaces,
                                     &request_wire.workspace_id,
@@ -268,6 +273,7 @@ async fn serve_session(
                                 connection_session_id = new_session_id();
                                 let session_id = connection_session_id.clone();
                                 request = Some(request_wire);
+                                spawn_front_brain_prewarm(state, metrics);
                                 match state.spawn_voice_worker(
                                     &session_id,
                                     out_sender.clone(),
@@ -406,7 +412,7 @@ async fn serve_session(
                                     &text,
                                 )
                                 .await
-                            } else {
+                            } else if let Some(bound_sid) = dual.bound_session_id().cloned() {
                                 dual.record_fallback_if_configured(state, metrics);
                                 handle_final(
                                     &mut socket,
@@ -416,11 +422,16 @@ async fn serve_session(
                                     &turn_tx,
                                     metrics,
                                     request,
+                                    &bound_sid,
                                     &connection_session_id,
                                     utterance_seq,
                                     &text,
                                 )
                                 .await
+                            } else {
+                                voice.rejected();
+                                metrics.record_error("submit_rejected");
+                                vec![submit_rejected_json("会话标识无效"), state_json(TurnPhase::Listening.as_str())]
                             };
                             listening_started = (voice.phase() == TurnPhase::Listening)
                                 .then(Instant::now);
@@ -484,9 +495,9 @@ async fn serve_session(
                     send_json(&mut socket, state_json(TurnPhase::Speaking.as_str())).await;
                 }
             }
-            Some(bg_event) = dual.bg_rx.recv() => {
+            Some(handoff_event) = dual.handoff_rx.recv() => {
                 last_activity = Instant::now();
-                dual.handle_bg_event(bg_event);
+                dual.handle_handoff_event(handoff_event);
                 for frame in dual
                     .maybe_announce_next(
                         &mut socket,
@@ -527,6 +538,7 @@ async fn serve_session(
 }
 
 /// 提交定稿并为成功的一轮分配 epoch；返回还需要下发的状态帧。
+#[allow(clippy::too_many_arguments)]
 async fn handle_final(
     socket: &mut WebSocket,
     state: &Arc<GatewayHttpState>,
@@ -535,6 +547,7 @@ async fn handle_final(
     turn_tx: &tokio_mpsc::Sender<TurnSignal>,
     metrics: &Arc<VoiceMetrics>,
     request: &StartRequest,
+    bound_sid: &DaemonSessionId,
     connection_session_id: &str,
     utterance_seq: u32,
     text: &str,
@@ -548,7 +561,13 @@ async fn handle_final(
         ];
     }
     send_json(socket, state_json(TurnPhase::Thinking.as_str())).await;
-    let envelope = voice_envelope(request, connection_session_id, utterance_seq, content);
+    let envelope = voice_envelope(
+        request,
+        bound_sid,
+        connection_session_id,
+        utterance_seq,
+        content,
+    );
     let context = state.context.clone();
     let submitted =
         tokio::task::spawn_blocking(move || context.submit_external_event(envelope)).await;
@@ -556,8 +575,7 @@ async fn handle_final(
         Ok(Ok(receipt)) => {
             let interaction_id = receipt.interaction_id.as_str().to_owned();
             let assigned = voice.submitted(&interaction_id);
-            let session_id = request.session_id.clone();
-            let frame = turn_json(&interaction_id, &assigned, &session_id);
+            let frame = turn_json(&interaction_id, &assigned, bound_sid.as_str());
             let stop = Arc::new(AtomicBool::new(false));
             if let Some(previous) = subscription.replace(Arc::clone(&stop)) {
                 previous.store(true, Ordering::Relaxed);

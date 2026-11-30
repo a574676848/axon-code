@@ -20,7 +20,7 @@ use axon_agent_runtime::{
 };
 
 #[path = "agent_run_transport_helpers.rs"]
-mod helpers;
+pub(crate) mod helpers;
 pub use helpers::agent_run_provider_transport_error;
 use helpers::{
     aggregate_stream_outcome, duration_ms, observe_transport_outcome,
@@ -205,7 +205,7 @@ pub fn mark_websocket_endpoint_fallback(endpoint: &str) {
     endpoints.insert(endpoint, now);
 }
 
-fn endpoint_has_websocket_fallback(endpoint: &str) -> bool {
+pub(crate) fn endpoint_has_websocket_fallback(endpoint: &str) -> bool {
     let now = Instant::now();
     let mut endpoints = fallback_endpoints()
         .lock()

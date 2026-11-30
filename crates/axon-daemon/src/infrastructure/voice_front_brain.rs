@@ -1,26 +1,45 @@
-//! 语音前脑（Front Brain）端口契约、工具定义、系统提示与有界对话历史。
+//! 语音前脑（Front Brain）端口契约、工具定义、静态系统提示委托与单调追加窗口历史。
 //!
-//! 本模块位于网关基础设施层，不依赖任何具体 Provider SDK 或 Agent 运行时实现，
+//! 本模块位于网关基础设施层，不依赖具体 Provider SDK 或 Agent 运行时循环实现，
 //! 具体模型调用与会话控制由上层（CLI 组合根）注入 [`VoiceFrontBrain`] 与
-//! [`VoiceSessionControl`] 实现。
+//! [`VoiceSessionControl`] 实现；提示词模板集中由 `axon_prompts` 维护，
+//! 窗口 token 估算复用 `axon_agent_runtime`。
 
-use std::collections::VecDeque;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
-/// 委派后台任务工具名。
-pub const TOOL_HANDOFF_TASK: &str = "handoff_task";
-/// 查询后台任务状态工具名。
-pub const TOOL_QUERY_TASK: &str = "query_task";
-/// 明确取消后台任务工具名。
-pub const TOOL_CANCEL_TASK: &str = "cancel_task";
-/// 口头作答后台提问工具名。
-pub const TOOL_ANSWER_QUESTION: &str = "answer_question";
+use axon_agent_runtime::{AgentModelMessage, estimated_history_tokens};
+use axon_prompts::{
+    VoiceHandoffSnapshotItem, render_voice_front_brain_budget_warning,
+    render_voice_front_brain_handoff_snapshot, render_voice_front_brain_session_context,
+    render_voice_front_brain_system_prompt,
+};
 
-/// 前脑有界历史保留的最大问答轮数（每轮含一条用户消息与一条助手消息）。
-const MAX_HISTORY_PAIRS: usize = 10;
-/// 前脑有界历史允许的最大字符预算（按 Unicode 标量计，避免上下文膨胀影响首字延迟）。
-const MAX_HISTORY_CHARS: usize = 6_000;
+/// 委派主会话异步执行工具名（仅前脑可见）。
+pub const TOOL_HANDOFF_TO_AGENT: &str = "handoff_to_agent";
+/// 查询主会话异步委派进度工具名（仅前脑可见）。
+pub const TOOL_QUERY_HANDOFF: &str = "query_handoff";
+/// 明确取消主会话异步委派工具名（仅前脑可见）。
+pub const TOOL_CANCEL_HANDOFF: &str = "cancel_handoff";
+/// 口头作答主会话提问工具名（仅前脑可见）。
+pub const TOOL_ANSWER_QUESTION: &str = "answer_question";
+/// 前脑专属换窗压缩工具名（仅前脑可见，绝不注入主会话、Goal、子代理或 Cron）。
+pub const TOOL_COMPACT_CONTEXT: &str = "compact_context";
+
+/// 触发软水位提醒的前脑对话轮数。
+pub const FRONT_BRAIN_WARN_PAIRS: usize = 14;
+/// 触发软水位提醒的前脑上下文估算 token 数。
+pub const FRONT_BRAIN_WARN_TOKENS: u64 = 4_500;
+/// 触发运行时兜底换窗的前脑对话轮数硬上限。
+pub const FRONT_BRAIN_HARD_PAIRS: usize = 20;
+/// 触发运行时兜底换窗的前脑上下文估算 token 硬上限。
+pub const FRONT_BRAIN_HARD_TOKENS: u64 = 7_500;
+/// 兜底换窗时留在新窗口尾部的最近问答轮数。
+const FRONT_BRAIN_FALLBACK_KEEP_PAIRS: usize = 2;
+/// 换窗摘要最大保留字符数。
+const MAX_CHECKPOINT_CHARS: usize = 1_600;
+/// 兜底摘要中每条旧消息摘录的最大字符数。
+const FALLBACK_SNIPPET_CHARS: usize = 96;
 
 /// 前脑对话消息角色。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -38,7 +57,7 @@ pub enum FrontBrainRole {
 pub struct FrontBrainToolCall {
     /// Provider 分配的调用 ID。
     pub id: String,
-    /// 工具名称（如 `handoff_task` / `query_task` / `cancel_task` / `answer_question`）。
+    /// 工具名称（5 个前脑专属调度与换窗工具之一）。
     pub name: String,
     /// JSON 对象格式的工具参数。
     pub arguments: serde_json::Value,
@@ -90,13 +109,9 @@ impl FrontBrainMessage {
             tool_call_id: Some(call_id.into()),
         }
     }
-
-    fn char_len(&self) -> usize {
-        self.content.chars().count()
-    }
 }
 
-/// 后台任务等待用户作答的摘要。
+/// 主会话委派等待用户作答的摘要。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FrontBrainPendingQuestion {
     /// 提问工具调用 ID。
@@ -105,15 +120,15 @@ pub struct FrontBrainPendingQuestion {
     pub summary: String,
 }
 
-/// 注入到前脑系统提示中的后台任务状态快照。
+/// 注入到前脑尾部动态上下文的主会话委派快照（不进入 `system` 前缀）。
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct FrontBrainTaskSnapshot {
-    /// 前脑侧可读短任务标识（如 `task-1`）。
-    pub task_id: String,
-    /// 对应的后台 Interaction ID。
+pub struct FrontBrainHandoffSnapshot {
+    /// 前脑可读短委派标识（如 `handoff-1`）。
+    pub handoff_id: String,
+    /// 对应的主会话 Interaction ID。
     pub interaction_id: String,
-    /// 任务目标简述。
-    pub goal: String,
+    /// 委派处理事项说明。
+    pub instruction: String,
     /// 当前状态标签（如 `running` / `waiting_question` / `completed` / `failed` / `cancelled`）。
     pub status: String,
     /// 若正在等待用户口头作答，给出提问 ID 与摘要。
@@ -125,15 +140,19 @@ pub struct FrontBrainTaskSnapshot {
 pub struct FrontBrainRequest {
     /// 绑定的主会话 ID。
     pub session_id: String,
-    /// 从 `SOUL.md` 抽茧得到的人格提示。
+    /// 从 `SOUL.md` 抽茧得到的人格提示（静态前缀，用于保住前缀缓存）。
     pub persona_instructions: String,
-    /// 有界近期语音对话历史。
+    /// 上一次换窗压缩留下的交接摘要（进入新窗口起始 checkpoint）。
+    pub checkpoint: Option<String>,
+    /// 当前窗口内单调追加的近期语音对话历史。
     pub history: Vec<FrontBrainMessage>,
-    /// 当前会话中已委派的后台任务快照。
-    pub active_tasks: Vec<FrontBrainTaskSnapshot>,
+    /// 当前会话已发起的主会话异步委派快照（按动态尾部注入，不污染 `system` 前缀）。
+    pub active_handoffs: Vec<FrontBrainHandoffSnapshot>,
+    /// 窗口接近预算上限时的动态预警提示（按动态尾部注入，不污染 `system` 前缀）。
+    pub budget_warning: Option<String>,
     /// 本轮用户语音识别定稿（或系统事件播报请求）。
     pub user_utterance: String,
-    /// 本轮取消标志：置 `true` 后应尽快中止流式生成（仅取消当前前脑与朗读，不影响后台任务）。
+    /// 本轮取消标志：置 `true` 后应尽快中止流式生成（仅取消当前前脑与朗读，不影响主会话委派）。
     pub cancel: Arc<AtomicBool>,
 }
 
@@ -142,7 +161,7 @@ pub struct FrontBrainRequest {
 pub struct FrontBrainTurnOutput {
     /// 聚合后的可朗读回复全文。
     pub spoken_text: String,
-    /// 本轮触发的调度工具调用（最多一组 4 个固定工具）。
+    /// 本轮触发的调度工具调用（最多一组 5 个固定前脑工具）。
     pub tool_calls: Vec<FrontBrainToolCall>,
     /// 实际使用的模型标识。
     pub model_used: String,
@@ -161,10 +180,13 @@ pub struct FrontBrainToolSpec {
     pub parameters: serde_json::Value,
 }
 
-/// 语音前脑端口：负责超低延迟流式响应与轻量任务调度决策。
+/// 语音前脑端口：负责超低延迟流式响应、轻量委派调度与连接/前缀预热。
 pub trait VoiceFrontBrain: Send + Sync {
     /// 当前是否具备可用的前台模型（`[voice].front_model` 或回退默认模型）与有效凭据。
     fn is_available(&self) -> bool;
+
+    /// 预热前脑模型连接与静态前缀（守护进程启动、配置变更或语音 `arming` 时调用，失败静默忽略）。
+    fn prewarm(&self, _persona_instructions: &str) {}
 
     /// 流式执行单轮前脑推理，通过 `on_delta` 增量回调可朗读文本片段。
     fn stream_turn(
@@ -174,9 +196,9 @@ pub trait VoiceFrontBrain: Send + Sync {
     ) -> Result<FrontBrainTurnOutput, String>;
 }
 
-/// 语音前脑对主会话的受控干预端口（中止运行中后台任务 / 投递口头问答）。
+/// 语音前脑对主会话的受控干预端口（中止运行中委派回合 / 投递口头问答）。
 pub trait VoiceSessionControl: Send + Sync {
-    /// 仅在用户明确要求停止后台任务时调用，中止指定会话中正在运行的后台 Agent Run。
+    /// 仅在用户明确要求停止刚才委派的处理时调用，中止指定会话中正在运行的主会话 `Agent Run`。
     fn cancel_active_turn(&self, session_id: &str) -> Result<bool, String>;
 
     /// 将用户的口头回答提交给指定会话中等待作答的 `ask_user_question` 工具。
@@ -188,53 +210,53 @@ pub trait VoiceSessionControl: Send + Sync {
     ) -> Result<String, String>;
 }
 
-/// 返回语音前脑固定的 4 个轻量调度工具契约。
+/// 返回语音前脑固定的 5 个轻量委派与换窗工具契约（仅限前脑可见）。
 #[must_use]
 pub fn front_brain_tools() -> Vec<FrontBrainToolSpec> {
     vec![
         FrontBrainToolSpec {
-            name: TOOL_HANDOFF_TASK,
-            description: "将需要读写文件、执行命令、检索代码、浏览网页或耗时推理的任务委派给后台 Agent 异步执行。",
+            name: TOOL_HANDOFF_TO_AGENT,
+            description: "将需要读写文件、执行命令、检索代码、浏览网页或耗时推理的事项委派给主会话引擎异步执行。",
             parameters: serde_json::json!({
                 "type": "object",
                 "properties": {
-                    "goal": {
+                    "instruction": {
                         "type": "string",
-                        "description": "清晰、完整的后台任务目标描述。"
+                        "description": "清晰、完整的委派事项说明与要求。"
                     },
                     "urgency": {
                         "type": "string",
                         "enum": ["normal", "high"],
-                        "description": "任务紧急程度，默认 normal。"
+                        "description": "委派处理紧急程度，默认 normal。"
                     }
                 },
-                "required": ["goal"],
+                "required": ["instruction"],
                 "additionalProperties": false
             }),
         },
         FrontBrainToolSpec {
-            name: TOOL_QUERY_TASK,
-            description: "查询当前会话后台任务的最新执行状态或等待中的提问。",
+            name: TOOL_QUERY_HANDOFF,
+            description: "查询当前会话已委派事项的最新执行状态或等待中的提问。",
             parameters: serde_json::json!({
                 "type": "object",
                 "properties": {
-                    "task_id": {
+                    "handoff_id": {
                         "type": "string",
-                        "description": "要查询的后台任务 ID；省略时返回所有最近任务状态。"
+                        "description": "要查询的委派 ID（如 handoff-1）；省略时返回最近委派汇总。"
                     }
                 },
                 "additionalProperties": false
             }),
         },
         FrontBrainToolSpec {
-            name: TOOL_CANCEL_TASK,
-            description: "仅当用户明确要求取消、停掉或中止后台正在执行的任务时调用，停止对应后台 Agent Run。",
+            name: TOOL_CANCEL_HANDOFF,
+            description: "仅当用户明确要求取消、停掉或中止正在处理的主会话委派时调用，停止对应 `Agent Run`。",
             parameters: serde_json::json!({
                 "type": "object",
                 "properties": {
-                    "task_id": {
+                    "handoff_id": {
                         "type": "string",
-                        "description": "要取消的后台任务 ID；省略时针对当前运行中的后台任务。"
+                        "description": "要取消的委派 ID；省略时针对当前运行中的委派。"
                     },
                     "reason": {
                         "type": "string",
@@ -246,7 +268,7 @@ pub fn front_brain_tools() -> Vec<FrontBrainToolSpec> {
         },
         FrontBrainToolSpec {
             name: TOOL_ANSWER_QUESTION,
-            description: "当后台任务正在等待用户回答提问时，将用户的口头回答提交给等待中的提问工具。",
+            description: "当主会话委派正在等待用户确认时，将用户的口头回答提交给等待中的提问工具。",
             parameters: serde_json::json!({
                 "type": "object",
                 "properties": {
@@ -263,75 +285,150 @@ pub fn front_brain_tools() -> Vec<FrontBrainToolSpec> {
                 "additionalProperties": false
             }),
         },
+        FrontBrainToolSpec {
+            name: TOOL_COMPACT_CONTEXT,
+            description: "当前语音对话较长或收到窗口预算预警（payload-budget-gate）时，把此前关键事实、用户偏好与未结约定压缩为简短摘要并开启新语音窗口，不影响正在运行的主会话委派。",
+            parameters: serde_json::json!({
+                "type": "object",
+                "properties": {
+                    "summary": {
+                        "type": "string",
+                        "description": "提炼出的关键事实、用户偏好与未结事项简短摘要（纯文本，适于新窗口继续口语沟通）。"
+                    },
+                    "reason": {
+                        "type": "string",
+                        "description": "可选。触发换窗压缩的简要原因。"
+                    }
+                },
+                "required": ["summary"],
+                "additionalProperties": false
+            }),
+        },
     ]
 }
 
-/// 组装轻量语音前脑系统提示：同源 `SOUL.md` 人格 + 口语短句规则 + 后台任务实时快照。
+/// 组装纯静态语音前脑 `system` 前缀：委托 `axon_prompts` 统一模板渲染。
+///
+/// 严禁把每轮变化的委派列表、时间或预算水位拼入此返回值，以保住前缀缓存命中率。
 #[must_use]
-pub fn build_front_brain_system_prompt(
-    persona_instructions: &str,
-    active_tasks: &[FrontBrainTaskSnapshot],
-) -> String {
-    let persona = persona_instructions.trim();
-    let mut prompt = String::new();
-    if !persona.is_empty() {
-        prompt.push_str(persona);
-        prompt.push_str("\n\n");
-    }
-    prompt.push_str(
-        "你是处于实时语音对话模式的前台语音助手。请严格遵守以下交互规则：\n\
-         1. 全程使用自然口语化的简短中文句子（通常 1 到 3 句，适合直接语音播报），禁止输出 Markdown 表格、代码块、复杂符号或冗长 URL 列表。\n\
-         2. 普通寒暄、常识问答、思路确认和状态沟通请直接口头回答，不要小题大做。\n\
-         3. 只要涉及读写文件、修改代码、运行命令、检索资料、深入分析或需要多步工具协作的请求，请调用 handoff_task 交给后台执行，同时用一句简短自然的话告诉用户已接手并正在后台处理。\n\
-         4. 只有用户明确说出要取消或停掉某个后台任务时，才调用 cancel_task；单纯打断你说话时不会也不应取消后台任务。\n\
-         5. 当后台任务有待用户回答的问题、且用户刚刚口头给出了答案时，调用 answer_question 提交作答；用户询问进度时可先结合下方任务快照，必要时调用 query_task。",
-    );
-    if !active_tasks.is_empty() {
-        prompt.push_str("\n\n当前后台任务状态快照：\n");
-        for task in active_tasks {
-            prompt.push_str(&format!(
-                "- [{}] 状态={} 目标={}",
-                task.task_id, task.status, task.goal
-            ));
-            if let Some(question) = task.pending_question.as_ref() {
-                prompt.push_str(&format!(
-                    "（待作答 callId={} 问题={}）",
-                    question.call_id, question.summary
-                ));
-            }
-            prompt.push('\n');
-        }
-    }
-    prompt
+pub fn build_front_brain_system_prompt(persona_instructions: &str) -> String {
+    render_voice_front_brain_system_prompt(persona_instructions)
 }
 
-/// 语音会话内的有界前脑历史窗口，防止长对话拖慢首字响应。
+/// 将当前绑定的主会话标识渲染为尾部动态注入上下文，供前脑感知且不破坏静态前缀缓存。
+#[must_use]
+pub fn format_front_brain_session_context(session_id: &str) -> Option<String> {
+    render_voice_front_brain_session_context(session_id)
+}
+
+/// 将实时主会话委派快照委托 `axon_prompts` 格式化为尾部动态注入片段（`cache_excluded`）。
+#[must_use]
+pub fn format_front_brain_handoff_snapshot(
+    active_handoffs: &[FrontBrainHandoffSnapshot],
+) -> Option<String> {
+    let items: Vec<VoiceHandoffSnapshotItem<'_>> = active_handoffs
+        .iter()
+        .map(|entry| VoiceHandoffSnapshotItem {
+            handoff_id: &entry.handoff_id,
+            status: &entry.status,
+            instruction: &entry.instruction,
+            pending_question: entry
+                .pending_question
+                .as_ref()
+                .map(|question| (question.call_id.as_str(), question.summary.as_str())),
+        })
+        .collect();
+    render_voice_front_brain_handoff_snapshot(&items)
+}
+
+/// 语音前脑的单调追加窗口历史：窗口内只追加不删头（保前缀缓存），超水位预警或兜底换窗。
 #[derive(Debug, Clone, Default)]
 pub struct FrontBrainHistory {
-    pairs: VecDeque<(FrontBrainMessage, FrontBrainMessage)>,
+    checkpoint: Option<String>,
+    pairs: Vec<(FrontBrainMessage, FrontBrainMessage)>,
+    #[cfg_attr(not(test), allow(dead_code))]
+    window_id: u32,
 }
 
 impl FrontBrainHistory {
-    /// 创建空历史窗口。
+    /// 创建空窗口历史。
     #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// 记录一轮已完成的「用户发言 + 助手回复」并在超限时按整轮淘汰最早记录。
-    pub fn push_turn(&mut self, user_utterance: &str, assistant_reply: &str) {
+    /// 返回当前窗口携带的上一窗交接摘要。
+    #[must_use]
+    pub fn checkpoint(&self) -> Option<&str> {
+        self.checkpoint.as_deref()
+    }
+
+    /// 返回当前记忆窗口编号（从 0 起算，每次换窗递增）。
+    #[cfg(test)]
+    #[must_use]
+    pub const fn window_id(&self) -> u32 {
+        self.window_id
+    }
+
+    /// 估算当前窗口历史（含 checkpoint）占用的 token 数，复用 `axon_agent_runtime` 口径。
+    #[must_use]
+    pub fn estimated_tokens(&self) -> u64 {
+        let mut messages = Vec::with_capacity(self.pairs.len() * 2 + 1);
+        if let Some(summary) = self.checkpoint.as_deref() {
+            messages.push(AgentModelMessage::conversation_checkpoint(summary));
+        }
+        for (user_msg, assistant_msg) in &self.pairs {
+            messages.push(AgentModelMessage::text("user", &user_msg.content));
+            messages.push(AgentModelMessage::text("assistant", &assistant_msg.content));
+        }
+        estimated_history_tokens(&messages)
+    }
+
+    /// 达到软预警水位时通过 `axon_prompts` 生成尾部提示，引导主动调用 `compact_context` 换窗。
+    #[must_use]
+    pub fn budget_warning(&self) -> Option<String> {
+        let pairs = self.pairs.len();
+        let tokens = self.estimated_tokens();
+        if pairs < FRONT_BRAIN_WARN_PAIRS && tokens < FRONT_BRAIN_WARN_TOKENS {
+            return None;
+        }
+        Some(render_voice_front_brain_budget_warning(pairs, tokens))
+    }
+
+    /// 由前脑显式调用 `compact_context` 触发的平滑换窗：清空当前窗口消息并更新交接摘要。
+    pub fn compact_with_summary(&mut self, summary: &str) -> bool {
+        let bounded = truncate_chars(summary.trim(), MAX_CHECKPOINT_CHARS);
+        if bounded.is_empty() {
+            return false;
+        }
+        self.checkpoint = Some(bounded);
+        self.pairs.clear();
+        self.window_id = self.window_id.saturating_add(1);
+        true
+    }
+
+    /// 窗口内严格追加一轮对话（不删头部消息，保持前缀缓存完全不变）；
+    /// 若越过硬上限则触发一次确定性兜底换窗并返回 `true`。
+    pub fn push_turn(&mut self, user_utterance: &str, assistant_reply: &str) -> bool {
         let user_text = user_utterance.trim();
         let assistant_text = assistant_reply.trim();
         if user_text.is_empty() && assistant_text.is_empty() {
-            return;
+            return false;
         }
-        let user_msg = FrontBrainMessage::user(user_text);
-        let assistant_msg = FrontBrainMessage::assistant(assistant_text);
-        self.pairs.push_back((user_msg, assistant_msg));
-        self.trim_to_budget();
+        self.pairs.push((
+            FrontBrainMessage::user(user_text),
+            FrontBrainMessage::assistant(assistant_text),
+        ));
+        if self.pairs.len() >= FRONT_BRAIN_HARD_PAIRS
+            || self.estimated_tokens() >= FRONT_BRAIN_HARD_TOKENS
+        {
+            self.fallback_rollover();
+            return true;
+        }
+        false
     }
 
-    /// 导出按时间顺序排列的扁平消息列表，供前脑请求使用。
+    /// 导出按时间顺序排列的当前窗口对话消息列表（不含 checkpoint）。
     #[must_use]
     pub fn messages(&self) -> Vec<FrontBrainMessage> {
         let mut out = Vec::with_capacity(self.pairs.len() * 2);
@@ -342,21 +439,38 @@ impl FrontBrainHistory {
         out
     }
 
-    fn trim_to_budget(&mut self) {
-        while self.pairs.len() > MAX_HISTORY_PAIRS {
-            self.pairs.pop_front();
+    fn fallback_rollover(&mut self) {
+        if self.pairs.len() <= FRONT_BRAIN_FALLBACK_KEEP_PAIRS {
+            return;
         }
-        while self.pairs.len() > 1 && self.total_chars() > MAX_HISTORY_CHARS {
-            self.pairs.pop_front();
+        let split_at = self.pairs.len() - FRONT_BRAIN_FALLBACK_KEEP_PAIRS;
+        let drained: Vec<_> = self.pairs.drain(..split_at).collect();
+        let mut digest = String::new();
+        if let Some(prev) = self.checkpoint.as_deref()
+            && !prev.trim().is_empty()
+        {
+            digest.push_str(prev.trim());
+            digest.push('\n');
         }
+        for (user_msg, assistant_msg) in drained {
+            let u = truncate_chars(user_msg.content.trim(), FALLBACK_SNIPPET_CHARS);
+            let a = truncate_chars(assistant_msg.content.trim(), FALLBACK_SNIPPET_CHARS);
+            digest.push_str(&format!("- 用户：{u} | 助手：{a}\n"));
+        }
+        self.checkpoint = Some(truncate_chars(digest.trim(), MAX_CHECKPOINT_CHARS));
+        self.window_id = self.window_id.saturating_add(1);
     }
+}
 
-    fn total_chars(&self) -> usize {
-        self.pairs
-            .iter()
-            .map(|(user_msg, assistant_msg)| user_msg.char_len() + assistant_msg.char_len())
-            .sum()
+fn truncate_chars(value: &str, max_chars: usize) -> String {
+    let count = value.chars().count();
+    if count <= max_chars {
+        return value.to_owned();
     }
+    let keep = max_chars.saturating_sub(1);
+    let mut out: String = value.chars().take(keep).collect();
+    out.push('…');
+    out
 }
 
 #[cfg(test)]
@@ -364,16 +478,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn front_brain_tools_contains_exact_four_scheduler_tools() {
+    fn front_brain_tools_contains_exact_five_exclusive_tools() {
         let tools = front_brain_tools();
         let names: Vec<&str> = tools.iter().map(|tool| tool.name).collect();
         assert_eq!(
             names,
             vec![
-                TOOL_HANDOFF_TASK,
-                TOOL_QUERY_TASK,
-                TOOL_CANCEL_TASK,
-                TOOL_ANSWER_QUESTION
+                TOOL_HANDOFF_TO_AGENT,
+                TOOL_QUERY_HANDOFF,
+                TOOL_CANCEL_HANDOFF,
+                TOOL_ANSWER_QUESTION,
+                TOOL_COMPACT_CONTEXT,
             ]
         );
         for tool in tools {
@@ -382,38 +497,83 @@ mod tests {
     }
 
     #[test]
-    fn build_system_prompt_includes_persona_and_active_task_snapshot() {
-        let tasks = vec![FrontBrainTaskSnapshot {
-            task_id: "task-1".to_owned(),
+    fn build_system_prompt_is_static_while_handoff_snapshot_formats_for_tail() {
+        let handoffs = vec![FrontBrainHandoffSnapshot {
+            handoff_id: "handoff-1".to_owned(),
             interaction_id: "int-1".to_owned(),
-            goal: "修复编译错误".to_owned(),
+            instruction: "修复构建配置".to_owned(),
             status: "waiting_question".to_owned(),
             pending_question: Some(FrontBrainPendingQuestion {
                 call_id: "call-9".to_owned(),
                 summary: "是否覆盖旧配置".to_owned(),
             }),
         }];
-        let prompt = build_front_brain_system_prompt("我是精简干练的技术搭档。", &tasks);
-        assert!(prompt.contains("我是精简干练的技术搭档。"));
-        assert!(prompt.contains("handoff_task"));
-        assert!(prompt.contains("cancel_task"));
-        assert!(prompt.contains("[task-1]"));
-        assert!(prompt.contains("callId=call-9"));
+        let prompt_a = build_front_brain_system_prompt("我是精简干练的技术搭档。");
+        let prompt_b = build_front_brain_system_prompt("我是精简干练的技术搭档。");
+        assert_eq!(prompt_a, prompt_b);
+        assert!(prompt_a.contains("我是精简干练的技术搭档。"));
+        assert!(prompt_a.contains(TOOL_COMPACT_CONTEXT));
+        assert!(!prompt_a.contains("handoff-1"));
+
+        assert!(format_front_brain_handoff_snapshot(&[]).is_none());
+        let snapshot =
+            format_front_brain_handoff_snapshot(&handoffs).expect("非空委派应生成尾部快照");
+        assert!(snapshot.contains("[handoff-1]"));
+        assert!(snapshot.contains("callId=call-9"));
+        assert!(snapshot.contains("是否覆盖旧配置"));
     }
 
     #[test]
-    fn front_brain_history_enforces_pair_and_char_bounds() {
+    fn front_brain_history_stays_append_only_before_rollover_and_compacts_cleanly() {
         let mut history = FrontBrainHistory::new();
-        for index in 0..15 {
-            history.push_turn(&format!("问题 {index}"), &format!("回答 {index}"));
+        for index in 0..12 {
+            assert!(!history.push_turn(&format!("问题 {index}"), &format!("回答 {index}")));
         }
         let messages = history.messages();
-        assert_eq!(messages.len(), MAX_HISTORY_PAIRS * 2);
-        assert_eq!(messages[0].content, "问题 5");
+        assert_eq!(messages.len(), 24);
+        assert_eq!(messages[0].content, "问题 0");
+        assert!(history.budget_warning().is_none());
 
-        let huge = "字".repeat(4_000);
-        history.push_turn(&huge, &huge);
-        assert_eq!(history.messages().len(), 2);
-        assert_eq!(history.messages()[0].content, huge);
+        for index in 12..FRONT_BRAIN_WARN_PAIRS {
+            assert!(!history.push_turn(&format!("问题 {index}"), &format!("回答 {index}")));
+        }
+        assert_eq!(history.messages()[0].content, "问题 0");
+        assert!(
+            history
+                .budget_warning()
+                .is_some_and(|w| w.contains(TOOL_COMPACT_CONTEXT))
+        );
+
+        assert!(history.compact_with_summary("已确认使用中文短句播报，正在等待单测结果。"));
+        assert_eq!(history.window_id(), 1);
+        assert_eq!(
+            history.checkpoint(),
+            Some("已确认使用中文短句播报，正在等待单测结果。")
+        );
+        assert!(history.messages().is_empty());
+        assert!(history.budget_warning().is_none());
+    }
+
+    #[test]
+    fn front_brain_history_triggers_fallback_rollover_at_hard_limit() {
+        let mut history = FrontBrainHistory::new();
+        let mut rolled_over = false;
+        for index in 0..FRONT_BRAIN_HARD_PAIRS {
+            rolled_over |= history.push_turn(&format!("问 {index}"), &format!("答 {index}"));
+        }
+        assert!(rolled_over);
+        assert_eq!(history.window_id(), 1);
+        assert!(history.checkpoint().is_some());
+        assert_eq!(
+            history.messages().len(),
+            FRONT_BRAIN_FALLBACK_KEEP_PAIRS * 2
+        );
+        assert_eq!(
+            history.messages()[0].content,
+            format!(
+                "问 {}",
+                FRONT_BRAIN_HARD_PAIRS - FRONT_BRAIN_FALLBACK_KEEP_PAIRS
+            )
+        );
     }
 }

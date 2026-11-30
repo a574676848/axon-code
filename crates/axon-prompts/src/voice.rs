@@ -1,0 +1,298 @@
+//! 语音双脑与语音模式提示词模板渲染：集中维护在 `axon-prompts`，避免各 crate 散落硬编码提示文案。
+
+use std::borrow::Cow;
+
+use crate::{normalize_line_endings, render_template};
+
+const VOICE_DEFAULT_PERSONA_TEMPLATE: &str = include_str!("../templates/voice/default_persona.md");
+const VOICE_FRONT_BRAIN_SYSTEM_TEMPLATE: &str =
+    include_str!("../templates/voice/front_brain_system.md");
+const VOICE_SESSION_CONTEXT_TEMPLATE: &str =
+    include_str!("../templates/voice/front_brain_session_context.md");
+const VOICE_HANDOFF_SNAPSHOT_TEMPLATE: &str =
+    include_str!("../templates/voice/front_brain_handoff_snapshot.md");
+const VOICE_BUDGET_WARNING_TEMPLATE: &str =
+    include_str!("../templates/voice/front_brain_budget_warning.md");
+const VOICE_ANNOUNCEMENT_COMPLETED_TEMPLATE: &str =
+    include_str!("../templates/voice/announcement_completed.md");
+const VOICE_ANNOUNCEMENT_COMPLETED_BRIEF_TEMPLATE: &str =
+    include_str!("../templates/voice/announcement_completed_brief.md");
+const VOICE_ANNOUNCEMENT_QUESTION_TEMPLATE: &str =
+    include_str!("../templates/voice/announcement_question.md");
+const VOICE_BACKEND_MODE_HINT_TEMPLATE: &str =
+    include_str!("../templates/voice/backend_voice_mode.md");
+
+/// 语音提示词模板类型，供审计与快照校验使用。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VoiceTemplateKind {
+    /// `SOUL.md` 缺失时的中性默认语音人格提示。
+    DefaultPersona,
+    /// 前脑纯静态 `system` 交互与委派规则。
+    FrontBrainSystem,
+    /// 尾部动态绑定会话上下文片段。
+    FrontBrainSessionContext,
+    /// 尾部动态主会话委派快照片段。
+    FrontBrainHandoffSnapshot,
+    /// 尾部动态窗口预算预警注记。
+    FrontBrainBudgetWarning,
+    /// 主会话委派完成插话（含摘要）。
+    AnnouncementCompleted,
+    /// 主会话委派完成插话（无摘要简版）。
+    AnnouncementCompletedBrief,
+    /// 主会话委派发起待确认提问插话。
+    AnnouncementQuestion,
+    /// 后端执行环境上下文中的语音输出模式提示。
+    BackendVoiceModeHint,
+}
+
+/// 渲染尾部主会话委派快照的单条描述输入。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct VoiceHandoffSnapshotItem<'a> {
+    /// 前脑可读短委派标识（如 `handoff-1`）。
+    pub handoff_id: &'a str,
+    /// 当前状态标签（如 `running` / `waiting_question` / `completed` / `failed` / `cancelled`）。
+    pub status: &'a str,
+    /// 委派给主会话的处理事项说明。
+    pub instruction: &'a str,
+    /// 若正在等待用户口头作答，给出 `(call_id, question_summary)`。
+    pub pending_question: Option<(&'a str, &'a str)>,
+}
+
+/// 返回语音模板原始文本，供审计与测试检查。
+#[must_use]
+pub fn voice_template_source(kind: VoiceTemplateKind) -> Cow<'static, str> {
+    Cow::Borrowed(match kind {
+        VoiceTemplateKind::DefaultPersona => VOICE_DEFAULT_PERSONA_TEMPLATE,
+        VoiceTemplateKind::FrontBrainSystem => VOICE_FRONT_BRAIN_SYSTEM_TEMPLATE,
+        VoiceTemplateKind::FrontBrainSessionContext => VOICE_SESSION_CONTEXT_TEMPLATE,
+        VoiceTemplateKind::FrontBrainHandoffSnapshot => VOICE_HANDOFF_SNAPSHOT_TEMPLATE,
+        VoiceTemplateKind::FrontBrainBudgetWarning => VOICE_BUDGET_WARNING_TEMPLATE,
+        VoiceTemplateKind::AnnouncementCompleted => VOICE_ANNOUNCEMENT_COMPLETED_TEMPLATE,
+        VoiceTemplateKind::AnnouncementCompletedBrief => {
+            VOICE_ANNOUNCEMENT_COMPLETED_BRIEF_TEMPLATE
+        }
+        VoiceTemplateKind::AnnouncementQuestion => VOICE_ANNOUNCEMENT_QUESTION_TEMPLATE,
+        VoiceTemplateKind::BackendVoiceModeHint => VOICE_BACKEND_MODE_HINT_TEMPLATE,
+    })
+}
+
+/// 渲染缺失 `SOUL.md` 时使用的中性兜底语音人格提示。
+#[must_use]
+pub fn render_voice_default_persona() -> String {
+    normalize_line_endings(VOICE_DEFAULT_PERSONA_TEMPLATE.trim())
+}
+
+/// 组装纯静态语音前脑 `system` 前缀：仅含同源人格与固定口语/委派规则。
+#[must_use]
+pub fn render_voice_front_brain_system_prompt(persona_instructions: &str) -> String {
+    let rules = normalize_line_endings(VOICE_FRONT_BRAIN_SYSTEM_TEMPLATE.trim());
+    let persona = persona_instructions.trim();
+    if persona.is_empty() {
+        return rules;
+    }
+    format!("{persona}\n\n{rules}")
+}
+
+/// 将当前绑定主会话标识渲染为尾部动态注入上下文；空串返回 `None`。
+#[must_use]
+pub fn render_voice_front_brain_session_context(session_id: &str) -> Option<String> {
+    let trimmed = session_id.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    Some(normalize_line_endings(
+        render_template(
+            VOICE_SESSION_CONTEXT_TEMPLATE,
+            &[("session_id", trimmed.to_owned())],
+        )
+        .trim(),
+    ))
+}
+
+/// 将实时主会话委派快照渲染为尾部动态注入片段；无条目时返回 `None`。
+#[must_use]
+pub fn render_voice_front_brain_handoff_snapshot(
+    items: &[VoiceHandoffSnapshotItem<'_>],
+) -> Option<String> {
+    if items.is_empty() {
+        return None;
+    }
+    let formatted_items = items
+        .iter()
+        .map(|item| {
+            let mut line = format!(
+                "- [{}] 状态={} 事项={}",
+                item.handoff_id, item.status, item.instruction
+            );
+            if let Some((call_id, summary)) = item.pending_question {
+                line.push_str(&format!("（待作答 callId={call_id} 问题={summary}）"));
+            }
+            line
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    Some(normalize_line_endings(
+        render_template(
+            VOICE_HANDOFF_SNAPSHOT_TEMPLATE,
+            &[("items", formatted_items)],
+        )
+        .trim(),
+    ))
+}
+
+/// 渲染前脑软水位预算预警文案，引导调用 `compact_context` 开启新窗口。
+#[must_use]
+pub fn render_voice_front_brain_budget_warning(pairs: usize, estimated_tokens: u64) -> String {
+    normalize_line_endings(
+        render_template(
+            VOICE_BUDGET_WARNING_TEMPLATE,
+            &[
+                ("pairs", pairs.to_string()),
+                ("estimated_tokens", estimated_tokens.to_string()),
+            ],
+        )
+        .trim(),
+    )
+}
+
+/// 渲染主会话委派完成后的前脑安全插话播报指令。
+#[must_use]
+pub fn render_voice_announcement_completed(
+    handoff_id: &str,
+    instruction: &str,
+    summary: &str,
+) -> String {
+    let trimmed_summary = summary.trim();
+    let rendered = if trimmed_summary.is_empty() {
+        render_template(
+            VOICE_ANNOUNCEMENT_COMPLETED_BRIEF_TEMPLATE,
+            &[
+                ("handoff_id", handoff_id.to_owned()),
+                ("instruction", instruction.to_owned()),
+            ],
+        )
+    } else {
+        render_template(
+            VOICE_ANNOUNCEMENT_COMPLETED_TEMPLATE,
+            &[
+                ("handoff_id", handoff_id.to_owned()),
+                ("instruction", instruction.to_owned()),
+                ("summary", trimmed_summary.to_owned()),
+            ],
+        )
+    };
+    normalize_line_endings(rendered.trim())
+}
+
+/// 渲染主会话委派等待用户口头作答时的前脑安全插话指令。
+#[must_use]
+pub fn render_voice_announcement_question(
+    handoff_id: &str,
+    call_id: &str,
+    summary: &str,
+) -> String {
+    normalize_line_endings(
+        render_template(
+            VOICE_ANNOUNCEMENT_QUESTION_TEMPLATE,
+            &[
+                ("handoff_id", handoff_id.to_owned()),
+                ("call_id", call_id.to_owned()),
+                ("summary", summary.to_owned()),
+            ],
+        )
+        .trim(),
+    )
+}
+
+/// 渲染后端环境上下文的语音输出模式提示。
+#[must_use]
+pub fn render_voice_mode_environment_hint() -> String {
+    normalize_line_endings(VOICE_BACKEND_MODE_HINT_TEMPLATE.trim())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn voice_templates_are_non_empty_clean_and_avoid_goal_or_job_confusion() {
+        let kinds = [
+            VoiceTemplateKind::DefaultPersona,
+            VoiceTemplateKind::FrontBrainSystem,
+            VoiceTemplateKind::FrontBrainSessionContext,
+            VoiceTemplateKind::FrontBrainHandoffSnapshot,
+            VoiceTemplateKind::FrontBrainBudgetWarning,
+            VoiceTemplateKind::AnnouncementCompleted,
+            VoiceTemplateKind::AnnouncementCompletedBrief,
+            VoiceTemplateKind::AnnouncementQuestion,
+            VoiceTemplateKind::BackendVoiceModeHint,
+        ];
+        for kind in kinds {
+            let source = voice_template_source(kind);
+            assert!(!source.trim().is_empty(), "{kind:?} 不应为空");
+            assert!(
+                !source.contains("后台任务"),
+                "{kind:?} 不应使用会与 Jobs 混淆的「后台任务」：{source}"
+            );
+            assert!(
+                !source.contains("目标") && !source.to_ascii_lowercase().contains("goal"),
+                "{kind:?} 不应使用会与 Goal 混淆的「目标/goal」：{source}"
+            );
+            assert!(
+                !source.contains('–') && !source.contains('—'),
+                "{kind:?} 不应含 en/em 破折号：{source}"
+            );
+        }
+    }
+
+    #[test]
+    fn voice_renderers_substitute_placeholders_and_keep_system_prompt_static() {
+        assert!(render_voice_default_persona().contains("不用 markdown"));
+        let sys_a = render_voice_front_brain_system_prompt("精简搭档");
+        let sys_b = render_voice_front_brain_system_prompt("精简搭档");
+        assert_eq!(sys_a, sys_b);
+        assert!(sys_a.contains("handoff_to_agent"));
+        assert!(sys_a.contains("compact_context"));
+
+        assert!(render_voice_front_brain_session_context("  ").is_none());
+        let session_ctx = render_voice_front_brain_session_context("sess-01").expect("会话上下文");
+        assert!(session_ctx.contains("<voice-session-context>"));
+        assert!(session_ctx.contains("session_id=sess-01"));
+        assert!(!session_ctx.contains("{{ "));
+
+        assert!(render_voice_front_brain_handoff_snapshot(&[]).is_none());
+        let snap = render_voice_front_brain_handoff_snapshot(&[VoiceHandoffSnapshotItem {
+            handoff_id: "handoff-1",
+            status: "waiting_question",
+            instruction: "修复构建配置",
+            pending_question: Some(("call-9", "是否覆盖旧配置")),
+        }])
+        .expect("非空委派应渲染快照");
+        assert!(snap.contains("<voice-handoff-snapshot>"));
+        assert!(snap.contains("[handoff-1]"));
+        assert!(snap.contains("callId=call-9"));
+        assert!(!snap.contains("{{ "));
+
+        let warning = render_voice_front_brain_budget_warning(14, 4600);
+        assert!(warning.contains("14 轮"));
+        assert!(warning.contains("4600"));
+        assert!(!warning.contains("{{ "));
+
+        let done = render_voice_announcement_completed("handoff-1", "跑单测", "全部通过");
+        assert!(done.contains("handoff-1"));
+        assert!(done.contains("跑单测"));
+        assert!(done.contains("全部通过"));
+        assert!(!done.contains("{{ "));
+
+        let done_brief = render_voice_announcement_completed("handoff-2", "检查日志", "  ");
+        assert!(done_brief.contains("handoff-2"));
+        assert!(!done_brief.contains("{{ "));
+
+        let question = render_voice_announcement_question("handoff-1", "call-9", "确认覆盖？");
+        assert!(question.contains("callId=call-9"));
+        assert!(question.contains("确认覆盖？"));
+        assert!(!question.contains("{{ "));
+
+        assert!(render_voice_mode_environment_hint().contains("voice_mode: true"));
+    }
+}

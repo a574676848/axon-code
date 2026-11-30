@@ -6,7 +6,7 @@ use super::gateway_voice_worker::{BoxedTransport, HostLauncher};
 use super::test_support::{RecordingIngress, TEST_AUTH_TOKEN, TestServer};
 use super::voice_front_brain::{
     FrontBrainRequest, FrontBrainToolCall, FrontBrainTurnOutput, TOOL_ANSWER_QUESTION,
-    TOOL_CANCEL_TASK, TOOL_HANDOFF_TASK, VoiceFrontBrain, VoiceSessionControl,
+    TOOL_CANCEL_HANDOFF, TOOL_HANDOFF_TO_AGENT, VoiceFrontBrain, VoiceSessionControl,
 };
 use crate::infrastructure::gateway_kernel::GatewayEvent;
 use axon_voice_bridge::axon_voice_protocol::{
@@ -363,15 +363,15 @@ async fn handoff_dispatches_backend_with_voice_flag_and_announces_completion() {
         true,
         vec![
             ScriptedAction::Reply {
-                deltas: vec!["好的，我放到后台运行。"],
+                deltas: vec!["好的，我转交主会话处理。"],
                 tool_calls: vec![FrontBrainToolCall {
                     id: "call-h1".to_owned(),
-                    name: TOOL_HANDOFF_TASK.to_owned(),
-                    arguments: serde_json::json!({ "goal": "运行全部单测" }),
+                    name: TOOL_HANDOFF_TO_AGENT.to_owned(),
+                    arguments: serde_json::json!({ "instruction": "运行全部单测" }),
                 }],
             },
             ScriptedAction::Reply {
-                deltas: vec!["后台测试已经跑完了，全部通过。"],
+                deltas: vec!["主会话单测已经跑完了，全部通过。"],
                 tool_calls: Vec::new(),
             },
         ],
@@ -406,7 +406,7 @@ async fn handoff_dispatches_backend_with_voice_flag_and_announces_completion() {
 
     drain_epoch(&mut socket, front_turn["epoch"].as_u64().expect("epoch")).await;
 
-    // 等后台订阅注册完毕再推进完成帧，触发 SafeAnnouncer 安全插话。
+    // 等主会话事件订阅注册完毕再推进完成帧，触发 SafeAnnouncer 安全插话。
     tokio::time::sleep(Duration::from_millis(60)).await;
     egress.push(GatewayEvent {
         event_type: "turn_completed".to_owned(),
@@ -428,7 +428,7 @@ async fn handoff_dispatches_backend_with_voice_flag_and_announces_completion() {
 }
 
 #[tokio::test]
-async fn user_cancel_stops_only_front_brain_while_cancel_task_cancels_backend() {
+async fn user_cancel_stops_only_front_brain_while_cancel_handoff_cancels_agent_run() {
     let ingress = RecordingIngress::idle();
     let control = Arc::new(RecordingSessionControl::default());
     let front_brain = ScriptedFrontBrain::new(
@@ -436,10 +436,10 @@ async fn user_cancel_stops_only_front_brain_while_cancel_task_cancels_backend() 
         vec![
             ScriptedAction::WaitCancel,
             ScriptedAction::Reply {
-                deltas: vec!["已取消后台任务。"],
+                deltas: vec!["已取消主会话委派。"],
                 tool_calls: vec![FrontBrainToolCall {
                     id: "call-c1".to_owned(),
-                    name: TOOL_CANCEL_TASK.to_owned(),
+                    name: TOOL_CANCEL_HANDOFF.to_owned(),
                     arguments: serde_json::json!({}),
                 }],
             },
@@ -469,7 +469,7 @@ async fn user_cancel_stops_only_front_brain_while_cancel_task_cancels_backend() 
     drain_epoch(&mut socket, epoch).await;
     assert!(
         control.cancelled_sessions.lock().unwrap().is_empty(),
-        "普通打断绝不能调用 cancel_active_turn 中止后台任务"
+        "普通打断绝不能调用 cancel_active_turn 中止主会话委派"
     );
 
     send_audio_frame(&mut socket).await;
@@ -492,8 +492,8 @@ async fn user_question_announces_then_spoken_answer_submits_tool() {
                 deltas: vec!["正在处理。"],
                 tool_calls: vec![FrontBrainToolCall {
                     id: "call-h".to_owned(),
-                    name: TOOL_HANDOFF_TASK.to_owned(),
-                    arguments: serde_json::json!({ "goal": "清理目录" }),
+                    name: TOOL_HANDOFF_TO_AGENT.to_owned(),
+                    arguments: serde_json::json!({ "instruction": "清理目录" }),
                 }],
             },
             ScriptedAction::Reply {

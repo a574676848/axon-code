@@ -170,10 +170,7 @@ impl EnvironmentContext {
         if self.voice_mode {
             append_complete_line(
                 &mut lines,
-                Some(
-                    "voice_mode: true（本轮来自实时语音对话，最终总结必须用简短、自然口语化的中文结论，避免 Markdown 表格或长串代码）"
-                        .to_owned(),
-                ),
+                Some(axon_prompts::render_voice_mode_environment_hint()),
                 footer,
             );
         }

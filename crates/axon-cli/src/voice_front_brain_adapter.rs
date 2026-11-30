@@ -1,32 +1,38 @@
 //! CLI 侧语音前脑与会话控制适配器：实现 `axon_daemon` 定义的 [`VoiceFrontBrain`] 与 [`VoiceSessionControl`]。
 //!
 //! 模型解析遵循：优先 `[voice].front_model`，未配置时自动回退到 `agent.default_model`
-//! （并注入轻量系统提示与无/低思考强度，不加载完整 Coding 工具链），仍不可用时由网关回退 M3 直投。
+//! （并注入静态人格前缀与无/低思考强度，只注入 5 个前脑专属工具），仍不可用时由网关回退 M3 直投。
+//! 前脑请求严格遵守「静态 system 前缀 -> 可选换窗摘要 -> 单调追加对话历史 -> 尾部动态快照与预算预警」，
+//! 同时复用 `axon_provider_transport::agent_run_prewarm_provider_transport` 完成连接/会话链预热。
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
 use axon_agent_runtime::{
     AgentModelMessage, AgentModelToolCallMetadata, AgentRunProviderTransportInput,
-    ModelToolDefinition, ProviderStreamProtocol, ProviderStreamingTransportRuntime,
-    ProviderToolCall, RunCancelToken, agent_run_provider_streaming_transport_input,
-    model_routing_key, select_default_run_model_from_config,
+    AgentRuntimeNoteKind, ModelToolDefinition, ProviderStreamProtocol,
+    ProviderStreamingHttpRequestInput, ProviderStreamingHttpRequestRuntime,
+    ProviderStreamingTransportInput, ProviderStreamingTransportRuntime, ProviderToolCall,
+    RunCancelToken, agent_run_provider_streaming_transport_input, model_routing_key,
+    select_default_run_model_from_config,
 };
 use axon_client_identity::ClientChannel;
 use axon_config::{AxonConfig, ConfigLoader, REASONING_EFFORT_NONE, ThinkingOffWire};
 use axon_daemon::{
-    FrontBrainMessage, FrontBrainRequest, FrontBrainRole, FrontBrainToolCall, FrontBrainToolSpec,
-    FrontBrainTurnOutput, VoiceFrontBrain, VoiceSessionControl, build_front_brain_system_prompt,
-    front_brain_tools,
+    FrontBrainHandoffSnapshot, FrontBrainMessage, FrontBrainRequest, FrontBrainRole,
+    FrontBrainToolCall, FrontBrainToolSpec, FrontBrainTurnOutput, VoiceFrontBrain,
+    VoiceSessionControl, build_front_brain_system_prompt, format_front_brain_handoff_snapshot,
+    format_front_brain_session_context, front_brain_tools,
 };
 use axon_domain::{
     ToolCallInput, ToolInputFormat, UserAnswerItem, UserQuestionItem, UserQuestionRecord,
     UserQuestionState,
 };
 use axon_provider_transport::{
-    AgentRunProviderRequestInput, AgentRunProviderTransportSession, agent_run_send_provider_request,
+    AgentRunProviderPrewarmInput, AgentRunProviderRequestInput, AgentRunProviderTransportSession,
+    agent_run_prewarm_provider_transport, agent_run_send_provider_request,
 };
 use axon_session::UserQuestionStore;
 use sha2::{Digest, Sha256};
@@ -38,8 +44,12 @@ use crate::run_commands::run_model_routing::{
 use crate::run_commands::run_steer::ActivePrimaryTurnRegistry;
 use crate::user_question::UserQuestionAnswerService;
 
-/// 前脑流式推理超时（仅处理轻对话与 4 个调度工具）。
+/// 前脑流式推理超时（仅处理轻对话与 5 个调度/换窗工具）。
 const FRONT_BRAIN_TIMEOUT: Duration = Duration::from_secs(60);
+/// 前脑连接与静态前缀预热超时上限。
+const FRONT_BRAIN_PREWARM_TIMEOUT: Duration = Duration::from_secs(5);
+/// 同一模型与静态前缀组合的预热冷却期，避免短时间内重复握手。
+const FRONT_BRAIN_PREWARM_COOLDOWN: Duration = Duration::from_secs(25);
 /// 取消令牌桥接轮询间隔。
 const CANCEL_POLL_INTERVAL: Duration = Duration::from_millis(15);
 
@@ -47,6 +57,7 @@ const CANCEL_POLL_INTERVAL: Duration = Duration::from_millis(15);
 pub(crate) struct CliVoiceFrontBrain {
     config_path: PathBuf,
     config: RwLock<AxonConfig>,
+    last_prewarm: Mutex<Option<(String, Instant)>>,
 }
 
 impl CliVoiceFrontBrain {
@@ -56,16 +67,21 @@ impl CliVoiceFrontBrain {
         Self {
             config_path,
             config: RwLock::new(initial_config),
+            last_prewarm: Mutex::new(None),
         }
     }
 
-    /// 配置或凭据变更后重新加载内存配置快照。
+    /// 配置或凭据变更后重新加载内存配置快照，并清空预热冷却标记以便立刻重暖。
     pub(crate) fn reload(&self) {
         if let Ok(loaded) = ConfigLoader::load_from_path(&self.config_path) {
             *self
                 .config
                 .write()
                 .unwrap_or_else(std::sync::PoisonError::into_inner) = loaded.config;
+            *self
+                .last_prewarm
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
         }
     }
 
@@ -83,6 +99,87 @@ impl VoiceFrontBrain for CliVoiceFrontBrain {
         resolve_front_model(&config, "voice-probe", unix_now_ms()).is_ok()
     }
 
+    fn prewarm(&self, persona_instructions: &str) {
+        let config = self.current_config();
+        let Ok(balanced) = resolve_front_model(&config, "voice-prewarm", unix_now_ms()) else {
+            return;
+        };
+        let static_system = build_front_brain_system_prompt(persona_instructions);
+        let static_messages = vec![AgentModelMessage::context("system", static_system)];
+        let Ok(transport_input) = build_front_brain_transport_input(&balanced, static_messages)
+        else {
+            return;
+        };
+
+        let prewarm_key = format!(
+            "{}|{}|{:?}|{}",
+            balanced.provider.name,
+            balanced.model.id,
+            transport_input.wire_transport,
+            transport_input.prompt_cache_plan.stable_prefix_hash
+        );
+        {
+            let mut guard = self
+                .last_prewarm
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some((last_key, at)) = guard.as_ref()
+                && *last_key == prewarm_key
+                && at.elapsed() < FRONT_BRAIN_PREWARM_COOLDOWN
+            {
+                return;
+            }
+            *guard = Some((prewarm_key, Instant::now()));
+        }
+
+        let request_input = ProviderStreamingHttpRequestInput {
+            provider_name: transport_input.provider_name.clone(),
+            capabilities: transport_input.capabilities,
+            supports_vision: transport_input.supports_vision,
+            protocol: transport_input.protocol,
+            base_url: transport_input.base_url.clone(),
+            model_id: transport_input.model_id.clone(),
+            messages: transport_input.messages,
+            attachment_archive_root: None,
+            model_tools: transport_input.model_tools,
+            prompt_cache_plan: transport_input.prompt_cache_plan,
+            api_key_env: transport_input.api_key_env,
+            api_key: transport_input.api_key,
+            service_tier: transport_input.service_tier,
+            reasoning_effort: transport_input.reasoning_effort,
+            reasoning_summary: transport_input.reasoning_summary,
+            structured_output: transport_input.structured_output,
+            server_conversation_state_ref: None,
+            anthropic_max_tokens: transport_input.anthropic_max_tokens,
+        };
+        let Ok(request_plan) = ProviderStreamingHttpRequestRuntime
+            .plan_with_channel(request_input, ClientChannel::Desktop)
+        else {
+            return;
+        };
+
+        let started_at = Instant::now();
+        match agent_run_prewarm_provider_transport(AgentRunProviderPrewarmInput {
+            protocol: transport_input.protocol,
+            wire_transport: transport_input.wire_transport,
+            request_plan,
+            websocket_url: transport_input.websocket_url,
+            enable_request_compression: transport_input.enable_request_compression,
+            timeout: FRONT_BRAIN_PREWARM_TIMEOUT,
+        }) {
+            Ok(effective) => axon_logger::debug(&format!(
+                "voice_front_brain_prewarm ok provider={} model={} transport={effective:?} elapsed_ms={}",
+                balanced.provider.name,
+                balanced.model.id,
+                started_at.elapsed().as_millis()
+            )),
+            Err(error) => axon_logger::debug(&format!(
+                "voice_front_brain_prewarm skipped_or_failed provider={} model={} error={error:?}",
+                balanced.provider.name, balanced.model.id
+            )),
+        }
+    }
+
     fn stream_turn(
         &self,
         request: FrontBrainRequest,
@@ -95,30 +192,18 @@ impl VoiceFrontBrain for CliVoiceFrontBrain {
         let now_ms = unix_now_ms();
         let balanced = resolve_front_model(&config, &request.session_id, now_ms)?;
         let model_used = model_routing_key(&balanced.model).to_owned();
-        let protocol = ProviderStreamProtocol::from_code(&balanced.provider.protocol)
-            .map_err(|error| format!("前脑模型协议不受支持：{error:?}"))?;
 
-        let system_prompt =
-            build_front_brain_system_prompt(&request.persona_instructions, &request.active_tasks);
-        let messages =
-            build_model_messages(&system_prompt, &request.history, &request.user_utterance);
-        let model_tools = build_model_tools(&front_brain_tools());
-        let reasoning_effort =
-            front_brain_reasoning_effort(protocol, balanced.model.thinking_off_wire);
-
-        let mut transport_input =
-            agent_run_provider_streaming_transport_input::<()>(AgentRunProviderTransportInput {
-                client_channel: ClientChannel::Desktop,
-                model: &balanced.model,
-                provider: &balanced.provider,
-                messages,
-                model_tools,
-                context_section_count: 1,
-                reasoning_effort,
-                structured_output: None,
-            })
-            .map_err(|error| format!("构建前脑传输输入失败：{}", error.message))?;
-        transport_input.reasoning_summary = None;
+        let static_system = build_front_brain_system_prompt(&request.persona_instructions);
+        let messages = build_model_messages(
+            &static_system,
+            &request.session_id,
+            request.checkpoint.as_deref(),
+            &request.history,
+            &request.user_utterance,
+            &request.active_handoffs,
+            request.budget_warning.as_deref(),
+        );
+        let transport_input = build_front_brain_transport_input(&balanced, messages)?;
 
         let endpoint = transport_input.base_url.clone();
         let wire_transport = transport_input.wire_transport;
@@ -197,6 +282,31 @@ impl VoiceFrontBrain for CliVoiceFrontBrain {
             ttft_ms,
         })
     }
+}
+
+/// 预热与真实轮次共用同一套传输与 `prompt_cache_plan` 装配，保证前缀锚点、工具表与思考强度一致。
+pub(crate) fn build_front_brain_transport_input(
+    balanced: &ChannelBalancedModel,
+    messages: Vec<AgentModelMessage>,
+) -> Result<ProviderStreamingTransportInput, String> {
+    let protocol = ProviderStreamProtocol::from_code(&balanced.provider.protocol)
+        .map_err(|error| format!("前脑模型协议不受支持：{error:?}"))?;
+    let model_tools = build_model_tools(&front_brain_tools());
+    let reasoning_effort = front_brain_reasoning_effort(protocol, balanced.model.thinking_off_wire);
+    let mut transport_input =
+        agent_run_provider_streaming_transport_input::<()>(AgentRunProviderTransportInput {
+            client_channel: ClientChannel::Desktop,
+            model: &balanced.model,
+            provider: &balanced.provider,
+            messages,
+            model_tools,
+            context_section_count: 1,
+            reasoning_effort,
+            structured_output: None,
+        })
+        .map_err(|error| format!("构建前脑传输输入失败：{}", error.message))?;
+    transport_input.reasoning_summary = None;
+    Ok(transport_input)
 }
 
 /// CLI 侧语音会话控制实现：衔接主 turn 取消注册表与用户问答服务。
@@ -299,13 +409,28 @@ pub(crate) fn front_brain_reasoning_effort(
     }
 }
 
-fn build_model_messages(
-    system_prompt: &str,
+/// 按前缀缓存友好顺序组装前脑模型消息：
+/// 1. 纯静态 `system`（人格 + 固定规则）；
+/// 2. 可选 `ConversationCheckpoint`（换窗后的窗口接续摘要）；
+/// 3. 当前窗口单调追加的对话历史；
+/// 4. 本轮用户语音输入；
+/// 5. 尾部 `cache_excluded` 当前绑定会话上下文（不进 `system` 或历史前方）；
+/// 6. 尾部 `cache_excluded` 动态主会话异步委派快照；
+/// 7. 尾部 `cache_excluded` 窗口预算预警注记。
+pub(crate) fn build_model_messages(
+    static_system_prompt: &str,
+    session_id: &str,
+    checkpoint: Option<&str>,
     history: &[FrontBrainMessage],
     user_utterance: &str,
+    active_handoffs: &[FrontBrainHandoffSnapshot],
+    budget_warning: Option<&str>,
 ) -> Vec<AgentModelMessage> {
-    let mut messages = Vec::with_capacity(history.len() + 2);
-    messages.push(AgentModelMessage::context("system", system_prompt));
+    let mut messages = Vec::with_capacity(history.len() + 6);
+    messages.push(AgentModelMessage::context("system", static_system_prompt));
+    if let Some(summary) = checkpoint.map(str::trim).filter(|value| !value.is_empty()) {
+        messages.push(AgentModelMessage::conversation_checkpoint(summary));
+    }
     for item in history {
         match item.role {
             FrontBrainRole::User => messages.push(AgentModelMessage::text("user", &item.content)),
@@ -332,6 +457,21 @@ fn build_model_messages(
         }
     }
     messages.push(AgentModelMessage::text("user", user_utterance));
+    if let Some(session_ctx) = format_front_brain_session_context(session_id) {
+        messages.push(AgentModelMessage::injected_context("user", session_ctx));
+    }
+    if let Some(snapshot) = format_front_brain_handoff_snapshot(active_handoffs) {
+        messages.push(AgentModelMessage::injected_context("user", snapshot));
+    }
+    if let Some(warning) = budget_warning
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        messages.push(AgentModelMessage::runtime_note(
+            AgentRuntimeNoteKind::PayloadBudgetGate,
+            warning,
+        ));
+    }
     messages
 }
 
@@ -465,115 +605,5 @@ fn unix_now_ms() -> u64 {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use axon_config::{AxonConfig, ModelConfig, ProviderConfig};
-    use axon_domain::UserQuestionOption;
-
-    fn sample_config() -> AxonConfig {
-        let mut config = AxonConfig {
-            providers: vec![ProviderConfig {
-                name: "openai-main".to_owned(),
-                protocol: "openai-responses".to_owned(),
-                base_url: "https://api.example.com".to_owned(),
-                api_key: Some("test-key".to_owned()),
-                enabled: true,
-                ..ProviderConfig::default()
-            }],
-            models: vec![
-                ModelConfig {
-                    name: "smart".to_owned(),
-                    id: "gpt-5.4".to_owned(),
-                    provider: "openai-main".to_owned(),
-                    ..ModelConfig::default()
-                },
-                ModelConfig {
-                    name: "fast-voice".to_owned(),
-                    id: "gpt-5.4-mini".to_owned(),
-                    provider: "openai-main".to_owned(),
-                    ..ModelConfig::default()
-                },
-            ],
-            ..AxonConfig::default()
-        };
-        config.agent.default_model = "smart".to_owned();
-        config
-    }
-
-    #[test]
-    fn resolve_front_model_prefers_voice_front_model_and_falls_back_to_default() {
-        let mut config = sample_config();
-        let fallback = resolve_front_model(&config, "sess-1", 100).expect("fallback to default");
-        assert_eq!(fallback.model.id, "gpt-5.4");
-
-        config.voice.front_model = Some("fast-voice".to_owned());
-        let preferred = resolve_front_model(&config, "sess-1", 100).expect("explicit front model");
-        assert_eq!(preferred.model.id, "gpt-5.4-mini");
-
-        config.providers[0].enabled = false;
-        assert!(resolve_front_model(&config, "sess-1", 100).is_err());
-    }
-
-    #[test]
-    fn reasoning_effort_uses_none_for_openai_and_default_for_anthropic() {
-        assert_eq!(
-            front_brain_reasoning_effort(
-                ProviderStreamProtocol::OpenAiResponses,
-                ThinkingOffWire::ProtocolDefault,
-            )
-            .as_deref(),
-            Some("none")
-        );
-        assert_eq!(
-            front_brain_reasoning_effort(
-                ProviderStreamProtocol::OpenAiCompatible,
-                ThinkingOffWire::ProtocolDefault,
-            )
-            .as_deref(),
-            Some("none")
-        );
-        assert_eq!(
-            front_brain_reasoning_effort(
-                ProviderStreamProtocol::AnthropicMessages,
-                ThinkingOffWire::ProtocolDefault,
-            ),
-            None
-        );
-        assert_eq!(
-            front_brain_reasoning_effort(
-                ProviderStreamProtocol::AnthropicMessages,
-                ThinkingOffWire::ThinkingType,
-            )
-            .as_deref(),
-            Some("none")
-        );
-    }
-
-    #[test]
-    fn spoken_answer_maps_matching_option_or_custom_text() {
-        let questions = vec![UserQuestionItem {
-            id: "q1".to_owned(),
-            question: "是否继续?".to_owned(),
-            header: None,
-            detail: None,
-            options: vec![
-                UserQuestionOption {
-                    label: "确认覆盖".to_owned(),
-                    description: None,
-                },
-                UserQuestionOption {
-                    label: "取消".to_owned(),
-                    description: None,
-                },
-            ],
-            multi_select: false,
-        }];
-        let matched = map_spoken_answer_to_items(&questions, "确认覆盖").expect("matched");
-        assert_eq!(matched[0].selected, vec!["确认覆盖".to_owned()]);
-        assert_eq!(matched[0].custom, None);
-
-        let custom = map_spoken_answer_to_items(&questions, "先保留备份再继续").expect("custom");
-        assert!(custom[0].selected.is_empty());
-        assert_eq!(custom[0].custom.as_deref(), Some("先保留备份再继续"));
-    }
-}
+#[path = "voice_front_brain_adapter_tests.rs"]
+mod tests;

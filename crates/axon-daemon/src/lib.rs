@@ -29,11 +29,14 @@ pub use infrastructure::gateway_bridge::{
 };
 pub use infrastructure::gateway_debounce::{GATEWAY_DEBOUNCE_DEFAULT_WINDOW, GatewayDebouncer};
 pub use infrastructure::gateway_http::{
-    DashscopeAsrConfig, DashscopeTtsConfig, FrontBrainMessage, FrontBrainPendingQuestion,
-    FrontBrainRequest, FrontBrainRole, FrontBrainTaskSnapshot, FrontBrainToolCall,
-    FrontBrainToolSpec, FrontBrainTurnOutput, HttpGatewayAdapter, VoiceAsrConfig, VoiceFrontBrain,
-    VoiceRuntime, VoiceRuntimeHandle, VoiceSessionControl, VoiceTtsCatalogEntry, VoiceTtsConfig,
-    VolcAsrConfig, VolcTtsConfig, build_front_brain_system_prompt, front_brain_tools,
+    DashscopeAsrConfig, DashscopeTtsConfig, FrontBrainHandoffSnapshot, FrontBrainMessage,
+    FrontBrainPendingQuestion, FrontBrainRequest, FrontBrainRole, FrontBrainToolCall,
+    FrontBrainToolSpec, FrontBrainTurnOutput, HttpGatewayAdapter, TOOL_ANSWER_QUESTION,
+    TOOL_CANCEL_HANDOFF, TOOL_COMPACT_CONTEXT, TOOL_HANDOFF_TO_AGENT, TOOL_QUERY_HANDOFF,
+    VoiceAsrConfig, VoiceFrontBrain, VoiceRuntime, VoiceRuntimeHandle, VoiceSessionControl,
+    VoiceTtsCatalogEntry, VoiceTtsConfig, VolcAsrConfig, VolcTtsConfig,
+    build_front_brain_system_prompt, format_front_brain_handoff_snapshot,
+    format_front_brain_session_context, front_brain_tools,
 };
 pub use infrastructure::gateway_http_handler::{GatewayHttpResponse, GatewayHttpRouteHandler};
 pub use infrastructure::gateway_kernel::{

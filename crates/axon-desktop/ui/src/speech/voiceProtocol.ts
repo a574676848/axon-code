@@ -32,7 +32,9 @@ export interface VoiceServerFrame {
   reason?: string;
   /** `turn` 帧：网关为本轮分配的 Interaction 标识。 */
   interactionId?: string;
-  /** `turn` 帧：为 true 时表示由前脑委派的后台独立任务，不重置主播放器或轮次状态。 */
+  /** `turn` 帧：该回合所属的真实主会话标识。 */
+  sessionId?: string;
+  /** `turn` 帧：为 true 时表示由前脑发起的主会话异步委派，不重置主播放器或轮次状态。 */
   background?: boolean;
   /** `turn` 与 `stopAudio` 帧：会话内轮次。 */
   epoch?: number;
@@ -120,4 +122,46 @@ export function joinDraft(current: string, addition: string): string {
   const left = current[current.length - 1];
   const right = next[0];
   return `${current}${CJK.test(left) && CJK.test(right) ? '' : ' '}${next}`;
+}
+
+/**
+ * 核对 `turn` 帧携带的会话标识与本次语音绑定会话是否一致；
+ * 两者都非空且不一致时返回 `null`（应丢弃，防止串写到切换后的历史会话）。
+ */
+export function resolveVoiceTurnSessionId(
+  frameSessionId: string | undefined,
+  boundSessionId: string | null,
+): string | null {
+  const frame = (frameSessionId ?? '').trim();
+  const bound = (boundSessionId ?? '').trim();
+  if (frame.length > 0 && bound.length > 0 && frame !== bound) return null;
+  if (frame.length > 0) return frame;
+  return bound.length > 0 ? bound : null;
+}
+
+/**
+ * 判断当前界面会话或工作区切换后是否必须立即结束活跃语音会话。
+ *
+ * 首屏/草稿刚调用 `ensureSession` 物化出新会话时，`props.sessionId` 会在下一帧追平，
+ * 此时 `boundConfirmed` 尚为 `false`，不得误关；一旦确认对齐后切回草稿，或切到
+ * 另一条会话 / 另一个工作区，则立即收麦断连，避免前后脑与界面会话错位。
+ */
+export function shouldCloseVoiceOnSessionChange(input: {
+  boundSessionId: string | null;
+  boundWorkspaceId: string | null;
+  boundConfirmed: boolean;
+  currentSessionId: string;
+  currentWorkspaceId: string | null;
+}): boolean {
+  const bound = (input.boundSessionId ?? '').trim();
+  if (bound.length === 0) return false;
+  const workspaceChanged =
+    input.boundWorkspaceId !== null &&
+    input.currentWorkspaceId !== null &&
+    input.currentWorkspaceId !== input.boundWorkspaceId;
+  if (workspaceChanged) return true;
+  const current = input.currentSessionId.trim();
+  if (current === bound) return false;
+  if (current.length > 0 && current !== bound) return true;
+  return input.boundConfirmed && current.length === 0;
 }

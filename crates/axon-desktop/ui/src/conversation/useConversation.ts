@@ -572,7 +572,9 @@ export function useConversation(
    * 后续增量与收口都走与文本输入完全相同的订阅通道。
    */
   const attachVoiceTurn = useCallback(
-    async (interactionId: string, utterance: string) => {
+    async (interactionId: string, utterance: string, expectedSessionId?: string) => {
+      const expected = expectedSessionId?.trim() ?? '';
+      if (expected.length > 0 && sessionCapability.sessionId !== expected) return;
       const workspace = sessionCapability.workspaceId ?? '';
       if (!sessionCapability.available || interactionId.length === 0) return;
       const visibleText = utterance.trim();

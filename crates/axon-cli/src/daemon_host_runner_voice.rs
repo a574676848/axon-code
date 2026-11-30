@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use axon_config::AxonConfig;
-use axon_daemon::{GatewayKernel, VoiceFrontBrain, VoiceSessionControl};
+use axon_daemon::{GatewayKernel, VoiceFrontBrain, VoiceRuntimeHandle, VoiceSessionControl};
 use axon_session::UserQuestionStore;
 
 use crate::run_commands::run_steer::ActivePrimaryTurnRegistry;
@@ -24,32 +24,47 @@ pub(super) struct DaemonVoiceWiring {
     pub(super) on_voice_changed: Arc<dyn Fn() + Send + Sync>,
 }
 
-/// 构建语音双脑依赖，并将前脑配置重载串联进既有的 `on_voice_changed` 回调。
+/// 构建语音双脑依赖，并将前脑配置重载与后台连接/前缀预热串联进启动及热更新回调。
 #[must_use]
 pub(super) fn assemble_daemon_voice_wiring(
     config_path: PathBuf,
     initial_config: AxonConfig,
+    voice_runtime_handle: VoiceRuntimeHandle,
     base_on_voice_changed: Arc<dyn Fn() + Send + Sync>,
     active_primary_turns: ActivePrimaryTurnRegistry,
     question_store: Arc<dyn UserQuestionStore>,
     answer_service: UserQuestionAnswerService,
 ) -> DaemonVoiceWiring {
-    let front_brain = Arc::new(CliVoiceFrontBrain::new(config_path, initial_config));
+    let front_brain = Arc::new(CliVoiceFrontBrain::new(config_path, initial_config.clone()));
     let session_control = Arc::new(CliVoiceSessionControl::new(
         active_primary_turns,
         question_store,
         answer_service,
     ));
+    if voice_runtime_handle.snapshot().asr().is_some() {
+        spawn_prewarm(Arc::clone(&front_brain), voice_runtime_handle.clone());
+    }
     let reload_front_brain = Arc::clone(&front_brain);
+    let reload_voice_handle = voice_runtime_handle;
     let on_voice_changed: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
         base_on_voice_changed();
         reload_front_brain.reload();
+        if reload_voice_handle.snapshot().asr().is_some() {
+            spawn_prewarm(Arc::clone(&reload_front_brain), reload_voice_handle.clone());
+        }
     });
     DaemonVoiceWiring {
         front_brain,
         session_control,
         on_voice_changed,
     }
+}
+
+fn spawn_prewarm(front_brain: Arc<CliVoiceFrontBrain>, voice_handle: VoiceRuntimeHandle) {
+    std::thread::spawn(move || {
+        let persona = voice_handle.snapshot().persona_instructions();
+        front_brain.prewarm(&persona);
+    });
 }
 
 /// 独立监视服务停机请求，并在置位后触发 DaemonHost 与 GatewayKernel 排空。

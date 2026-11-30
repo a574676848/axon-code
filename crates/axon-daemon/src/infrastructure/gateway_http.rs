@@ -21,6 +21,8 @@ mod gateway_voice;
 mod gateway_voice_dual_brain;
 #[path = "gateway_voice_frames.rs"]
 mod gateway_voice_frames;
+#[path = "gateway_voice_handoffs.rs"]
+mod gateway_voice_handoffs;
 #[path = "gateway_voice_metrics.rs"]
 mod gateway_voice_metrics;
 #[path = "gateway_voice_out_frames.rs"]
@@ -29,8 +31,6 @@ mod gateway_voice_out_frames;
 mod gateway_voice_provider;
 #[path = "gateway_voice_ready.rs"]
 mod gateway_voice_ready;
-#[path = "gateway_voice_tasks.rs"]
-mod gateway_voice_tasks;
 #[path = "gateway_voice_tts.rs"]
 mod gateway_voice_tts;
 #[path = "gateway_voice_turn.rs"]
@@ -63,9 +63,11 @@ pub use gateway_voice_provider::{
 pub use voice_asr_dashscope::DashscopeAsrConfig;
 pub use voice_asr_volc::VolcAsrConfig;
 pub use voice_front_brain::{
-    FrontBrainMessage, FrontBrainPendingQuestion, FrontBrainRequest, FrontBrainRole,
-    FrontBrainTaskSnapshot, FrontBrainToolCall, FrontBrainToolSpec, FrontBrainTurnOutput,
-    VoiceFrontBrain, VoiceSessionControl, build_front_brain_system_prompt, front_brain_tools,
+    FrontBrainHandoffSnapshot, FrontBrainMessage, FrontBrainPendingQuestion, FrontBrainRequest,
+    FrontBrainRole, FrontBrainToolCall, FrontBrainToolSpec, FrontBrainTurnOutput,
+    TOOL_ANSWER_QUESTION, TOOL_CANCEL_HANDOFF, TOOL_COMPACT_CONTEXT, TOOL_HANDOFF_TO_AGENT,
+    TOOL_QUERY_HANDOFF, VoiceFrontBrain, VoiceSessionControl, build_front_brain_system_prompt,
+    format_front_brain_handoff_snapshot, format_front_brain_session_context, front_brain_tools,
 };
 pub use voice_tts_dashscope::DashscopeTtsConfig;
 pub use voice_tts_volc::VolcTtsConfig;
@@ -150,7 +152,7 @@ pub(super) struct GatewayHttpState {
     pub(super) voice_runtime: gateway_voice_provider::VoiceRuntimeHandle,
     /// 语音前脑实现：可选；缺失或不可用时回退 M3 直投模式。
     pub(super) voice_front_brain: Option<Arc<dyn VoiceFrontBrain>>,
-    /// 语音会话控制：中止运行中后台任务 / 口头作答等待中的提问。
+    /// 语音会话控制：中止运行中主会话委派 / 口头作答等待中的提问。
     pub(super) voice_session_control: Option<Arc<dyn VoiceSessionControl>>,
     /// 当前持有活跃语音连接的工作区锁集合（同工作区同一时刻只允许一路语音）。
     pub(super) active_voice_workspaces: Arc<Mutex<HashSet<String>>>,
@@ -277,7 +279,7 @@ impl HttpGatewayAdapter {
         self
     }
 
-    /// 注入语音会话控制句柄（取消后台任务 / 提交口头问答）。
+    /// 注入语音会话控制句柄（取消主会话委派 / 提交口头问答）。
     #[must_use]
     pub fn with_voice_session_control(mut self, control: Arc<dyn VoiceSessionControl>) -> Self {
         self.voice_session_control = Some(control);
@@ -440,6 +442,9 @@ mod gateway_http_tests;
 #[cfg(test)]
 #[path = "gateway_voice_closed_loop_tests.rs"]
 mod gateway_voice_closed_loop_tests;
+#[cfg(test)]
+#[path = "gateway_voice_dual_brain_rollover_tests.rs"]
+mod gateway_voice_dual_brain_rollover_tests;
 #[cfg(test)]
 #[path = "gateway_voice_dual_brain_tests.rs"]
 mod gateway_voice_dual_brain_tests;

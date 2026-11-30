@@ -110,14 +110,18 @@ pub(crate) struct VoiceMetrics {
     front_brain_turns: AtomicU64,
     /// 前脑不可用时回退 M3 直投模式的次数。
     front_brain_fallbacks: AtomicU64,
-    /// 前脑调用 `handoff_task` 派发后台任务的次数。
+    /// 前脑调用 `handoff_to_agent` 派发主会话异步委派的次数。
     handoff_dispatched: AtomicU64,
-    /// `handoff_task` 命中 15 秒语义去重的次数。
+    /// `handoff_to_agent` 命中 15 秒语义去重的次数。
     handoff_deduplicated: AtomicU64,
-    /// 用户明确要求 `cancel_task` 中止后台任务的次数。
+    /// 用户明确要求 `cancel_handoff` 中止主会话委派的次数。
     handoff_cancelled: AtomicU64,
     /// 前脑调用 `answer_question` 口头作答的次数。
     question_answered: AtomicU64,
+    /// 前脑触发 `compact_context` 或兜底换窗压缩的次数。
+    front_brain_compactions: AtomicU64,
+    /// 前脑连接与静态前缀预热发起次数。
+    front_brain_prewarms: AtomicU64,
     /// 前脑流式首字延迟（TTFT）分布，单位微秒。
     front_brain_ttft_latency: LatencyHistogram,
 }
@@ -207,17 +211,17 @@ impl VoiceMetrics {
         self.front_brain_fallbacks.fetch_add(1, Ordering::Relaxed);
     }
 
-    /// 记一次 `handoff_task` 成功派发后台任务。
+    /// 记一次 `handoff_to_agent` 成功派发主会话异步委派。
     pub(crate) fn record_handoff_dispatched(&self) {
         self.handoff_dispatched.fetch_add(1, Ordering::Relaxed);
     }
 
-    /// 记一次 `handoff_task` 命中 15 秒去重。
+    /// 记一次 `handoff_to_agent` 命中 15 秒去重。
     pub(crate) fn record_handoff_deduplicated(&self) {
         self.handoff_deduplicated.fetch_add(1, Ordering::Relaxed);
     }
 
-    /// 记一次用户明确通过 `cancel_task` 取消后台任务。
+    /// 记一次用户明确通过 `cancel_handoff` 取消主会话委派。
     pub(crate) fn record_handoff_cancelled(&self) {
         self.handoff_cancelled.fetch_add(1, Ordering::Relaxed);
     }
@@ -225,6 +229,16 @@ impl VoiceMetrics {
     /// 记一次前脑通过 `answer_question` 口头作答。
     pub(crate) fn record_question_answered(&self) {
         self.question_answered.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// 记一次前脑主动换窗（`compact_context`）或硬上限兜底换窗。
+    pub(crate) fn record_front_brain_compaction(&self) {
+        self.front_brain_compactions.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// 记一次语音前脑连接与静态前缀预热。
+    pub(crate) fn record_front_brain_prewarm(&self) {
+        self.front_brain_prewarms.fetch_add(1, Ordering::Relaxed);
     }
 
     pub(crate) fn snapshot(&self) -> serde_json::Value {
@@ -247,6 +261,8 @@ impl VoiceMetrics {
             "firstAudioLatency": self.first_audio_latency.snapshot(),
             "frontBrainTurns": self.front_brain_turns.load(Ordering::Relaxed),
             "frontBrainFallbacks": self.front_brain_fallbacks.load(Ordering::Relaxed),
+            "frontBrainCompactions": self.front_brain_compactions.load(Ordering::Relaxed),
+            "frontBrainPrewarms": self.front_brain_prewarms.load(Ordering::Relaxed),
             "frontBrainTtft": self.front_brain_ttft_latency.snapshot(),
             "handoffDispatched": self.handoff_dispatched.load(Ordering::Relaxed),
             "handoffDeduplicated": self.handoff_deduplicated.load(Ordering::Relaxed),

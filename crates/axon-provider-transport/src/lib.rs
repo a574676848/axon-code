@@ -8,6 +8,8 @@ pub use axon_agent_runtime::{
     ProviderStreamingWireTransport,
 };
 
+#[path = "transport/agent_run_prewarm.rs"]
+mod agent_run_prewarm;
 #[path = "transport/agent_run_transport.rs"]
 mod agent_run_transport;
 #[path = "transport/provider_transport.rs"]
@@ -16,6 +18,7 @@ mod provider_transport;
 mod provider_transport_retry;
 mod runtime_limits;
 
+pub use agent_run_prewarm::{AgentRunProviderPrewarmInput, agent_run_prewarm_provider_transport};
 pub use agent_run_transport::{
     AgentRunProviderRequestInput, AgentRunProviderTransportResult,
     AgentRunProviderTransportSession, AgentRunStreamFrame, agent_run_provider_transport_error,

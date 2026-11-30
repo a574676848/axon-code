@@ -556,13 +556,13 @@ export const ConversationView: React.FC<ConversationViewProps> = ({
               <InputDock
                 workspaceRoot={workspace?.path ?? null}
                 workspaceId={selection?.workspaceId ?? workspace?.id ?? null}
-                replyDestination={selection?.destination ?? ''}
-                sessionId={selection?.sessionId ?? ''}
+                replyDestination={selection?.draft === true ? '' : (selection?.destination ?? '')}
+                sessionId={selection?.draft === true ? '' : (selection?.sessionId ?? '')}
                 voiceTarget={{
                   ensureSession: ensureVoiceSession,
-                  onTurn: (interactionId, utterance) => {
+                  onTurn: (interactionId, utterance, targetSessionId) => {
                     setFollowToken((value) => value + 1);
-                    void conversation.attachVoiceTurn(interactionId, utterance);
+                    void conversation.attachVoiceTurn(interactionId, utterance, targetSessionId);
                   },
                 }}
                 enabled={gate.ready && !gate.readOnly && (workspace !== null || selection !== null)}

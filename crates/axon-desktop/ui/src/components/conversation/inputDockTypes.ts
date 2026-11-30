@@ -30,8 +30,8 @@ export interface InputDockProps {
   voiceTarget?: {
     /** 首屏起语音时先建会话，返回可用的工作区、目的地与会话标识。 */
     ensureSession?: () => Promise<VoiceEntry | null>;
-    /** 连续语音对话模式：网关分配 Interaction 后接管并订阅该轮增量。 */
-    onTurn?: (interactionId: string, utterance: string) => void;
+    /** 连续语音对话模式：网关分配 Interaction 后接管并订阅该轮增量（携带绑定会话标识）。 */
+    onTurn?: (interactionId: string, utterance: string, sessionId?: string) => void;
   };
   /** 是否可提交。 */
   enabled: boolean;

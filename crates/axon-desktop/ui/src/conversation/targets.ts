@@ -204,7 +204,7 @@ export interface ConversationController {
    * 语音定稿由网关直接提交，界面收到 `turn` 帧时才知道这条 Interaction，
    * 因此需要一条显式的接入通道，而不是伪造一次本地提交。
    */
-  attachVoiceTurn: (interactionId: string, utterance: string) => Promise<void>;
+  attachVoiceTurn: (interactionId: string, utterance: string, expectedSessionId?: string) => Promise<void>;
   retry: () => void;
   /** 中断正在运行的一轮。 */
   interrupt: () => Promise<void>;

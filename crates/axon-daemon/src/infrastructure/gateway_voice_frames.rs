@@ -226,7 +226,7 @@ pub(crate) fn parse_client_frame(text: &str) -> Result<ClientFrame, ()> {
                 client_session_id: wire.client_session_id,
                 workspace_id: wire.workspace_id,
                 reply_destination: wire.reply_destination,
-                session_id: wire.session_id,
+                session_id: wire.session_id.trim().to_owned(),
                 tts: wire.tts,
                 submit: wire.submit,
                 model: normalize_optional_field(wire.model),

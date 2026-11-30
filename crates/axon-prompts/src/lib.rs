@@ -2,6 +2,16 @@
 
 use std::borrow::Cow;
 
+mod voice;
+
+pub use voice::{
+    VoiceHandoffSnapshotItem, VoiceTemplateKind, render_voice_announcement_completed,
+    render_voice_announcement_question, render_voice_default_persona,
+    render_voice_front_brain_budget_warning, render_voice_front_brain_handoff_snapshot,
+    render_voice_front_brain_session_context, render_voice_front_brain_system_prompt,
+    render_voice_mode_environment_hint, voice_template_source,
+};
+
 const AXON_WORKSPACE_INSTRUCTIONS_TEMPLATE: &str =
     include_str!("../templates/agent/workspace_policy.md");
 const AXON_RUNTIME_CONSTRAINTS_TEMPLATE: &str =
@@ -196,7 +206,7 @@ fn bullet_list(items: &[String]) -> String {
         .join("\n")
 }
 
-fn render_template(template: &str, values: &[(&str, String)]) -> String {
+pub(crate) fn render_template(template: &str, values: &[(&str, String)]) -> String {
     let mut rendered = template.to_owned();
     for (key, value) in values {
         rendered = rendered.replace(&format!("{{{{ {key} }}}}"), value);
@@ -204,7 +214,7 @@ fn render_template(template: &str, values: &[(&str, String)]) -> String {
     rendered
 }
 
-fn normalize_line_endings(value: &str) -> String {
+pub(crate) fn normalize_line_endings(value: &str) -> String {
     value.replace("\r\n", "\n")
 }
 

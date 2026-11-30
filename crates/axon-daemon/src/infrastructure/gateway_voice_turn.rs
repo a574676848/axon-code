@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 /// 文本结束到流式 TTS 全部产出完毕的兜底超时。
 const AUDIO_END_TIMEOUT: Duration = Duration::from_secs(30);
-/// 慢工具口语等待触发阈值（目标 < 800 ms）。
+/// 慢工具口语等待触发阈值（预算 < 800 ms）。
 const SLOW_TOOL_CUE_DELAY: Duration = Duration::from_millis(600);
 /// 慢工具口语提示正文（与 `CueKind::Thinking` 对齐）。
 const SLOW_TOOL_CUE_TEXT: &str = "稍等，我处理一下";
@@ -470,12 +470,12 @@ pub(super) fn turn_json(interaction_id: &str, assigned: &AssignedTurn, session_i
     .to_string()
 }
 
-/// 后台委派任务的通知 `turn` 帧：前端仅据此挂载独立后台气泡，不重置主朗读队列。
-pub(super) fn background_turn_json(
+/// 主会话异步委派通知 `turn` 帧：前端仅据此挂载独立运行卡，不重置主朗读队列。
+pub(super) fn handoff_turn_json(
     interaction_id: &str,
     epoch: u32,
     session_id: &str,
-    goal: &str,
+    instruction: &str,
 ) -> String {
     serde_json::json!({
         "type": "turn",
@@ -484,7 +484,7 @@ pub(super) fn background_turn_json(
         "sessionId": session_id,
         "epoch": epoch,
         "background": true,
-        "text": goal,
+        "text": instruction,
     })
     .to_string()
 }

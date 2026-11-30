@@ -9,10 +9,11 @@ use axum::extract::ws::{Message, WebSocket};
 use tokio::sync::mpsc as tokio_mpsc;
 
 use super::super::gateway_voice_frames::StartRequest;
+use super::super::gateway_voice_metrics::VoiceMetrics;
 use super::super::gateway_voice_turn::{SpeakFrame, TurnCompletePlan};
 use super::super::gateway_voice_turn_stream::{TurnSignal, spawn_turn_subscription};
 use super::super::gateway_voice_worker::VoiceWorker;
-use super::BgTaskEvent;
+use super::{GatewayHttpState, HandoffEvent};
 use crate::application::ExternalEventEnvelope;
 use crate::infrastructure::gateway_kernel::{GatewayContext, GatewayKernelError};
 
@@ -21,12 +22,12 @@ const VOICE_CHANNEL: &str = "desktop";
 /// 语音事件的存活上限：超过这个时长的转写不再进入 turn。
 const VOICE_EVENT_TTL_MS: u64 = 60_000;
 
-pub(super) fn spawn_bg_subscription(
+pub(super) fn spawn_handoff_subscription(
     context: GatewayContext,
     workspace_id: String,
     interaction_id: String,
     epoch: u32,
-    bg_tx: tokio_mpsc::Sender<BgTaskEvent>,
+    handoff_tx: tokio_mpsc::Sender<HandoffEvent>,
     stop: Arc<AtomicBool>,
 ) {
     let (sig_tx, mut sig_rx) = tokio_mpsc::channel(64);
@@ -38,8 +39,8 @@ pub(super) fn spawn_bg_subscription(
                 signal,
                 TurnSignal::Completed { .. } | TurnSignal::Closed { .. }
             );
-            if bg_tx
-                .send(BgTaskEvent {
+            if handoff_tx
+                .send(HandoffEvent {
                     interaction_id: interaction_id.clone(),
                     signal,
                 })
@@ -94,6 +95,7 @@ pub(super) async fn send_json(socket: &mut WebSocket, json: String) {
 /// 语音转写提交到既有外部事件端口；渠道、车道键与文本入口一致（INV-1/INV-13）。
 pub(in crate::infrastructure::gateway_http) fn voice_envelope(
     request: &StartRequest,
+    session_id: &DaemonSessionId,
     connection_session_id: &str,
     seq: u32,
     content: &str,
@@ -103,7 +105,7 @@ pub(in crate::infrastructure::gateway_http) fn voice_envelope(
         client: Some("voice".to_owned()),
         source_channel: VOICE_CHANNEL.to_owned(),
         event_id: format!("voice-{connection_session_id}-{seq}"),
-        session_id: Some(DaemonSessionId::new(request.session_id.clone()).expect("语音会话标识")),
+        session_id: Some(session_id.clone()),
         workspace_id: request.workspace_id.clone(),
         observed_at_ms: now_ms,
         expires_at_ms: now_ms.saturating_add(VOICE_EVENT_TTL_MS),
@@ -146,6 +148,21 @@ pub(in crate::infrastructure::gateway_http) fn new_session_id() -> String {
             .map(|duration| duration.as_nanos())
             .unwrap_or(0)
     )
+}
+
+/// 在独立后台线程预热前脑模型连接与静态前缀（与语音 worker 预热并行）。
+pub(in crate::infrastructure::gateway_http) fn spawn_front_brain_prewarm(
+    state: &Arc<GatewayHttpState>,
+    metrics: &Arc<VoiceMetrics>,
+) {
+    let Some(front_brain) = state.voice_front_brain.as_ref().map(Arc::clone) else {
+        return;
+    };
+    let persona = state.voice_runtime.snapshot().persona_instructions();
+    metrics.record_front_brain_prewarm();
+    std::thread::spawn(move || {
+        front_brain.prewarm(&persona);
+    });
 }
 
 fn system_now_ms() -> u64 {

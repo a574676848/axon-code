@@ -136,18 +136,18 @@ impl VoiceRuntime {
         self
     }
 
-    /// 本次会话的语音人格：优先从 `SOUL.md` 抽茧，缺失时退回中性内置兜底。
+    /// 本次会话的语音人格：优先从 `SOUL.md` 抽茧，缺失时退回 `axon-prompts` 中性兜底提示。
     #[must_use]
     pub fn persona_instructions(&self) -> String {
         let Some(path) = self.soul_path.as_deref() else {
-            return DEFAULT_VOICE_INSTRUCTIONS.to_owned();
+            return axon_prompts::render_voice_default_persona();
         };
         std::fs::read_to_string(path)
             .ok()
             .and_then(|raw| axon_persona::SoulDocument::parse(&raw).ok())
             .map(|soul| axon_persona::render_voice_instructions(&soul.core))
             .filter(|text| !text.trim().is_empty())
-            .unwrap_or_else(|| DEFAULT_VOICE_INSTRUCTIONS.to_owned())
+            .unwrap_or_else(axon_prompts::render_voice_default_persona)
     }
 
     /// 排序第一的默认合成渠道参数；未配置或缺少凭据时为 `None`。
@@ -258,11 +258,6 @@ impl VoiceRuntimeHandle {
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Arc::new(runtime);
     }
 }
-
-/// 中性内置兜底语音输出规范：SOUL 缺失或解析失败时使用。
-const DEFAULT_VOICE_INSTRUCTIONS: &str = "\
-你是 Axon 语音助手。\
-说话短句、口语化、先说结论；不用列表、不用 markdown；不确定就直说不确定，不编造。";
 
 #[cfg(test)]
 mod tests {
