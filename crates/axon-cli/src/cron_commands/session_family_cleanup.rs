@@ -439,18 +439,12 @@ fn remove_thread_files(
 /// 会话族删除后释放它在附件账本里的引用。
 ///
 /// 两个键空间都要放：候选 id 里既有会话 ULID 也有 thread 身份，轮次登记时两者都记过。
-/// 释放失败只记警告，文件会多留到下一次清扫，绝不会因此误删。
 fn release_attachment_refs(session_ids: &[String], thread_keys: &[String]) {
-    let Some(archive_root) = axon_agent_runtime::default_attachment_archive_root() else {
-        return;
-    };
     let mut owners = session_ids.to_vec();
     owners.extend(thread_keys.iter().cloned());
     owners.sort();
     owners.dedup();
-    if let Err(error) = crate::attachment_refs::drop_owners(&archive_root, &owners) {
-        axon_logger::warning(&format!("附件引用释放失败，文件保留到下一次清扫: {error}"));
-    }
+    crate::attachment_refs::drop_refs(&owners);
 }
 
 fn count_session_context_files(

@@ -211,6 +211,10 @@ pub(super) fn run_session_delete(
             &mut warnings,
         );
     }
+    // 引用释放在所有历史载体删完之后：两种身份（会话与运行窗口）在登记时都记过。
+    let mut attachment_owners = target.thread_ids.clone();
+    attachment_owners.extend(target.session_id.iter().cloned());
+    crate::attachment_refs::drop_refs(&attachment_owners);
     let report = SessionDeleteReport {
         status: if warnings.is_empty() {
             "session_deleted"

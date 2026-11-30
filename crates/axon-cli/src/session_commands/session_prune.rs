@@ -201,6 +201,10 @@ pub(super) fn run_session_prune(
             "会话上下文目录",
             &mut warnings,
         );
+        // 引用释放在所有历史载体删完之后，身份与会话删除路径保持一致。
+        let mut attachment_owners = thread_ids.clone();
+        attachment_owners.push(candidate.session_id.clone());
+        crate::attachment_refs::drop_refs(&attachment_owners);
         deleted.push(PrunedFamily {
             session_id: candidate.session_id.clone(),
             kind: candidate.kind.clone(),

@@ -67,6 +67,8 @@ const LEDGER_DDL: &str = "
 ";
 /// 状态行：回填完成时刻。
 const STATE_BACKFILLED: &str = "backfilled_at_ms";
+/// 状态行：上次回填失败时刻；失败后退避一个清扫间隔再重试，避免每小时重扫全量历史。
+const STATE_BACKFILL_FAILED: &str = "backfill_failed_at_ms";
 /// 状态行：上次清扫时刻。
 const STATE_SWEPT: &str = "swept_at_ms";
 /// 引用前缀与后缀，与 `AttachmentIngressRuntime::project_for_model` 同源口径。
@@ -200,10 +202,24 @@ pub(crate) fn sweep(
     outcome.purged = purge_trash(archive_root, now_ms)?;
     let mut connection = open_ledger(archive_root)?;
     if state_get(&connection, STATE_BACKFILLED)?.is_none() {
-        let rows = collect_history_refs(root)?;
-        merge_all(&mut connection, &rows)?;
-        state_set(&connection, STATE_BACKFILLED, now_ms)?;
-        outcome.backfilled_rows = rows.len();
+        let failed_at = state_get(&connection, STATE_BACKFILL_FAILED)?
+            .and_then(|value| value.parse::<u64>().ok())
+            .unwrap_or(0);
+        if now_ms.saturating_sub(failed_at) < SWEEP_INTERVAL_MS {
+            // 上一次回填失败：退避期内不重试，也不删除任何文件（失败即放弃）。
+            return Ok(outcome);
+        }
+        match collect_history_refs(root) {
+            Ok(rows) => {
+                merge_all(&mut connection, &rows)?;
+                state_set(&connection, STATE_BACKFILLED, now_ms)?;
+                outcome.backfilled_rows = rows.len();
+            }
+            Err(error) => {
+                state_set(&connection, STATE_BACKFILL_FAILED, now_ms)?;
+                return Err(error);
+            }
+        }
     }
     let last_swept = state_get(&connection, STATE_SWEPT)?
         .and_then(|value| value.parse::<u64>().ok())
@@ -229,10 +245,28 @@ fn open_ledger(archive_root: &Path) -> Result<Connection, String> {
     connection
         .busy_timeout(SQLITE_BUSY_TIMEOUT)
         .map_err(|error| format!("附件引用账本 busy timeout 配置失败：{error}"))?;
+    // 记账是「每轮一次的小写入」：WAL 让读不挡写，NORMAL 让提交不必落 fsync。
+    // 设不上（网络盘、只读挂载等）就退回默认日志模式，记账功能不受影响。
+    let _ = connection.pragma_update(None, "journal_mode", "WAL");
+    let _ = connection.pragma_update(None, "synchronous", "NORMAL");
     connection
         .execute_batch(LEDGER_DDL)
         .map_err(|error| format!("附件引用账本建表失败：{error}"))?;
     Ok(connection)
+}
+
+/// 释放一批身份名下的引用；解析不到归档根或失败都只记警告。
+///
+/// 定时清理与手工删除（`axon sessions delete`、`debug session prune --orphans`）必须走
+/// 同一口径，并且只在历史文件全部删完之后调用：反过来先释放再删文件，就留下「引用没了、
+/// 正文还在读」的空档，清扫可能把仍在被读的 blob 收走。
+pub(crate) fn drop_refs(owners: &[String]) {
+    let Some(archive_root) = axon_agent_runtime::default_attachment_archive_root() else {
+        return;
+    };
+    if let Err(error) = drop_owners(&archive_root, owners) {
+        axon_logger::warning(&format!("附件引用释放失败，文件保留到下一次清扫: {error}"));
+    }
 }
 
 fn state_get(connection: &Connection, key: &str) -> Result<Option<String>, String> {

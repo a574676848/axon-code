@@ -277,3 +277,110 @@ fn backfill_preserves_refs_recorded_after_the_scan_started() {
         "回填不得抹掉已登记的引用"
     );
 }
+
+#[test]
+fn failed_backfill_backs_off_instead_of_rescanning_every_hour() {
+    let root = axon_test_support::test_temp_dir();
+    let archive = archive_root(root.path());
+    let sha = sha('9');
+    write_blob(&archive, &sha, true);
+    // 造一个读不出来的 thread 分片：同名路径是目录，`fs::read` 必然失败。
+    let broken = root
+        .path()
+        .join("data")
+        .join("sessions")
+        .join("threads")
+        .join("broken.jsonl");
+    fs::create_dir_all(&broken).expect("故障分片目录应可创建");
+
+    let first = sweep(root.path(), &archive, NOW_MS);
+    assert!(first.is_err(), "回填读盘失败必须整轮放弃");
+    assert!(
+        archive
+            .join(BLOB_DIR_NAME)
+            .join(format!("{sha}.blob"))
+            .is_file(),
+        "回填失败时不得删除任何文件"
+    );
+
+    // 退避期内不再重扫，也不删除：静默跳过而不是报错。
+    let second =
+        sweep(root.path(), &archive, NOW_MS + 60 * 60 * 1_000).expect("退避期内应静默跳过");
+    assert_eq!(second.trashed, 0);
+    assert!(
+        archive
+            .join(BLOB_DIR_NAME)
+            .join(format!("{sha}.blob"))
+            .is_file()
+    );
+
+    // 退避结束才重试；文件依旧读不出来，依旧一个都不删。
+    let third = sweep(root.path(), &archive, NOW_MS + SWEEP_INTERVAL_MS);
+    assert!(third.is_err());
+    assert!(
+        archive
+            .join(BLOB_DIR_NAME)
+            .join(format!("{sha}.blob"))
+            .is_file()
+    );
+}
+
+#[test]
+fn ledger_uses_wal_and_normal_sync() {
+    let root = axon_test_support::test_temp_dir();
+    let archive = archive_root(root.path());
+    let connection = open_ledger(&archive).expect("账本应可打开");
+
+    let mode: String = connection
+        .query_row("PRAGMA journal_mode", [], |row| row.get(0))
+        .expect("读取日志模式");
+    assert_eq!(mode.to_lowercase(), "wal", "记账写入必须走 WAL");
+    let synchronous: i64 = connection
+        .query_row("PRAGMA synchronous", [], |row| row.get(0))
+        .expect("读取同步级别");
+    assert_eq!(synchronous, 1, "NORMAL 对应 1，避免每轮提交落 fsync");
+}
+
+/// 性能验收：打印每轮登记与单轮清扫的固定成本（需显式运行，CI 不跑）。
+///
+/// 用法：`cargo test -p axon-cli --lib -- --ignored perf_probe_ledger_hot_paths --nocapture`
+#[test]
+#[ignore = "性能验收：需显式运行并观察打印结果"]
+fn perf_probe_ledger_hot_paths() {
+    let root = axon_test_support::test_temp_dir();
+    let archive = archive_root(root.path());
+    fs::create_dir_all(&archive).expect("附件目录应可创建");
+    let shas = (0..4)
+        .map(|index| format!("{index:064x}"))
+        .collect::<Vec<_>>();
+
+    let started = std::time::Instant::now();
+    for turn in 0..200_usize {
+        record_turn_refs(
+            &archive,
+            &[&format!("session-{turn}"), &format!("thread-{turn}")],
+            &shas,
+        )
+        .expect("登记应成功");
+    }
+    let per_turn = started.elapsed() / 200;
+
+    let blobs = archive.join(BLOB_DIR_NAME);
+    fs::create_dir_all(&blobs).expect("blob 目录应可创建");
+    for index in 0..2_000_usize {
+        let path = blobs.join(format!("{:064x}.blob", index));
+        fs::write(&path, b"x").expect("blob 应可写入");
+        age(&path);
+    }
+    let started = std::time::Instant::now();
+    let first = sweep(root.path(), &archive, NOW_MS).expect("首轮清扫应成功");
+    let first_elapsed = started.elapsed();
+    let started = std::time::Instant::now();
+    let second = sweep(root.path(), &archive, NOW_MS + SWEEP_INTERVAL_MS).expect("清扫应成功");
+    let second_elapsed = started.elapsed();
+
+    println!(
+        "per-turn={per_turn:?} first-sweep={first_elapsed:?}(trashed={}) incremental={second_elapsed:?}(trashed={})",
+        first.trashed, second.trashed
+    );
+}
