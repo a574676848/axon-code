@@ -36,12 +36,16 @@ interface SnapshotState {
  * `revision` 变化即重读一次：调用方传轮次数量，新的一轮开始或收口都会触发。
  * `configuredWindow` 是当前生效模型在配置目录里的窗口，作为分母的回退值：用量帧通常
  * 不带窗口字段，此时用它是「这一轮真正按它算的预算」，不是拿旧读数顶替。
+ * `ready` 是正文首屏是否已上屏：没有上屏时先不发起第一次读取。换会话那一拍会同时发出
+ * 索引、尾窗与一串会话级读数，端点击穿得快，正文因此常常比这几个读数晚一帧上屏；
+ * 头部占用读数晚一帧出现不会被误读，正文晚一帧会。
  * 返回 null 表示还没有任何可用读数，此时头部上下文段整段不占位。
  */
 export function useContextSnapshot(
   sessionId: string | null,
   revision: number,
   configuredWindow: number | null = null,
+  ready = true,
 ): ContextSnapshotReading | null {
   const [state, setState] = useState<SnapshotState | null>(null);
 
@@ -58,13 +62,14 @@ export function useContextSnapshot(
           // 读失败保留上一份读数：时间戳没变，界面自己会显示它有多旧。
         });
     };
-    load();
+    // 首屏落地之前只要低环节拍，不要那一次抢先的读取。
+    if (ready) load();
     const timer = window.setInterval(load, SNAPSHOT_REFRESH_MS);
     return () => {
       cancelled = true;
       window.clearInterval(timer);
     };
-  }, [sessionId, revision]);
+  }, [sessionId, revision, ready]);
 
   const current = sessionId !== null && state?.sessionId === sessionId ? state.snapshot : null;
   const ageBucket = Math.floor(Date.now() / AGE_BUCKET_MS) * AGE_BUCKET_MS;

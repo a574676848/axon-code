@@ -197,6 +197,13 @@ pub(super) fn open_runtime_store(runtime_root: &std::path::Path) -> SqliteRuntim
         Ok(count) => axon_logger::info(&format!("日志身份对账重建完成：{count} 个会话")),
         Err(error) => axon_logger::warning(&format!("日志身份对账失败：{error}")),
     }
+    // 最后补一次会话级事实投影（计划快照与作业清单）。只在新增投影表之后的第一次启动
+    // 真的扫日志，补完写回标记，此后每次启动都是空转。
+    match store.backfill_session_facts() {
+        Ok(0) => {}
+        Ok(count) => axon_logger::info(&format!("会话级事实投影回填完成：{count} 个会话")),
+        Err(error) => axon_logger::warning(&format!("会话级事实投影回填失败：{error}")),
+    }
     store
 }
 

@@ -596,6 +596,11 @@ export function useConversation(
     dispatch,
     onError: setQuestionError,
     onContinuation: appendExternalTurn,
+    /*
+     * 正文首屏读法：索引落地、最新一轮交出来之后才算上屏。待答位在那之前不校准，
+     * 免得它和正文抢同一条回包窗口。
+     */
+    ready: !opening && !paging.pageLoading,
   });
 
   const jobs = useMemo(() => deriveJobs(state), [state]);

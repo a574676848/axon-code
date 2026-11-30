@@ -44,6 +44,13 @@ export interface QuestionSyncOptions {
    * 答案走消息通道时续跑的那一轮由守护进程开启，界面必须按增量接管才看得到。
    */
   onContinuation?: () => void;
+  /**
+   * 正文首屏是否已经上屏。
+   *
+   * 换会话那一拍会同时发出索引、尾窗与一串会话级读数。待答位对首屏没有贡献，却与正文
+   * 抢同一条回包窗口，因此它的第一次校准压到首屏之后；缺省为真表示调用方不需要这一档。
+   */
+  ready?: boolean;
 }
 
 export function useQuestionSync({
@@ -53,6 +60,7 @@ export function useQuestionSync({
   dispatch,
   onError,
   onContinuation,
+  ready = true,
 }: QuestionSyncOptions): UseQuestionSyncReturn {
   // 提取当前活跃提问：优先 pending/extended，其次 suspended
   const activeQuestion = useMemo<PendingQuestion | null>(() => {
@@ -151,8 +159,11 @@ export function useQuestionSync({
    */
 
   useEffect(() => {
+    // 首屏还没上屏时先不校准：这一趟对账与正文抢同一条回包窗口，而待答位晚一帧
+    // 出现不会让人误解，正文晚一帧上屏会。上屏之后 ready 翻真，同一拍补上一次。
+    if (!ready) return;
     void reconcile(false);
-  }, [projectionGeneration, reconcile]);
+  }, [projectionGeneration, reconcile, ready]);
 
   useEffect(() => {
     if (!sessionId) return;

@@ -14,32 +14,32 @@ use std::path::Path;
 
 use axon_eventlog::{InteractionRecord, RuntimeEventKind, TurnMetrics};
 
-use super::super::workbench_http_session_jobs::JOB_FACT_MAX_IDS;
 use super::runtime_store;
 use super::{
-    PageFacts, SessionJobFact, SessionPlanSnapshot, TurnReadings, clamp_answer_text,
-    collect_job_fact, plan_snapshot, tool_call_name,
+    PageFacts, SessionJobFact, SessionPlanFact, TurnReadings, clamp_answer_text, collect_job_fact,
+    plan_snapshot, tool_call_name,
 };
 
-/// 会话级事实定向取最多回看的帧数。
+/// 会话级事实的兜底尾扫最多回看的帧数。
 ///
-/// 计划与作业都不属于任何一轮，只能按事件类型从尾部倒推，因此必须有硬上界：取两千帧
-/// 的十倍，正常会话在这段距离里一定见过最近一次计划与最近若干次作业，而异常日志最多
-/// 把一次翻页拖成两万帧解压，不随会话总长度增长。命中即停，常见情况远小于这个上界。
-const SESSION_FACT_SCAN_MAX_FRAMES: usize = 20_000;
+/// 权威来源是会话级事实投影（`session_plan` / `session_job`），这里只服务两种边缘：投影
+/// 水位落后于事件水位，以及投影里还一条会话级事实都没有。两者都是「最近才发生过什么」的
+/// 问题，因此与作业名册同一档窗口即可。旧口径是两万帧，那正是冷启动被拖成秒级的原因：
+/// 停止条件要求两类作业各凑满 64 条，真实会话几乎凑不满，于是每次都扫满整个预算。
+const SESSION_FACT_TAIL_FRAMES: usize =
+    super::super::workbench_http_session_jobs::JOB_FACT_TAIL_FRAMES;
 
-/// 补一页历史的事件面事实：会话级定向取，逐轮有界尾扫，再为仍然缺失的轮次定向补帧。
+/// 补一页历史的事件面事实：会话级事实优先取投影，逐轮有界尾扫，再为仍然缺失的轮次定向补帧。
 pub(super) fn fill(
     axon_root: &Path,
+    session_id: &str,
     path: &Path,
     interaction_ids: &[&str],
     tail_frames: usize,
     facts: &mut PageFacts,
 ) {
     let wanted: HashSet<&str> = interaction_ids.iter().copied().collect();
-    // 会话级事实先定向取：计划与作业的权威来源是这一趟，不是尾窗。
-    collect_session_facts(path, &mut facts.plan, &mut facts.jobs);
-    let mut tail_plan: Option<SessionPlanSnapshot> = None;
+    let mut tail_plan: Option<SessionPlanFact> = None;
     let mut tail_jobs: Vec<SessionJobFact> = Vec::new();
     collect_tail_window(
         path,
@@ -49,8 +49,43 @@ pub(super) fn fill(
         &mut tail_plan,
         &mut tail_jobs,
     );
+    /*
+     * 会话级事实的权威来源是投影：一次主键查加一次按会话的区间查，代价与会话跑了多久无关。
+     * 只有投影落后、或投影里一条都没有时才回源日志，而且回源窗口有界。
+     */
+    match projected_session_facts(axon_root, session_id) {
+        Some((plan, jobs)) => {
+            facts.plan = plan;
+            facts.jobs = jobs;
+        }
+        None => collect_session_facts(path, &mut facts.plan, &mut facts.jobs),
+    }
     absorb_fallback(&mut facts.plan, &mut facts.jobs, tail_plan, tail_jobs);
     collect_directed(axon_root, path, interaction_ids, facts);
+}
+
+/// 会话级事实的投影读法；投影落后或一条行都没有时返回 `None`，由调用方回源日志。
+fn projected_session_facts(
+    axon_root: &Path,
+    session_id: &str,
+) -> Option<(Option<SessionPlanFact>, Vec<SessionJobFact>)> {
+    let store = runtime_store(axon_root);
+    let id = axon_domain::DaemonSessionId::new(session_id.to_owned()).ok()?;
+    // 投影是异步的：写返回后立刻读可能读到上一批，落后时必须回源。
+    if !store.session_facts_are_current(&id).ok()? {
+        return None;
+    }
+    let plan = store.session_plan_of(&id).ok()?;
+    let jobs = store.session_jobs_of(&id).ok()?;
+    /*
+     * 两类行都空有两种可能：这条会话确实没有计划与作业，或这一份库还没补回填。
+     * 前者白花一次有界尾扫（毫秒级），后者若当成「没有」就把计划坞悄悄丢了，
+     * 因此一律回源。
+     */
+    if plan.is_none() && jobs.is_empty() {
+        return None;
+    }
+    Some((plan, jobs))
 }
 
 /// 尾部窗口：窗口内顺带读到的逐轮事实，外加定向取没给出的会话级事实。
@@ -63,7 +98,7 @@ fn collect_tail_window(
     max_frames: usize,
     wanted: &HashSet<&str>,
     facts: &mut PageFacts,
-    plan: &mut Option<SessionPlanSnapshot>,
+    plan: &mut Option<SessionPlanFact>,
     jobs: &mut Vec<SessionJobFact>,
 ) {
     /*
@@ -148,19 +183,23 @@ fn collect_tail_window(
     });
 }
 
-/// 会话级事实定向取：从尾部倒着走，计划取最近一条，作业按标识各取最新一类事实。
+/// 会话级事实的兜底回源：从尾部倒着走，计划取最近一条，作业按标识各取最新一类事实。
 ///
-/// 三类事实合并成一次倒扫：它们都贴着日志尾部，分三次扫等于把同一段解压三遍。停止条件
-/// 是「计划已取到，且启动与收口两类作业都取满条数」；取不满就一路退到帧数上界。读失败
-/// （索引缺失、帧解码失败）时保留已经拿到的部分，不报错，也不清空。
+/// 只有投影落后或投影里一条都没有时才会走到这里。窗口是 [`SESSION_FACT_TAIL_FRAMES`]，
+/// 与作业名册同一档，因此代价是毫秒级、与会话总长度无关。
+///
+/// 不再设「凑满 64 条作业就收工」的提前停止：那条件在真实会话里几乎不会成立，实际效果
+/// 永远是扫满整个预算，把一次翻页拖成上万帧解压。窗口本身已经是有效上界，提前停止只会
+/// 让代码读起来像是省了事。读失败（索引缺失、帧解码失败）时保留已经拿到的部分，
+/// 不报错，也不清空。
 fn collect_session_facts(
     path: &Path,
-    plan: &mut Option<SessionPlanSnapshot>,
+    plan: &mut Option<SessionPlanFact>,
     jobs: &mut Vec<SessionJobFact>,
 ) {
     let mut started: HashSet<String> = HashSet::new();
     let mut completed: HashSet<String> = HashSet::new();
-    let _ = axon_eventlog::read_tail_scan(path, SESSION_FACT_SCAN_MAX_FRAMES, |record| {
+    let _ = axon_eventlog::read_tail_scan(path, SESSION_FACT_TAIL_FRAMES, |record| {
         match record.event_type.as_str() {
             "wire_event" => {
                 // 计划只认最近一条：倒扫里第一次读到的就是最新那一份，不必再往后走。
@@ -194,10 +233,7 @@ fn collect_session_facts(
             }
             _ => {}
         }
-        // 三类事实都取满才收工：谁也说不准更早的地方还有没有计划或仍在跑的作业。
-        !(plan.is_some()
-            && started.len() >= JOB_FACT_MAX_IDS
-            && completed.len() >= JOB_FACT_MAX_IDS)
+        true
     });
 }
 
@@ -207,9 +243,9 @@ fn collect_session_facts(
 /// 因此不能因为它排在后面就整体丢弃；反过来，定向取读到的值更权威，不能被更旧的
 /// 尾窗记录覆盖，否则同一个作业会凭旧记录改写终态。
 fn absorb_fallback(
-    plan: &mut Option<SessionPlanSnapshot>,
+    plan: &mut Option<SessionPlanFact>,
     jobs: &mut Vec<SessionJobFact>,
-    tail_plan: Option<SessionPlanSnapshot>,
+    tail_plan: Option<SessionPlanFact>,
     tail_jobs: Vec<SessionJobFact>,
 ) {
     if plan.is_none() {

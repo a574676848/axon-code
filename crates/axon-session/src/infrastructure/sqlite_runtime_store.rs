@@ -107,6 +107,10 @@ mod schema_context_snapshot;
 mod schema_outbox;
 #[path = "sqlite_runtime_store/session_control_repository.rs"]
 mod session_control_repository;
+#[path = "sqlite_runtime_store/session_facts_projection.rs"]
+pub(super) mod session_facts_projection;
+#[path = "sqlite_runtime_store/session_facts_repository.rs"]
+pub(super) mod session_facts_repository;
 #[path = "sqlite_runtime_store/session_metrics_repository.rs"]
 pub(crate) mod session_metrics_repository;
 #[path = "sqlite_runtime_store/thread_turn_facts_repository.rs"]
@@ -655,28 +659,6 @@ impl SqliteRuntimeStore {
     /// 治理回写会拿侧车行当存在性依据，把补丁写进已不存在的轮次。
     pub fn delete_thread_turn_facts(&self, thread_id: &str) -> Result<usize, RuntimeStoreError> {
         thread_turn_facts_repository::delete_thread(self, thread_id)
-    }
-
-    /// 写入或更新一轮的活动事实（索引页投影）。
-    pub fn upsert_turn_activity(
-        &self,
-        activity: &turn_activity_repository::TurnActivity,
-        now_ms: u64,
-    ) -> Result<(), RuntimeStoreError> {
-        let connection = self.connection()?;
-        turn_activity_repository::upsert_activity(&connection, activity, now_ms)
-    }
-
-    /// 一批交互的逐轮事实；缺行由调用方回落日志尾扫。
-    pub fn turn_activities_for(
-        &self,
-        session_id: &str,
-        interaction_ids: &[&str],
-    ) -> Result<
-        std::collections::HashMap<String, turn_activity_repository::TurnActivity>,
-        RuntimeStoreError,
-    > {
-        turn_activity_repository::activities_for(self, session_id, interaction_ids)
     }
 }
 #[cfg(test)]

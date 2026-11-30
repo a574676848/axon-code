@@ -6,6 +6,11 @@
 
 use std::sync::{Mutex, PoisonError};
 
+/// 会话级事实投影的表定义：计划快照、作业清单与一次性回填标记。
+#[path = "schema_session_facts.rs"]
+mod schema_session_facts;
+use schema_session_facts::{PROJECTION_EPOCH_DDL, SESSION_JOB_DDL, SESSION_PLAN_DDL};
+
 use rusqlite::{Connection, TransactionBehavior};
 
 use super::schema_context_snapshot::CONTEXT_SNAPSHOT_DDL;
@@ -39,7 +44,8 @@ impl SchemaKind {
             // 15：新增 context_snapshots 会话级上下文快照投影（界面占用读数与剩余量同源）。
             // 16：新增 projection_state 投影水位（异步投影补齐的起点，只加表）。
             // 17：新增 projection_log_identity 日志身份（长度与修改时刻），用于发现日志被重写。
-            Self::Control => 17,
+            // 18：新增 session_plan / session_job 会话级事实投影与 projection_epoch 回填标记。
+            Self::Control => 18,
             // 2：三张保留期表各增一个以 expires_at_ms 前导的清理索引，清批不再整索引扫描。
             Self::Outbox => 2,
         }
@@ -55,9 +61,14 @@ impl SchemaKind {
         match self {
             // 15 升 16：投影水位表。旧库打开时补建，新库由 DDL 直接建。
             // 16 升 17：日志身份表，用来发现「事件日志被外部重写、投影还停在旧内容」。
+            // 17 升 18：会话级计划快照与作业清单投影，外加回填标记。
             Self::Control => &[
                 (15, &[PROJECTION_STATE_DDL]),
                 (16, &[PROJECTION_LOG_IDENTITY_DDL]),
+                (
+                    17,
+                    &[SESSION_PLAN_DDL, SESSION_JOB_DDL, PROJECTION_EPOCH_DDL],
+                ),
             ],
             Self::Outbox => &[],
         }
@@ -74,6 +85,9 @@ impl SchemaKind {
                 CONTEXT_SNAPSHOT_DDL,
                 PROJECTION_STATE_DDL,
                 PROJECTION_LOG_IDENTITY_DDL,
+                SESSION_PLAN_DDL,
+                SESSION_JOB_DDL,
+                PROJECTION_EPOCH_DDL,
             ],
             Self::Outbox => &[OUTBOX_DDL],
         }

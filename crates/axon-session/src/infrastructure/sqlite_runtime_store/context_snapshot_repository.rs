@@ -26,6 +26,19 @@ use axon_domain::DaemonSessionId;
 #[path = "projection_read_fallback.rs"]
 mod projection_read_fallback;
 
+/// 投影是否已覆盖该会话的全部事件。
+///
+/// 判定只允许有一条语句（一次读事务里同时取回已投影序号与事件水位），因此这里不另写一份：
+/// 会话级事实投影与会话累计指标共用这一处口径，落后就要回源。
+pub(super) fn projection_covers_session(
+    store: &SqliteRuntimeStore,
+    session_id: &DaemonSessionId,
+) -> Result<bool, RuntimeStoreError> {
+    let connection = store.connection()?;
+    let lag = projection_read_fallback::projection_lag(&connection, session_id)?;
+    Ok(lag.is_none_or(|lag| !lag.is_behind()))
+}
+
 /// 用量帧写出的快照来源标记。
 pub(super) const SOURCE_USAGE: &str = "usage_frame";
 

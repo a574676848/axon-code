@@ -190,6 +190,18 @@ pub(super) fn project_events(
         )?;
     }
     /*
+     * 会话级事实（计划快照与作业清单）同批投影：它们不属于任何一轮，因此不能从逐轮
+     * 投影里派生。放进同一次提交之后，「水位到齐」就同时意味着这两份事实也到齐，
+     * 读侧不必再维护第二套水位。
+     */
+    super::super::session_facts_projection::project_session_facts_in(
+        &transaction,
+        session_id.as_str(),
+        start_sequence,
+        events,
+        now_ms,
+    )?;
+    /*
      * 水位记「已投影到的最后一条序号」：一批事件是连续序号的一段，记末尾才能让
      * 「是否落后」判定精确到批。水位与身份和三个投影同一次提交，失败整批回滚。
      */

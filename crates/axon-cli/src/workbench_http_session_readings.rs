@@ -132,64 +132,15 @@ pub(super) struct PageFacts {
     pub tool_names: HashMap<String, Vec<String>>,
     /// 会话级后台作业清单：启动与终态各一条事件，属于整条会话而不是某一轮。
     pub jobs: Vec<SessionJobFact>,
-    /// 会话级计划快照：日志尾部最近一次 `update_plan`。
-    pub plan: Option<SessionPlanSnapshot>,
+    /// 会话级计划快照：这条会话当前那一份计划。
+    pub plan: Option<SessionPlanFact>,
 }
 
-/// 计划快照里的步骤上限。
+/// 会话级后台作业的一行事实与计划快照都由 `axon-session` 定义。
 ///
-/// 索引是首屏载荷，`update_plan` 再怎么失控也不该把一页历史撑大：超出即截断，
-/// 进度读数与计划坞只关心「几步做完」，多出来的步骤不改变结论。
-const PLAN_STEP_LIMIT: usize = 64;
-
-/// 会话级计划快照：事件流里最近一次 `update_plan` 的投影。
-///
-/// 与时间线上的计划单元同源：那边保留每次更新的原子记录，这里是「当前那一份」，
-/// 供输入坞上方的计划坞在打开会话时立起进度，不必等回放恰好读到那一帧。
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(super) struct SessionPlanSnapshot {
-    /// 计划标题。
-    pub title: String,
-    /// 步骤明细，已按上限截断。
-    pub steps: Vec<SessionPlanStep>,
-}
-
-/// 计划快照里的一步。
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(super) struct SessionPlanStep {
-    /// 步骤内容。
-    pub step: String,
-    /// 步骤状态；界面按后端原值归类。
-    pub status: String,
-}
-
-/// 会话级后台作业的一行事实。
-///
-/// 形状由会话历史页与作业名册共用：两条路径读的是同一份事件日志（`job_started` /
-/// `job_completed`），界面因此只需要一套字段与一份解析。
-#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(super) struct SessionJobFact {
-    /// 服务端作业标识。
-    pub job_id: String,
-    /// 作业类型（shell / subagent 等）。
-    pub kind: String,
-    /// 启动时刻（Unix 毫秒）；只有终态事件时为空。
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub started_at_ms: Option<u64>,
-    /// 终态名称：completed / failed / killed / timeout / refusal / unresponsive。
-    /// 只有启动事件时缺省，界面按「在跑」呈现。
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub status: Option<String>,
-    /// 从启动到终态的耗时；未测得时缺省，不用 0 冒充。
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub elapsed_ms: Option<u64>,
-    /// 退出码（若可得）。
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub exit_code: Option<i32>,
-}
+/// 形状由会话历史页与作业名册共用：两条路径读的是同一批事件（`job_started` /
+/// `job_completed`）与同一张投影表，界面因此只需要一套字段与一份解析。
+pub(super) use axon_session::{SessionJobFact, SessionPlanFact};
 
 /// 读一页历史的逐轮事实：投影优先，缺的按交互定向补，会话级事实从尾部定向取。
 ///
@@ -259,7 +210,14 @@ fn page_facts_within(
     let path = store.event_log(&session).path();
     if path.exists() {
         // 余下的事实只从事件面取：会话级走固定窗口，逐轮走定向补帧。
-        event_repair::fill(axon_root, &path, interaction_ids, tail_frames, &mut facts);
+        event_repair::fill(
+            axon_root,
+            session_id,
+            &path,
+            interaction_ids,
+            tail_frames,
+            &mut facts,
+        );
     }
     // 反向攒出来的工具名要翻回模型真实动作顺序，折叠摘要才按发生先后读。
     for names in facts.tool_names.values_mut() {
@@ -280,29 +238,10 @@ fn page_facts_within(
 
 /// 从一帧 wire 事件里取计划快照；不是计划帧时返回空。
 ///
-/// 热路径：先做一次 `kind.type` 字符串比较，命中才反序列化。载荷按协议类型解析
-/// （`WirePlanUpdate`），网关不再另抄一份字段名，协议改名时编译期就会报出来。
-fn plan_snapshot(payload: &serde_json::Value) -> Option<SessionPlanSnapshot> {
-    let kind = payload.get("kind")?;
-    if kind.get("type").and_then(serde_json::Value::as_str) != Some("planUpdate") {
-        return None;
-    }
-    let plan =
-        serde_json::from_value::<axon_protocol::wire::WirePlanUpdate>(kind.get("payload")?.clone())
-            .ok()?;
-    let steps = plan
-        .steps
-        .into_iter()
-        .take(PLAN_STEP_LIMIT)
-        .map(|step| SessionPlanStep {
-            step: step.step,
-            status: step.status,
-        })
-        .collect();
-    Some(SessionPlanSnapshot {
-        title: plan.title,
-        steps,
-    })
+/// 解析只有一份实现（`axon_session::plan_fact_of`）：写路径的投影与读路径的回源共用它，
+/// 协议改名时两边一起编译报错。
+fn plan_snapshot(payload: &serde_json::Value) -> Option<SessionPlanFact> {
+    axon_session::plan_fact_of(payload)
 }
 
 /// 收下一条作业事件；启动与终态合并成同一行。

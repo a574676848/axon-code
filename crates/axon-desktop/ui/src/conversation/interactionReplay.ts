@@ -32,6 +32,19 @@ import type { ConversationStreamEvent } from './wire';
 export const HISTORY_PAGE_FRAMES = 2_000;
 
 /**
+ * 首屏尾窗一次读多少帧。
+ *
+ * 比整页小一档：首屏要的是这一轮的收尾与**最近**的过程行（界面只直接展开最近 10 行），
+ * 更早的前段由后台按 [`HISTORY_PAGE_FRAMES`] 一页页补齐，两段读法共用同一套合并逻辑。
+ *
+ * 一帧里绝大多数是 `usageUpdate` 快照（实测约占 96%），因此帧数不能按「一行过程 = 一帧」
+ * 折算：八百帧大约换来三十条真正带内容的帧，足够立起收尾与最近的过程行。整页口径读
+ * 一条一万多帧的长轮次实测约 1.3 MB 与两百毫秒，砍到八百帧后首屏载荷与耗时同比例下降，
+ * 而正文的完整性由补齐那一段保证。
+ */
+const TAIL_WINDOW_FRAMES = 800;
+
+/**
  * 单轮最多读多少页。
  *
  * 事件流里绝大多数帧是 `usageUpdate` 快照：实测一条 9.7 秒的轮次共 14543 帧，其中
@@ -263,7 +276,10 @@ export function readInteractionFramesTailFirst(
 ): TailFirstRead {
   const fetchPage: HistoryPageFetcher = options.fetchPage ?? ipc.conversationHistoryEvents;
   const stale = () => options.generation() !== generation;
-  const limit = options.limit ?? HISTORY_PAGE_FRAMES;
+  // 首窗与补齐页大小分开：首窗管「先看到收尾」，补齐页管「把前段搬回来」。
+  // 调用方显式给出 `limit` 时两段都用它（那是「这次读取的页大小」的既有语义）。
+  const pageSize = options.limit ?? HISTORY_PAGE_FRAMES;
+  const windowFrames = options.limit ?? TAIL_WINDOW_FRAMES;
   const subscribeId = `interaction:${interactionId}`;
   let settleTail: (read: InteractionFrames | null) => void = () => {};
   const tailHandle = new Promise<InteractionFrames | null>((resolve) => {
@@ -271,7 +287,7 @@ export function readInteractionFramesTailFirst(
   });
 
   const full = (async (): Promise<InteractionFrames | null> => {
-    const tail = await fetchPage(interactionId, 0, limit, true);
+    const tail = await fetchPage(interactionId, 0, windowFrames, true);
     if (stale()) {
       settleTail(null);
       return null;
@@ -300,13 +316,13 @@ export function readInteractionFramesTailFirst(
     const durableCount = tail.events.filter(
       (frame) => frame.eventType !== INTERACTION_STATUS_EVENT,
     ).length;
-    if (durableCount < limit) return tailRead;
+    if (durableCount < windowFrames) return tailRead;
     const firstSequence = cursorSequence(tail.events[0]?.cursor ?? null);
     if (firstSequence === null) return tailRead;
 
-    const budget = replayPageBudget(firstSequence, limit);
+    const budget = replayPageBudget(firstSequence, pageSize);
     let head: ipc.HistoryFrame[] = [];
-    let current = await fetchPage(interactionId, 0, limit, false);
+    let current = await fetchPage(interactionId, 0, pageSize, false);
     if (stale()) return null;
     let pages = 0;
     let complete = false;
@@ -321,7 +337,7 @@ export function readInteractionFramesTailFirst(
         break;
       }
       if (!current.hasMore || pages >= budget) break;
-      current = await fetchPage(interactionId, current.nextAfter, limit, false);
+      current = await fetchPage(interactionId, current.nextAfter, pageSize, false);
       if (stale()) return null;
     }
 

@@ -123,3 +123,25 @@ pub(super) fn activities_for(
 fn storage_msg(message: &str) -> RuntimeStoreError {
     RuntimeStoreError::Storage(message.to_owned())
 }
+impl SqliteRuntimeStore {
+    /// 写入或更新一轮的活动事实（索引页投影）。
+    pub fn upsert_turn_activity(
+        &self,
+        activity: &TurnActivity,
+        now_ms: u64,
+    ) -> Result<(), RuntimeStoreError> {
+        let connection = self.connection()?;
+        upsert_activity(&connection, activity, now_ms)
+    }
+
+    /// 一批交互的逐轮事实；缺行由调用方回落日志尾扫。
+    ///
+    /// 读路径投影优先，缺行再回源日志；口径见模块头。
+    pub fn turn_activities_for(
+        &self,
+        session_id: &str,
+        interaction_ids: &[&str],
+    ) -> Result<HashMap<String, TurnActivity>, RuntimeStoreError> {
+        activities_for(self, session_id, interaction_ids)
+    }
+}

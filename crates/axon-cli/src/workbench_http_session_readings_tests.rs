@@ -356,16 +356,62 @@ fn pad_beyond_the_tail_window(fixture: &mut Fixture, interaction_id: &str) {
     }
 }
 
-/// 计划与作业落在尾窗之外时仍必须读全：会话级事实不随尾窗宽度丢失。
+/// 落一行会话级计划快照投影。
+fn seed_plan_projection(fixture: &Fixture, title: &str) {
+    let steps = serde_json::json!([{ "step": "第一步", "status": "completed" }]);
+    fixture
+        .store
+        .with_read_connection(|connection| {
+            connection.execute(
+                "INSERT INTO session_plan (session_id, title, steps_json, event_seq, updated_at_ms)
+                 VALUES (?1, ?2, ?3, 1, 1)",
+                rusqlite::params![
+                    fixture.session_id,
+                    title,
+                    serde_json::to_string(&steps).expect("步骤序列化")
+                ],
+            )
+        })
+        .expect("写入计划投影");
+}
+
+/// 落一行会话级作业投影。
+fn seed_job_projection(
+    fixture: &Fixture,
+    job_id: &str,
+    kind: &str,
+    started_at_ms: Option<u64>,
+    status: Option<&str>,
+) {
+    fixture
+        .store
+        .with_read_connection(|connection| {
+            connection.execute(
+                "INSERT INTO session_job (
+                     session_id, job_id, kind, started_at_ms, status, elapsed_ms, exit_code,
+                     start_seq, completion_seq, updated_at_ms
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, 4200, 0, 1, 2, 1)",
+                rusqlite::params![
+                    fixture.session_id,
+                    job_id,
+                    kind,
+                    started_at_ms.map(|value| i64::try_from(value).unwrap_or(i64::MAX)),
+                    status,
+                ],
+            )
+        })
+        .expect("写入作业投影");
+}
+
+/// 计划与作业由会话级事实投影给全：离尾部再远也不丢，且不再扫事件日志。
 #[test]
-fn session_facts_survive_far_older_than_the_tail_window() {
+fn session_facts_come_from_the_projection_however_far_behind_the_tail_window() {
     let mut fixture = Fixture::new();
     let projected = fixture.append_interaction("投影已经覆盖的轮次");
     fixture.seed_projection(&projected, "投影里的结论", 900);
-    // 计划与作业都停在两千帧之前：只读尾窗的路径一定整段丢掉它们。
-    append_plan_update(&mut fixture, &projected, "整理历史页");
-    append_job_started(&mut fixture, "job-7", "shell", 1_500);
-    append_job_completed(&mut fixture, "job-7", "completed", 4_200, 0);
+    // 会话级事实只落在投影表里：事件日志里一条都不放，证明读路径确实没有回源。
+    seed_plan_projection(&fixture, "整理历史页");
+    seed_job_projection(&fixture, "job-7", "shell", Some(1_500), Some("completed"));
     pad_beyond_the_tail_window(&mut fixture, &projected);
     let tail = fixture.append_interaction("尾部轮次");
     fixture.append_completed(&tail, "尾部结论", 500);
@@ -376,7 +422,7 @@ fn session_facts_survive_far_older_than_the_tail_window() {
     assert_eq!(
         facts.plan.as_ref().map(|plan| plan.title.as_str()),
         Some("整理历史页"),
-        "计划快照必须从尾部定向取到，不能因为落在两千帧之前就整段丢失"
+        "计划快照由投影给全，不因为落在两千帧之前就整段丢失"
     );
     let job = facts
         .jobs
@@ -390,18 +436,22 @@ fn session_facts_survive_far_older_than_the_tail_window() {
     assert_eq!(job.exit_code, Some(0), "终态给出退出码");
 }
 
-/// 很久以前启动、最近才收口的作业：启动事实与终态必须合成同一行。
+/// 投影里还没有这两类行时（旧库尚未补回填）按有界尾扫回源：同一作业仍合成一行。
 #[test]
-fn job_started_far_back_merges_with_a_recent_completion() {
+fn missing_session_facts_fall_back_to_the_bounded_tail_scan() {
     let mut fixture = Fixture::new();
     let projected = fixture.append_interaction("投影已经覆盖的轮次");
     fixture.seed_projection(&projected, "投影里的结论", 900);
+    append_plan_update(&mut fixture, &projected, "回源的计划");
     append_job_started(&mut fixture, "job-9", "subagent", 2_500);
-    pad_beyond_the_tail_window(&mut fixture, &projected);
-    // 收口落在尾窗内，启动留在尾窗之外：两段事实必须按同一作业标识合并成一行。
     append_job_completed(&mut fixture, "job-9", "timeout", 9_000, 124);
 
     let facts = page_facts(&fixture.root, &fixture.session_id, &[projected.as_str()]);
+    assert_eq!(
+        facts.plan.as_ref().map(|plan| plan.title.as_str()),
+        Some("回源的计划"),
+        "投影缺行时计划仍要由回源给出"
+    );
     let matched: Vec<_> = facts
         .jobs
         .iter()
@@ -409,15 +459,12 @@ fn job_started_far_back_merges_with_a_recent_completion() {
         .collect();
     assert_eq!(matched.len(), 1, "同一作业只能出现一行");
     let job = matched[0];
-    assert_eq!(
-        job.kind, "subagent",
-        "启动态类型在尾窗之外，必须由定向取补上"
-    );
-    assert_eq!(job.started_at_ms, Some(2_500), "启动时刻同样来自定向取");
+    assert_eq!(job.kind, "subagent", "启动态类型由回源补上");
+    assert_eq!(job.started_at_ms, Some(2_500), "启动时刻同样来自回源");
     assert_eq!(
         job.status.as_deref(),
         Some("timeout"),
-        "终态来自尾窗内的收口帧"
+        "终态与启动态合并成同一行"
     );
     assert_eq!(job.elapsed_ms, Some(9_000));
     assert_eq!(job.exit_code, Some(124));

@@ -162,6 +162,8 @@ export const ConversationView: React.FC<ConversationViewProps> = ({
     effectiveModel.contextWindow,
     conversation.state.turns,
     (interactionId, verdict) => conversation.settleSilentTurn(interactionId, verdict),
+    // 首屏读法：正文还在装载时，占用读数的第一次读取先让路。
+    !conversation.loadingHistory,
   );
   /**
    * 最近一次记忆反思提示：随首页历史带回，换目标即清空，翻页不回退。空白一律当没有。

@@ -125,3 +125,6 @@ pub use thread_tail::ThreadTailRead;
 #[cfg(test)]
 #[path = "thread_index_tests.rs"]
 mod thread_index_tests;
+pub use sqlite_runtime_store::session_facts_projection::{
+    SessionJobFact, SessionPlanFact, SessionPlanStepFact, plan_fact_of,
+};

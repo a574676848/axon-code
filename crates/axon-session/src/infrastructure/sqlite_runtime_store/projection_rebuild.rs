@@ -8,12 +8,18 @@
 //!
 //! 作业计数不在日志里：它们由宿主按作业事件增量维护，重建前先读出来、重放后写回。
 
+use std::collections::HashSet;
+
 use axon_domain::DaemonSessionId;
 use rusqlite::{OptionalExtension as _, Transaction, TransactionBehavior, params};
 
 use super::super::SqliteRuntimeStore;
+use super::super::session_facts_projection::{self, BACKFILL_TAIL_FRAMES, MAX_JOB_FACTS};
 use super::projection_worker;
 use crate::ports::RuntimeStoreError;
+
+/// 会话级事实回填的标记名。
+const SESSION_FACTS_EPOCH: &str = "session_facts";
 
 /// 日志文件的修改时刻（纳秒）；平台不支持时按 0。
 fn log_mtime_ns(metadata: &std::fs::Metadata) -> i64 {
@@ -177,6 +183,146 @@ impl SqliteRuntimeStore {
         Ok(rebuilt)
     }
 
+    /// 一次性回填会话级事实投影：计划快照与作业清单。返回回填的会话数。
+    ///
+    /// 为什么需要它：迁移层只加表不加数据，升级之后旧会话没有这两类行，而读侧只在
+    /// 「水位到齐」时才信任投影。不补历史的话，这些会话要么读不到计划，要么退回重扫日志。
+    ///
+    /// 补完写回标记，此后每次启动直接跳过；回填只写投影行、不碰水位，因此不改变
+    /// 「投影落后多少」的判定。
+    pub fn backfill_session_facts(&self) -> Result<usize, RuntimeStoreError> {
+        if self.session_facts_backfilled()? {
+            return Ok(0);
+        }
+        let sessions = self.with_read_connection(|connection| {
+            let mut statement = connection.prepare("SELECT session_id FROM sessions")?;
+            let rows = statement.query_map([], |row| row.get::<_, String>(0))?;
+            rows.collect::<rusqlite::Result<Vec<String>>>()
+        })?;
+        let mut filled = 0usize;
+        for raw in sessions {
+            let Ok(session_id) = DaemonSessionId::new(raw) else {
+                continue;
+            };
+            if !self.event_log(&session_id).path().exists() {
+                continue;
+            }
+            match self.backfill_session_facts_of(&session_id) {
+                Ok(()) => filled += 1,
+                Err(error) => axon_logger::warning(&format!(
+                    "会话级事实回填失败，读侧继续按日志回源: session={} error={error}",
+                    session_id.as_str()
+                )),
+            }
+        }
+        self.mark_session_facts_backfilled()?;
+        Ok(filled)
+    }
+
+    /// 补一条会话的计划与作业：先只读扫完日志，再在短事务里写入。
+    ///
+    /// 两段刻意分开：先把需要的帧捞出来（只读，不占任何写锁），再开一次 IMMEDIATE 事务
+    /// 落库。整段尾扫包在一个写事务里，会让多会话并发时的其他写入排在几万帧解压后面，
+    /// 而回填本来可以完全不占写锁。
+    ///
+    /// 尾扫是倒序的，序号守卫因此天然「新的先落、旧的被拒」：最后留下的就是最新那一份。
+    fn backfill_session_facts_of(
+        &self,
+        session_id: &DaemonSessionId,
+    ) -> Result<(), RuntimeStoreError> {
+        let path = self.event_log(session_id).path();
+        let mut seen: HashSet<String> = HashSet::new();
+        // 只留会话级事实帧：一并封顶在「一份计划 + 最近的若干条作业」。
+        let mut frames: Vec<(u64, String, String, u64)> = Vec::new();
+        let _ = axon_eventlog::read_tail_scan(&path, BACKFILL_TAIL_FRAMES, |record| {
+            let kind = record.event_type.as_str();
+            let is_fact = if kind == "wire_event" {
+                record
+                    .payload
+                    .get("kind")
+                    .and_then(|kind| kind.get("type"))
+                    .and_then(serde_json::Value::as_str)
+                    == Some("planUpdate")
+            } else {
+                matches!(kind, "job_started" | "job_completed")
+            };
+            if !is_fact {
+                return true;
+            }
+            if matches!(kind, "job_started" | "job_completed") {
+                // 倒序扫到的前若干条作业标识就是最近的若干条，超出的不再落行。
+                let job_id = record
+                    .payload
+                    .get("jobId")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned();
+                if !job_id.is_empty() && !seen.contains(&job_id) {
+                    if seen.len() >= MAX_JOB_FACTS {
+                        return true;
+                    }
+                    seen.insert(job_id);
+                }
+            }
+            frames.push((
+                record.sequence,
+                kind.to_owned(),
+                record.payload.to_string(),
+                record.emitted_at_ms,
+            ));
+            true
+        });
+
+        self.with_read_connection(|connection| {
+            let transaction =
+                Transaction::new_unchecked(connection, TransactionBehavior::Immediate)?;
+            for (sequence, event_type, payload_json, now_ms) in &frames {
+                session_facts_projection::apply_session_fact_in(
+                    &transaction,
+                    session_id.as_str(),
+                    *sequence,
+                    event_type,
+                    payload_json,
+                    *now_ms,
+                )
+                .map_err(|error| {
+                    rusqlite::Error::SqliteFailure(
+                        rusqlite::ffi::Error::new(1),
+                        Some(error.to_string()),
+                    )
+                })?;
+            }
+            transaction.commit()
+        })
+        .map_err(|error| RuntimeStoreError::Storage(error.to_string()))
+    }
+
+    /// 会话级事实是否已经补过。
+    fn session_facts_backfilled(&self) -> Result<bool, RuntimeStoreError> {
+        let value = self.with_read_connection(|connection| {
+            connection
+                .query_row(
+                    "SELECT value FROM projection_epoch WHERE name = ?1",
+                    [SESSION_FACTS_EPOCH],
+                    |row| row.get::<_, i64>(0),
+                )
+                .optional()
+        })?;
+        Ok(value.is_some_and(|value| value >= 1))
+    }
+
+    /// 写回填标记。
+    fn mark_session_facts_backfilled(&self) -> Result<(), RuntimeStoreError> {
+        self.with_read_connection(|connection| {
+            connection.execute(
+                "INSERT INTO projection_epoch (name, value) VALUES (?1, 1) \
+                 ON CONFLICT(name) DO UPDATE SET value = excluded.value",
+                [SESSION_FACTS_EPOCH],
+            )
+        })?;
+        Ok(())
+    }
+
     /// 清掉三张派生表与投影水位；单事务，失败整体回滚。
     fn clear_session_projections(
         &self,
@@ -189,6 +335,8 @@ impl SqliteRuntimeStore {
                 "turn_activity",
                 "context_snapshots",
                 "session_metrics",
+                "session_plan",
+                "session_job",
                 "projection_state",
                 "projection_log_identity",
             ] {

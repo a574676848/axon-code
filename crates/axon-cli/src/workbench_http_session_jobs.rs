@@ -27,15 +27,18 @@ pub(super) const JOB_FACT_MAX_IDS: usize = 64;
 ///
 /// 代价与「从尾部走到最近一次收口」的距离成正比，不是与整份日志成正比：命中即停。
 /// 界面点名发生在作业刚离开名册的那一拍，收口帧就在尾部附近；取两千帧与会话级事实
-/// 扫描的既有窗口（`SESSION_TAIL_MAX_FRAMES`）同量级，一次长流式回答也推不出这个范围。
-/// 真到了窗口之外就按「没有实测」呈现，绝不为了一行耗时去扫整条会话。
-const JOB_FACT_TAIL_FRAMES: usize = 2_000;
+/// 回源的窗口同量级，一次长流式回答也推不出这个范围。真到了窗口之外就按「没有实测」
+/// 呈现，绝不为了一行耗时去扫整条会话。
+pub(super) const JOB_FACT_TAIL_FRAMES: usize = 2_000;
 
 /// 按作业标识取已收口作业的后端实测事实。
 ///
 /// 事实源与会话历史页同一处：事件日志里的 `job_completed`。注册表里的 `tail` 只保活
 /// 一个很短的窗口（父轮次结束即释放），而界面要的是「这条作业到底跑了多久」的耐久
 /// 事实，因此这里读落盘事件，不读进程内注册表。
+///
+/// 会话级事实投影覆盖到位时直接查投影（一次按会话的区间查），投影落后或没有行时才回源
+/// 日志；两条路径给的是同一批字段，界面不必知道这次走的是哪一条。
 fn settled_job_facts(
     store: &SqliteRuntimeStore,
     session: &DaemonSessionId,
@@ -51,6 +54,9 @@ fn settled_job_facts(
         .collect();
     if wanted.is_empty() {
         return Vec::new();
+    }
+    if let Some(facts) = projected_settled_facts(store, session, &wanted) {
+        return facts;
     }
     // 复用本次请求已经开着的运行态连接：为一次点名再开一条连接只是白付一次开销。
     let path = store.event_log(session).path();
@@ -79,6 +85,27 @@ fn settled_job_facts(
         pending > 0
     });
     facts
+}
+
+/// 投影读法：投影覆盖到位、且里面有收口行时给结果，否则返回 `None` 让调用方回源。
+fn projected_settled_facts(
+    store: &SqliteRuntimeStore,
+    session: &DaemonSessionId,
+    wanted: &std::collections::HashSet<&str>,
+) -> Option<Vec<SessionJobFact>> {
+    if !store.session_facts_are_current(session).ok()? {
+        return None;
+    }
+    let rows = store.session_jobs_of(session).ok()?;
+    if rows.is_empty() {
+        return None;
+    }
+    Some(
+        rows.into_iter()
+            .filter(|row| row.status.is_some() && wanted.contains(row.job_id.as_str()))
+            .take(JOB_FACT_MAX_IDS)
+            .collect(),
+    )
 }
 
 /// 某条车道上仍在运行的后台作业名册。

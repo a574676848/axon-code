@@ -32,6 +32,7 @@ export interface ConversationObservations {
  * `configuredWindow` 是当前生效模型的窗口（配置事实），仅用于补快照缺失的分母。
  * `turns` 与 `onSettled` 供证据过期时自动收口：身份由仍在跑的那一轮给出，
  * 结论由服务端给出，本 hook 只把两者接起来。
+ * `ready` 是正文首屏是否已上屏：未上屏时快照的第一次读取先让路，不给正文添堵。
  */
 export function useConversationObservations(
   sessionId: string | null,
@@ -40,8 +41,9 @@ export function useConversationObservations(
   configuredWindow: number | null = null,
   turns: readonly TurnState[] = [],
   onSettled: (interactionId: string, verdict: string) => void = () => undefined,
+  ready = true,
 ): ConversationObservations {
-  const contextSnapshot = useContextSnapshot(sessionId, revision, configuredWindow);
+  const contextSnapshot = useContextSnapshot(sessionId, revision, configuredWindow, ready);
   const liveReading = useSessionLive(sessionId, working);
   const evidence = liveEvidence(working, liveReading, Date.now());
   /** 仍在跑的那一轮：证据过期时按它的 Interaction 标识请服务端收口。 */

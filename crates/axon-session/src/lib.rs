@@ -42,10 +42,11 @@ pub use infrastructure::{
 pub use infrastructure::{
     CONTROL_DATABASE_FILE_NAME, EventBodyTieringPlan, EventBodyTieringReport,
     SESSION_EVENT_ARCHIVE_SUBDIR, SESSION_EVENT_BODY_ARCHIVED_TYPE,
-    SESSION_EVENT_INLINE_PAYLOAD_LIMIT_BYTES, SESSION_EVENT_MISSING_ARCHIVE_TYPE,
-    SqliteRuntimeStore, ThreadTurnFacts, TurnActivity, WalCheckpoint, body_archive_path,
-    body_archive_ref, conclusive_work_items_without_terminal_kind_sql,
-    disable_automatic_wal_checkpoint, pending_write_batches, read_body_archive, record_write_batch,
+    SESSION_EVENT_INLINE_PAYLOAD_LIMIT_BYTES, SESSION_EVENT_MISSING_ARCHIVE_TYPE, SessionJobFact,
+    SessionPlanFact, SessionPlanStepFact, SqliteRuntimeStore, ThreadTurnFacts, TurnActivity,
+    WalCheckpoint, body_archive_path, body_archive_ref,
+    conclusive_work_items_without_terminal_kind_sql, disable_automatic_wal_checkpoint,
+    pending_write_batches, plan_fact_of, read_body_archive, record_write_batch,
     reset_write_batches,
 };
 pub use ports::ExecutionSettlement;

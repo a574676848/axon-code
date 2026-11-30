@@ -212,7 +212,30 @@ fn a_lower_version_database_is_migrated_with_its_rows_intact() {
             connection.query_row("PRAGMA user_version", [], |row| row.get(0))
         })
         .expect("读版本");
-    assert_eq!(version, 17, "迁移后版本号必须推进到当前版本");
+    // 与之对照的是同一份代码新建的库：迁移后的版本号必须与它一致，断言因此不写死字面量。
+    let fresh_directory = directory.path().join("fresh-schema");
+    std::fs::create_dir_all(&fresh_directory).expect("创建对照目录");
+    let fresh = SqliteRuntimeStore::new(fresh_directory.join("runtime.sqlite3"));
+    fresh.initialize().expect("新建库");
+    let fresh_version: i64 = fresh
+        .with_read_connection(|connection| {
+            connection.query_row("PRAGMA user_version", [], |row| row.get(0))
+        })
+        .expect("读对照版本");
+    assert_eq!(version, fresh_version, "迁移后版本号必须推进到当前版本");
+    // 本轮新增的三张表必须真的建出来：只推进版本号而没建表，读侧会在第一次查询时炸。
+    for table in ["session_plan", "session_job", "projection_epoch"] {
+        let exists: i64 = migrated
+            .with_read_connection(|connection| {
+                connection.query_row(
+                    "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name=?1",
+                    [table],
+                    |row| row.get(0),
+                )
+            })
+            .expect("读表清单");
+        assert_eq!(exists, 1, "迁移必须建出 {table}");
+    }
     let kept: i64 = migrated
         .with_read_connection(|connection| {
             connection.query_row(
