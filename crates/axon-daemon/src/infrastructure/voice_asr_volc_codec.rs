@@ -113,28 +113,48 @@ pub(super) fn read_u32(bytes: &[u8], offset: usize) -> Option<u32> {
     Some(u32::from_be_bytes([slice[0], slice[1], slice[2], slice[3]]))
 }
 
+/// 单帧服务端响应允许解压出的最大字节数（1 MiB），防止恶意畸形帧造成内存膨胀。
+pub(super) const MAX_DECOMPRESSED_BYTES: usize = 1024 * 1024;
+
 /// 读错误码与说明，尽力而为：解压失败时退回原始字节。
 pub(super) fn read_error(bytes: &[u8], offset: usize, compression: u8) -> (u32, String) {
     let Some(code) = read_u32(bytes, offset) else {
         return (0, String::new());
     };
-    let Some(size) = read_u32(bytes, offset + 4) else {
+    let Some(size_offset) = offset.checked_add(4) else {
         return (code, String::new());
     };
-    let start = offset + 8;
-    let Some(body) = bytes.get(start..start.saturating_add(size as usize)) else {
+    let Some(size) = read_u32(bytes, size_offset) else {
+        return (code, String::new());
+    };
+    let Some(start) = offset.checked_add(8) else {
+        return (code, String::new());
+    };
+    let Some(end) = start.checked_add(size as usize) else {
+        return (code, String::new());
+    };
+    let Some(body) = bytes.get(start..end) else {
         return (code, String::new());
     };
     let raw = if compression == COMPRESSION_GZIP && !body.is_empty() {
-        let mut decoder = GzDecoder::new(body);
-        let mut out = Vec::new();
-        decoder
-            .read_to_end(&mut out)
-            .map_or_else(|_| body.to_vec(), |_| out)
+        decompress_gzip_limited(body).unwrap_or_else(|_| body.to_vec())
     } else {
         body.to_vec()
     };
     (code, String::from_utf8_lossy(&raw).into_owned())
+}
+
+/// 有限容量的 gzip 解压，超出 `MAX_DECOMPRESSED_BYTES` 时显式拒绝。
+pub(super) fn decompress_gzip_limited(body: &[u8]) -> Result<Vec<u8>, TransportError> {
+    let mut decoder = GzDecoder::new(body).take(MAX_DECOMPRESSED_BYTES as u64 + 1);
+    let mut out = Vec::with_capacity(body.len().min(MAX_DECOMPRESSED_BYTES));
+    decoder
+        .read_to_end(&mut out)
+        .map_err(|error| TransportError::Read(format!("识别结果解压失败：{error}")))?;
+    if out.len() > MAX_DECOMPRESSED_BYTES {
+        return Err(TransportError::Read("识别结果解压体积超限".to_owned()));
+    }
+    Ok(out)
 }
 
 /// 取首句起点与末句终点；缺失时为 0。
@@ -157,4 +177,23 @@ pub(super) fn utterance_span(value: &serde_json::Value) -> (u64, u64) {
         .find_map(|item| item.get("end_time").and_then(serde_json::Value::as_u64))
         .unwrap_or(start);
     (start, end)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{MAX_DECOMPRESSED_BYTES, decompress_gzip_limited, gzip};
+
+    #[test]
+    fn gzip_decompression_enforces_size_limit() {
+        let ok_compressed = gzip(b"{\"result\":{\"text\":\"ok\"}}").expect("压缩应成功");
+        let ok = decompress_gzip_limited(&ok_compressed).expect("正常大小应解压成功");
+        assert_eq!(ok, b"{\"result\":{\"text\":\"ok\"}}");
+
+        let oversized = vec![b'a'; MAX_DECOMPRESSED_BYTES + 64];
+        let bomb = gzip(&oversized).expect("压缩应成功");
+        assert!(
+            decompress_gzip_limited(&bomb).is_err(),
+            "超过 MAX_DECOMPRESSED_BYTES 必须拒绝"
+        );
+    }
 }

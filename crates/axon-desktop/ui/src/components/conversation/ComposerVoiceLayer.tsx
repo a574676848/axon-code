@@ -5,7 +5,7 @@ import type { VoicePhase } from '../../speech/voiceProtocol';
 import { VoiceWave } from './VoiceWave';
 import { VoiceHoldPrompt } from './VoiceHoldProgress';
 import { Banner, Chip, StateDot, type ChipTone } from '../ui/surfaces';
-import { Button, Kbd } from '../ui/controls';
+import { Kbd } from '../ui/controls';
 import { Dialog } from '../ui/overlays';
 
 /*
@@ -222,11 +222,6 @@ export const ComposerVoicePermissionDialog: React.FC<{
             </span>
             <VoiceWave active={false} size="xs" className="text-text-tertiary" />
           </div>
-        )}
-        {blocked && prompt.canOpenSettings && (
-          <Button variant="outline" size="sm" onClick={onOpenSettings}>
-            {prompt.settingsLabel}
-          </Button>
         )}
       </div>
     </Dialog>

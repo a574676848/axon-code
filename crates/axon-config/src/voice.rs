@@ -227,10 +227,11 @@ impl VoiceConfig {
 
     /// 是否有可用于语音会话的配置。
     ///
-    /// 替代原先的总开关：有模型即视为可用，调用方不再询问「开没开」。
+    /// 替代原先的总开关：存在属于已启用渠道的模型即视为可用，全渠道停用时返回 `false`。
     #[must_use]
     pub fn is_available(&self) -> bool {
-        !self.models.is_empty()
+        !self.ranked_models(VOICE_ROLE_ASR).is_empty()
+            || !self.ranked_models(VOICE_ROLE_TTS).is_empty()
     }
 
     /// 按角色列出候选（模型, 渠道），已排好尝试顺序。
@@ -293,6 +294,12 @@ impl VoiceConfig {
                     channel.name
                 )));
             }
+            if channel.weight == 0 {
+                return Err(AxonError::config_invalid(format!(
+                    "voice.channels[{}].weight 必须大于 0",
+                    channel.name
+                )));
+            }
         }
 
         let mut model_names = BTreeSet::new();
@@ -327,6 +334,12 @@ impl VoiceConfig {
             if !(VOICE_SPEECH_RATE_MIN..=VOICE_SPEECH_RATE_MAX).contains(&model.speech_rate) {
                 return Err(AxonError::config_invalid(format!(
                     "voice.models[{}].speech_rate 超出 -50..=100",
+                    model.name
+                )));
+            }
+            if model.weight == 0 {
+                return Err(AxonError::config_invalid(format!(
+                    "voice.models[{}].weight 必须大于 0",
                     model.name
                 )));
             }

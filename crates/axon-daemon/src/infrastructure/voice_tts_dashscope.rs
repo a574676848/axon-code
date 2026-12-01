@@ -21,6 +21,8 @@ pub(super) const DEFAULT_DASHSCOPE_TTS_ENDPOINT: &str =
     "wss://dashscope.aliyuncs.com/api-ws/v1/inference";
 /// 合成采样率：24 kHz 单声道 16-bit PCM。
 const SAMPLE_RATE: u32 = 24_000;
+/// WebSocket 建连超时。
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 /// 单次合成总超时。
 const SYNTH_TIMEOUT: Duration = Duration::from_secs(30);
 /// 首包音频限时：与火山合成对齐。
@@ -67,10 +69,10 @@ impl DashscopeTtsConfig {
     }
 }
 
-/// 将 Axon 统一语速 `-50..=100` 换算为百炼语速倍率 `0.5..=2.0`。
+/// 将 Axon 统一语速 `-50..=100` 换算为百炼语速倍率 `0.5..=2.0`（保留两位十进制精度，消除 `f32` 序列化尾差）。
 #[must_use]
-fn dashscope_rate(speech_rate: i32) -> f32 {
-    (1.0 + speech_rate as f32 / 100.0).clamp(0.5, 2.0)
+fn dashscope_rate(speech_rate: i32) -> f64 {
+    f64::from(100 + speech_rate.clamp(-50, 100)) / 100.0
 }
 
 /// 合成一段文本，返回可直接下发的 WAV 字节。
@@ -82,7 +84,7 @@ pub(super) async fn synth_wav(cfg: &DashscopeTtsConfig, text: &str) -> Result<Ve
     let request = build_request(cfg)?;
     ensure_rustls_crypto_provider();
     let (mut socket, _) =
-        tokio::time::timeout(SYNTH_TIMEOUT, tokio_tungstenite::connect_async(request))
+        tokio::time::timeout(CONNECT_TIMEOUT, tokio_tungstenite::connect_async(request))
             .await
             .map_err(|_| TtsError::Timeout)?
             .map_err(|_| TtsError::Transport)?;
@@ -267,10 +269,10 @@ pub(super) fn finish_task_payload(task_id: &str) -> String {
     .to_string()
 }
 
-/// 若已带 RIFF 头则直接修正长度，否则把 24 kHz 单声道 s16le PCM 封装成标准 WAV。
+/// 若已带 RIFF 头则回填长度，否则把 24 kHz 单声道 s16le PCM 封装成标准 WAV。
 fn finalize_wav(audio: Vec<u8>) -> Vec<u8> {
     if audio.len() >= 12 && &audio[0..4] == b"RIFF" && &audio[8..12] == b"WAVE" {
-        return audio;
+        return super::voice_tts_volc::repair_wav(audio);
     }
     let data_len = audio.len() as u32;
     let riff_len = 36u32.saturating_add(data_len);
@@ -305,9 +307,12 @@ mod tests {
     fn dashscope_rate_maps_axon_range_into_provider_bounds() {
         assert!((dashscope_rate(-50) - 0.5).abs() < 1e-6);
         assert!((dashscope_rate(0) - 1.0).abs() < 1e-6);
+        assert!((dashscope_rate(15) - 1.15).abs() < 1e-12);
         assert!((dashscope_rate(100) - 2.0).abs() < 1e-6);
         assert!((dashscope_rate(-99) - 0.5).abs() < 1e-6);
         assert!((dashscope_rate(200) - 2.0).abs() < 1e-6);
+        let cfg = DashscopeTtsConfig::new("", "k", "qwen-audio-3.1-tts-plus", "Cherry", 15);
+        assert!(run_task_payload("t-15", &cfg).contains("\"rate\":1.15"));
     }
 
     #[test]
@@ -337,5 +342,16 @@ mod tests {
         assert_eq!(&wav[36..40], b"data");
         assert_eq!(u32::from_le_bytes(wav[40..44].try_into().unwrap()), 4);
         assert_eq!(&wav[44..], &pcm);
+
+        // 若上游自带 RIFF 容器且长度为占位 0，则修复 RIFF 与 data 长度字段。
+        let mut raw_wav = b"RIFF\x00\x00\x00\x00WAVEfmt ".to_vec();
+        raw_wav.extend_from_slice(&16u32.to_le_bytes());
+        raw_wav.extend_from_slice(&[0u8; 16]);
+        raw_wav.extend_from_slice(b"data");
+        raw_wav.extend_from_slice(&0u32.to_le_bytes());
+        raw_wav.extend_from_slice(&[9u8; 6]);
+        let repaired = finalize_wav(raw_wav);
+        assert_eq!(u32::from_le_bytes(repaired[4..8].try_into().unwrap()), 42);
+        assert_eq!(u32::from_le_bytes(repaired[40..44].try_into().unwrap()), 6);
     }
 }

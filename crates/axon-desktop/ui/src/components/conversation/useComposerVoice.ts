@@ -5,7 +5,6 @@ import { createVoiceCapture, type VoiceCapture } from '../../speech/capture';
 import { selectedDeviceId } from '../../speech/devices';
 import { resetLevel } from '../../speech/levelBus';
 import { createVoiceStreamPlayer, type VoiceStreamPlayer } from '../../speech/streamPlayer';
-import { rememberStreamedTurn } from '../../speech/streamedTurns';
 import {
   describeVoiceFailure,
   shouldAcceptAudioFrame,
@@ -335,7 +334,6 @@ export function useComposerVoice({
           pendingFinal.current = '';
           if (interactionId.length > 0) {
             setPhase('thinking');
-            if (readAloudRef.current) rememberStreamedTurn(interactionId);
             onTurnRef.current?.(interactionId, utterance, targetSessionId);
           }
           break;

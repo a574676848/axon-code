@@ -13,7 +13,6 @@
 //! 线程，也不改上层的同步循环。
 
 use std::collections::VecDeque;
-use std::io::Read as _;
 use std::time::{Duration, Instant};
 
 #[path = "voice_asr_volc_codec.rs"]
@@ -25,7 +24,6 @@ use axon_voice_bridge::axon_voice_protocol::{
     Control, ErrorMsg, Final, Frame, Partial, Warm, decode_audio_in_slice,
 };
 use axon_voice_bridge::{HostTransport, TransportError};
-use flate2::read::GzDecoder;
 use futures_util::{SinkExt, StreamExt};
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::http::HeaderValue;
@@ -361,12 +359,15 @@ impl VolcAsrTransport {
         let message_type = bytes[1] >> 4;
         let flags = bytes[1] & 0x0F;
         let compression = bytes[2] & 0x0F;
-        if header_size > bytes.len() {
+        if header_size < 4 || header_size > bytes.len() {
             return Err(TransportError::Read("识别帧头越界".to_owned()));
         }
         let mut offset = header_size;
         if matches!(flags, FLAG_POSITIVE_SEQ | FLAG_LAST_WITH_SEQ) {
-            offset += 4;
+            let Some(next) = offset.checked_add(4) else {
+                return Ok(None);
+            };
+            offset = next;
         }
         if message_type == MT_SERVER_ACK {
             return Ok(None);
@@ -387,18 +388,17 @@ impl VolcAsrTransport {
         let Some(size) = read_u32(bytes, offset) else {
             return Ok(None);
         };
-        offset += 4;
-        let end = offset.saturating_add(size as usize);
-        let Some(body) = bytes.get(offset..end) else {
+        let Some(body_start) = offset.checked_add(4) else {
+            return Ok(None);
+        };
+        let Some(end) = body_start.checked_add(size as usize) else {
+            return Ok(None);
+        };
+        let Some(body) = bytes.get(body_start..end) else {
             return Ok(None);
         };
         let raw = if compression == COMPRESSION_GZIP && !body.is_empty() {
-            let mut decoder = GzDecoder::new(body);
-            let mut out = Vec::new();
-            decoder
-                .read_to_end(&mut out)
-                .map_err(|error| TransportError::Read(format!("识别结果解压失败：{error}")))?;
-            out
+            decompress_gzip_limited(body)?
         } else {
             body.to_vec()
         };
@@ -563,10 +563,7 @@ impl HostTransport for VolcAsrTransport {
                 if cancel.reason == "user_cancel" {
                     self.pending.clear();
                 }
-                if cancel.reason == "barge" && self.request_open {
-                    self.send_audio(&[], true).ok();
-                    self.retire_socket();
-                }
+                // `barge` 只打断下行 TTS 播报，保留长连 ASR 温连接承接连续说话。
                 Ok(())
             }
             Control::Close => {

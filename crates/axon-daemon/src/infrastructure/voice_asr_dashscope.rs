@@ -332,9 +332,7 @@ impl HostTransport for DashscopeAsrTransport {
                 if cancel.reason == "user_cancel" {
                     self.pending.clear();
                 }
-                if cancel.reason == "barge" && self.request_open {
-                    self.drop_socket();
-                }
+                // `barge` 只打断下行播报，保持长连 ASR 温连接以承接连续倾听。
                 Ok(())
             }
             Control::Close => {

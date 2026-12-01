@@ -6,9 +6,14 @@
 
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
+
+#[path = "voice_wire.rs"]
+mod wire;
+use wire::*;
 
 use futures_util::{SinkExt, StreamExt};
+use serde::Serialize;
 use tauri::Emitter;
 use tokio::sync::{mpsc, oneshot};
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
@@ -25,24 +30,17 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(8);
 const READY_TIMEOUT: Duration = Duration::from_secs(12);
 /// 主动停话时留给 `client_close` 帧出港的宽限窗口，超时后再兜底中止任务。
 const GRACEFUL_CLOSE_TIMEOUT: Duration = Duration::from_millis(250);
-/// 上行音频帧头：与 PROTOCOL 的 `0x01` 一致。
-const AUDIO_FRAME_KIND: u8 = 0x01;
-/// 下行对话音频帧头：与 PROTOCOL 的 `0x02`（`[0x02][u32be epoch][u32be seq][s16le]`）一致。
-const AUDIO_OUT_FRAME_KIND: u8 = 0x02;
-/// 下行音频帧的最小头部长度（1 字节类型 + 4 字节 epoch + 4 字节 seq）。
-const AUDIO_OUT_HEADER_LEN: usize = 9;
-/// 宿主往网关 WS 的有界出站通道容量（含预留给控制帧的槽位）。
-const OUTBOUND_QUEUE_CAPACITY: usize = 32;
-/// 预留给控制命令（stop/cancel/playbackDrained）的槽位数，音频超载时优先保控制。
-const CONTROL_RESERVED_SLOTS: usize = 4;
+/// 宿主往网关 WS 的有界上行音频通道容量；满时直接丢帧让出带宽，不影响控制指令。
+const OUTBOUND_AUDIO_CAPACITY: usize = 32;
 
 /// 单调递增的桌面语音会话代次，用于隔离迟到的旧任务事件与槽位清理。
 static NEXT_SESSION_GEN: AtomicU64 = AtomicU64::new(1);
 
-/// 一路语音会话：代次、出站命令通道、连接任务与当前句序号。
+/// 一路语音会话：代次、音频通道、专用控制通道、连接任务与当前句序号。
 struct VoiceSession {
     generation: u64,
-    tx: mpsc::Sender<Message>,
+    audio_tx: mpsc::Sender<Message>,
+    control_tx: mpsc::UnboundedSender<Message>,
     task: tauri::async_runtime::JoinHandle<()>,
     utterance_seq: Arc<AtomicU32>,
 }
@@ -74,12 +72,13 @@ fn clear_session_if_current(generation: u64) {
     drop(stale);
 }
 
-/// 发送 `client_close` 后关闭出站发送端，让连接任务刷完收尾帧并自然退出，超时再兜底中止。
+/// 发送 `client_close` 后关闭发送端，让连接任务刷完收尾帧并自然退出，超时再兜底中止。
 fn retire_session(session: VoiceSession) {
     let _ = session
-        .tx
-        .try_send(Message::Text(cancel_frame("client_close").into()));
-    drop(session.tx);
+        .control_tx
+        .send(Message::Text(cancel_frame("client_close").into()));
+    drop(session.audio_tx);
+    drop(session.control_tx);
     let task = session.task;
     tauri::async_runtime::spawn(async move {
         tokio::time::sleep(GRACEFUL_CLOSE_TIMEOUT).await;
@@ -155,7 +154,8 @@ pub async fn voice_start(
         reasoning_effort.as_deref(),
     );
     let generation = NEXT_SESSION_GEN.fetch_add(1, Ordering::Relaxed);
-    let (tx, outbound) = mpsc::channel(OUTBOUND_QUEUE_CAPACITY);
+    let (audio_tx, audio_rx) = mpsc::channel(OUTBOUND_AUDIO_CAPACITY);
+    let (control_tx, control_rx) = mpsc::unbounded_channel();
     let (ready_tx, ready_rx) = oneshot::channel::<Result<(), String>>();
     let utterance_seq = Arc::new(AtomicU32::new(1));
     {
@@ -167,14 +167,16 @@ pub async fn voice_start(
             app,
             url,
             start,
-            outbound,
+            audio_rx,
+            control_rx,
             ready_tx,
             Arc::clone(&utterance_seq),
             generation,
         ));
         *slot = Some(VoiceSession {
             generation,
-            tx,
+            audio_tx,
+            control_tx,
             task,
             utterance_seq,
         });
@@ -280,7 +282,7 @@ fn stop_current_session() {
     }
 }
 
-/// 把一帧上行音频交给连接任务；队列接近上限时丢弃该帧并保住控制帧预留槽。
+/// 把一帧上行音频交给连接任务；通道满时直接丢弃该帧，永不挤占控制通道。
 fn forward_audio(message: Message) -> Result<(), String> {
     let slot = session_slot()
         .lock()
@@ -288,16 +290,13 @@ fn forward_audio(message: Message) -> Result<(), String> {
     let Some(session) = slot.as_ref() else {
         return Err("语音会话尚未开始".to_owned());
     };
-    if session.tx.capacity() <= CONTROL_RESERVED_SLOTS {
-        return Ok(());
-    }
-    match session.tx.try_send(message) {
+    match session.audio_tx.try_send(message) {
         Ok(()) | Err(mpsc::error::TrySendError::Full(_)) => Ok(()),
         Err(mpsc::error::TrySendError::Closed(_)) => Err("语音连接已断开".to_owned()),
     }
 }
 
-/// 把一条控制消息交给连接任务（独占控制预留槽位，不受音频背压挤占）。
+/// 把一条控制消息交给连接任务（独占专用控制通道，不受音频背压阻塞）。
 fn forward_control(message: Message) -> Result<(), String> {
     let slot = session_slot()
         .lock()
@@ -305,18 +304,20 @@ fn forward_control(message: Message) -> Result<(), String> {
     let Some(session) = slot.as_ref() else {
         return Err("语音会话尚未开始".to_owned());
     };
-    session.tx.try_send(message).map_err(|error| match error {
-        mpsc::error::TrySendError::Full(_) => "语音控制通道繁忙".to_owned(),
-        mpsc::error::TrySendError::Closed(_) => "语音连接已断开".to_owned(),
-    })
+    session
+        .control_tx
+        .send(message)
+        .map_err(|_| "语音连接已断开".to_owned())
 }
 
 /// 连接、发送首帧并持续转发事件，直到连接结束。
+#[allow(clippy::too_many_arguments)]
 async fn run_session(
     app: tauri::AppHandle,
     url: String,
     start: String,
-    mut outbound: mpsc::Receiver<Message>,
+    audio_rx: mpsc::Receiver<Message>,
+    mut control_rx: mpsc::UnboundedReceiver<Message>,
     ready: oneshot::Sender<Result<(), String>>,
     utterance_seq: Arc<AtomicU32>,
     generation: u64,
@@ -366,21 +367,32 @@ async fn run_session(
         return;
     }
     let mut b64_buf = String::with_capacity(9_000);
+    let mut audio_rx = Some(audio_rx);
     loop {
         tokio::select! {
-            message = outbound.recv() => {
+            biased;
+            message = control_rx.recv() => {
                 let Some(message) = message else {
                     if ready.is_some() {
                         fail_ready(&mut ready, "语音控制通道已关闭".to_owned());
                     }
                     break;
                 };
-                if sink.send(message).await.is_err() {
-                    if ready.is_some() {
-                        fail_ready(&mut ready, "语音连接已断开".to_owned());
-                    } else {
-                        emit_if_current(&app, generation, &closed_frame("语音连接已断开"));
-                    }
+                if !send_outbound_or_close(&mut sink, message, &app, generation, &mut ready).await {
+                    break;
+                }
+            }
+            message = async {
+                match audio_rx.as_mut() {
+                    Some(rx) => rx.recv().await,
+                    None => std::future::pending().await,
+                }
+            } => {
+                let Some(message) = message else {
+                    audio_rx = None;
+                    continue;
+                };
+                if !send_outbound_or_close(&mut sink, message, &app, generation, &mut ready).await {
                     break;
                 }
             }
@@ -517,8 +529,30 @@ fn describe_handshake(error: &tokio_tungstenite::tungstenite::Error) -> String {
     format!("语音连接失败：{error}")
 }
 
+/// 发送一帧上行消息；断连时清理就绪等待并向当前代次界面投递 `closed` 事件。
+async fn send_outbound_or_close<S>(
+    sink: &mut S,
+    message: Message,
+    app: &tauri::AppHandle,
+    generation: u64,
+    ready: &mut Option<oneshot::Sender<Result<(), String>>>,
+) -> bool
+where
+    S: futures_util::Sink<Message> + Unpin,
+{
+    if sink.send(message).await.is_ok() {
+        return true;
+    }
+    if ready.is_some() {
+        fail_ready(ready, "语音连接已断开".to_owned());
+    } else {
+        emit_if_current(app, generation, &closed_frame("语音连接已断开"));
+    }
+    false
+}
+
 /// 仅当该代次仍为当前活跃会话时，把一帧事件下发给桌面窗口。
-fn emit_if_current(app: &tauri::AppHandle, generation: u64, payload: &serde_json::Value) {
+fn emit_if_current<T: Serialize + ?Sized>(app: &tauri::AppHandle, generation: u64, payload: &T) {
     if is_current_session(generation) {
         let _ = app.emit(VOICE_EVENT, payload);
     }
@@ -529,135 +563,6 @@ fn fail_ready(ready: &mut Option<oneshot::Sender<Result<(), String>>>, message: 
     if let Some(sender) = ready.take() {
         let _ = sender.send(Err(message));
     }
-}
-
-/// 记录下一句序号：服务端 `final` 的序号决定下一次 `stop` 带什么。
-fn update_utterance(current: &Arc<AtomicU32>, final_seq: u64) {
-    let next = u32::try_from(final_seq)
-        .unwrap_or(u32::MAX)
-        .saturating_add(1);
-    current.store(next, Ordering::Relaxed);
-}
-
-/// `start` 首帧：字段与 PROTOCOL 2.1 一一对应。
-#[allow(clippy::too_many_arguments)]
-fn start_frame(
-    workspace_id: &str,
-    reply_destination: &str,
-    session_id: &str,
-    client_session_id: &str,
-    tts: bool,
-    submit: bool,
-    model: Option<&str>,
-    reasoning_effort: Option<&str>,
-) -> String {
-    let mut payload = serde_json::json!({
-        "type": "start",
-        "protocolVersion": 1,
-        "clientSessionId": client_session_id,
-        "workspaceId": workspace_id,
-        "replyDestination": reply_destination,
-        /*
-         * 目标会话标识：语音入站与文本入口写进同一条会话。
-         * 网关按它落信封，缺省即拒，因此这里不省略、也不回落到「最近一条」。
-         */
-        "sessionId": session_id,
-        "mode": if submit { "full_duplex" } else { "push_to_talk" },
-        "lang": "zh",
-        "tts": tts,
-        /*
-         * 定稿的去向由调用方声明：连续语音对话传 true（由网关提交成一轮并双工续话），
-         * 听写传 false（只回文本）。
-         */
-        "submit": submit,
-    });
-    if let Some(model) = model.map(str::trim).filter(|value| !value.is_empty()) {
-        payload["model"] = serde_json::Value::String(model.to_owned());
-    }
-    if let Some(effort) = reasoning_effort
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-    {
-        payload["reasoningEffort"] = serde_json::Value::String(effort.to_owned());
-    }
-    payload.to_string()
-}
-
-/// `stop` 帧：只结束当前句，会话保持。
-fn stop_frame(utterance_seq: u32) -> String {
-    serde_json::json!({
-        "type": "stop",
-        "utteranceSeq": utterance_seq,
-    })
-    .to_string()
-}
-
-/// `cancel` 帧：用于打断当前说话轮次或通知服务端收线。
-fn cancel_frame(reason: &str) -> String {
-    serde_json::json!({
-        "type": "cancel",
-        "reason": reason,
-    })
-    .to_string()
-}
-
-/// `playbackDrained` 帧：通知服务端该轮音频已播完或清空。
-fn playback_drained_frame(epoch: u32) -> String {
-    serde_json::json!({
-        "type": "playbackDrained",
-        "epoch": epoch,
-    })
-    .to_string()
-}
-
-/// 解码服务端下行的 `0x02` 音频帧（`[0x02][u32be epoch][u32be seq][s16le]`），复用 base64 编码缓冲。
-fn decode_downlink_audio_into(bytes: &[u8], b64_buf: &mut String) -> Option<serde_json::Value> {
-    use base64::Engine as _;
-
-    if bytes.len() <= AUDIO_OUT_HEADER_LEN || bytes.first().copied() != Some(AUDIO_OUT_FRAME_KIND) {
-        return None;
-    }
-    let epoch = u32::from_be_bytes([bytes[1], bytes[2], bytes[3], bytes[4]]);
-    let seq = u32::from_be_bytes([bytes[5], bytes[6], bytes[7], bytes[8]]);
-    let pcm = &bytes[AUDIO_OUT_HEADER_LEN..];
-    if pcm.is_empty() || !pcm.len().is_multiple_of(2) {
-        return None;
-    }
-    b64_buf.clear();
-    base64::engine::general_purpose::STANDARD.encode_string(pcm, b64_buf);
-    Some(serde_json::json!({
-        "type": "audio",
-        "epoch": epoch,
-        "seq": seq,
-        "pcmBase64": b64_buf.as_str(),
-    }))
-}
-
-#[cfg(test)]
-fn decode_downlink_audio(bytes: &[u8]) -> Option<serde_json::Value> {
-    let mut b64_buf = String::with_capacity(bytes.len() * 2);
-    decode_downlink_audio_into(bytes, &mut b64_buf)
-}
-
-/// 上行音频帧：协议要求首字节为 `0x01`，其后是 s16le PCM。
-fn audio_frame(pcm: &[u8]) -> Vec<u8> {
-    let mut frame = Vec::with_capacity(pcm.len() + 1);
-    frame.push(AUDIO_FRAME_KIND);
-    frame.extend_from_slice(pcm);
-    frame
-}
-
-/// 连接主动收口时下发给前端的一帧，界面据此把入口复位。
-fn closed_frame(reason: &str) -> serde_json::Value {
-    serde_json::json!({ "type": "closed", "reason": reason })
-}
-
-/// 单调纳秒时间戳，用作客户端会话标识。
-fn now_nanos() -> u128 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|duration| duration.as_nanos())
-        .unwrap_or_default()
 }
 
 #[cfg(test)]

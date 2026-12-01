@@ -348,3 +348,28 @@ fn front_model_validates_against_non_embedding_models_and_roundtrips() {
         "空白 front_model 视为留空自动回退"
     );
 }
+
+#[test]
+fn disabled_channels_disable_availability_and_zero_weights_fail_validation() {
+    let mut disabled = sample_config();
+    assert!(disabled.is_available());
+    disabled.channels[0].enabled = false;
+    assert!(
+        !disabled.is_available(),
+        "全部渠道停用时语音功能不得报告可用"
+    );
+
+    let mut zero_channel_weight = sample_config();
+    zero_channel_weight.channels[0].weight = 0;
+    assert!(
+        zero_channel_weight.validate().is_err(),
+        "渠道权重为 0 必须拒绝"
+    );
+
+    let mut zero_model_weight = sample_config();
+    zero_model_weight.models[0].weight = 0;
+    assert!(
+        zero_model_weight.validate().is_err(),
+        "模型权重为 0 必须拒绝"
+    );
+}

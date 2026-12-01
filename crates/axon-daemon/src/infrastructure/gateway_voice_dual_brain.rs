@@ -536,7 +536,10 @@ impl DualBrainSession {
         } else {
             active.utterance.as_str()
         };
-        if !compacted_in_turn && self.history.push_turn(history_utterance, &final_spoken) {
+        if !compacted_in_turn
+            && !final_spoken.trim().is_empty()
+            && self.history.push_turn(history_utterance, &final_spoken)
+        {
             metrics.record_front_brain_compaction();
         }
 

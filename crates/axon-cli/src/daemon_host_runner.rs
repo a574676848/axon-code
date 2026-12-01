@@ -68,7 +68,7 @@ pub(super) const MAINTENANCE_TIMER_INTERVAL_MS: u64 = 1_000;
 pub(super) const CRON_TICK_INTERVAL_MS: u64 = 1_000;
 pub(super) const RELEASE_GC_INTERVAL_MS: u64 = 30_000;
 /// 服务停机唤醒线程的轮询间隔。
-pub(super) const SERVICE_STOP_WAKEUP_POLL_MS: u64 = 50;
+pub(crate) const SERVICE_STOP_WAKEUP_POLL_MS: u64 = 50;
 /// fence 之后进程的非零退出说明：进 stderr，最终落到服务日志与计划任务历史。
 const DAEMON_FENCED_EXIT_REASON: &str = "Daemon Host 已失去租约（lease fencing）：后台 Worker 全部停止，进程以非零码退出，等待服务管理器重启";
 

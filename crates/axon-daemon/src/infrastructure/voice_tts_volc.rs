@@ -31,6 +31,8 @@ pub(super) const DEFAULT_TTS_SPEAKER: &str = "zh_female_shuangkuaisisi_uranus_bi
 
 /// 合成采样率：24 kHz 单声道 16-bit PCM。
 const SAMPLE_RATE: u32 = 24_000;
+/// WebSocket 建连超时。
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 /// 一次性合成的整体超时。
 const SYNTH_TIMEOUT: Duration = Duration::from_secs(30);
 /// 首包超时：3 秒内收不到音频即快速失败，避免把凭据或链路问题拖满整体超时。
@@ -129,9 +131,10 @@ type WsStream = futures_util::stream::SplitStream<
 pub(super) async fn synth_wav(cfg: &VolcTtsConfig, text: &str) -> Result<Vec<u8>, TtsError> {
     let request = build_request(cfg)?;
     ensure_rustls_crypto_provider();
-    let connected = tokio::time::timeout(SYNTH_TIMEOUT, tokio_tungstenite::connect_async(request))
-        .await
-        .map_err(|_| TtsError::Timeout)?;
+    let connected =
+        tokio::time::timeout(CONNECT_TIMEOUT, tokio_tungstenite::connect_async(request))
+            .await
+            .map_err(|_| TtsError::Timeout)?;
     let (socket, _) = connected.map_err(|_| TtsError::Transport)?;
     let (mut sink, mut stream) = socket.split();
 
@@ -348,7 +351,7 @@ pub(super) fn finish_session_frame(session_id: &str) -> Vec<u8> {
     session_frame(EVENT_FINISH_SESSION, session_id, b"{}")
 }
 
-/// 解析一帧服务端消息；字段不足时按「其它」处理，不 panic。
+/// 解析一帧服务端消息；字段不足或长度溢出时按「其它」处理，不 panic。
 pub(super) fn parse_frame(frame: &[u8]) -> ServerFrame {
     if frame.len() < 4 {
         return ServerFrame::Other;
@@ -356,18 +359,24 @@ pub(super) fn parse_frame(frame: &[u8]) -> ServerFrame {
     let header_size = usize::from(frame[0] & 0x0F) * 4;
     let message_type = frame[1] >> 4;
     let flags = frame[1] & 0x0F;
-    if header_size > frame.len() {
+    if header_size < 4 || header_size > frame.len() {
         return ServerFrame::Other;
     }
     let mut offset = header_size;
     if flags & FLAG_SEQUENCE != 0 {
-        offset += 4;
+        let Some(next) = offset.checked_add(4) else {
+            return ServerFrame::Other;
+        };
+        offset = next;
     }
     let event = if flags & FLAG_EVENT != 0 {
         let Some(value) = read_i32(frame, offset) else {
             return ServerFrame::Other;
         };
-        offset += 4;
+        let Some(next) = offset.checked_add(4) else {
+            return ServerFrame::Other;
+        };
+        offset = next;
         Some(value)
     } else {
         None
@@ -377,16 +386,25 @@ pub(super) fn parse_frame(frame: &[u8]) -> ServerFrame {
             let Some(session_len) = read_u32(frame, offset) else {
                 return ServerFrame::Other;
             };
-            offset += 4 + session_len as usize;
-            let Some(audio_len) = read_u32(frame, offset) else {
+            let Some(after_session) = offset
+                .checked_add(4)
+                .and_then(|pos| pos.checked_add(session_len as usize))
+            else {
                 return ServerFrame::Other;
             };
-            offset += 4;
-            let end = offset.saturating_add(audio_len as usize);
-            if end > frame.len() {
+            let Some(audio_len) = read_u32(frame, after_session) else {
                 return ServerFrame::Other;
-            }
-            ServerFrame::Audio(frame[offset..end].to_vec())
+            };
+            let Some(audio_start) = after_session.checked_add(4) else {
+                return ServerFrame::Other;
+            };
+            let Some(end) = audio_start.checked_add(audio_len as usize) else {
+                return ServerFrame::Other;
+            };
+            let Some(slice) = frame.get(audio_start..end) else {
+                return ServerFrame::Other;
+            };
+            ServerFrame::Audio(slice.to_vec())
         }
         MT_ERROR => read_i32(frame, offset).map_or(ServerFrame::Other, ServerFrame::Error),
         MT_FULL_RESPONSE => event.map_or(ServerFrame::Other, ServerFrame::Event),
@@ -437,7 +455,7 @@ pub(super) fn finalize_wav(audio: Vec<u8>) -> Vec<u8> {
 }
 
 /// 回填流式 WAV 的长度字段。
-fn repair_wav(mut wav: Vec<u8>) -> Vec<u8> {
+pub(super) fn repair_wav(mut wav: Vec<u8>) -> Vec<u8> {
     if wav.len() < 12 || &wav[0..4] != b"RIFF" || &wav[8..12] != b"WAVE" {
         return wav;
     }
@@ -462,7 +480,9 @@ fn repair_wav(mut wav: Vec<u8>) -> Vec<u8> {
             wav[offset + 4..offset + 8].copy_from_slice(&real.to_le_bytes());
             return wav;
         }
-        offset = offset.saturating_add(8).saturating_add(size as usize);
+        // RIFF 子块按偶数字节对齐；奇数长度块末尾带 1 字节填充。
+        let padded = (size as usize).saturating_add((size as usize) & 1);
+        offset = offset.saturating_add(8).saturating_add(padded);
     }
     wav
 }
@@ -586,6 +606,11 @@ mod tests {
         assert_eq!(parse_frame(&[]), ServerFrame::Other);
         assert_eq!(parse_frame(&[0x11, 0xB4]), ServerFrame::Other);
         assert_eq!(parse_frame(&[0x11, 0xB4, 0x10, 0x00]), ServerFrame::Other);
+        // `header_size < 4`（低四位为 0）及超大 `session_len` 均安全返回 Other。
+        assert_eq!(parse_frame(&[0x10, 0xB0, 0x00, 0x00]), ServerFrame::Other);
+        let mut overflow = vec![0x11, 0xB0, 0x00, 0x00];
+        overflow.extend_from_slice(&u32::MAX.to_be_bytes());
+        assert_eq!(parse_frame(&overflow), ServerFrame::Other);
     }
 
     #[test]
@@ -600,12 +625,20 @@ mod tests {
         let mut wav = b"RIFF\xff\xff\xff\xffWAVEfmt ".to_vec();
         wav.extend_from_slice(&16u32.to_le_bytes());
         wav.extend_from_slice(&[0u8; 16]);
+        // 奇数长度 RIFF 块后按规范带 1 字节填充：不得错位跳过后续 `data` 块。
+        wav.extend_from_slice(b"JUNK");
+        wav.extend_from_slice(&3u32.to_le_bytes());
+        wav.extend_from_slice(&[1, 2, 3, 0]);
         wav.extend_from_slice(b"data");
         wav.extend_from_slice(&0xFFFF_FFFFu32.to_le_bytes());
         wav.extend_from_slice(&[7u8; 10]);
         let fixed = repair_wav(wav);
         let riff = u32::from_le_bytes([fixed[4], fixed[5], fixed[6], fixed[7]]);
         assert_eq!(riff as usize, fixed.len() - 8);
+        let data_offset = fixed.windows(4).position(|w| w == b"data").unwrap();
+        let data_len =
+            u32::from_le_bytes(fixed[data_offset + 4..data_offset + 8].try_into().unwrap());
+        assert_eq!(data_len, 10);
     }
 
     const ERROR_CODE: i32 = 45_000_000;

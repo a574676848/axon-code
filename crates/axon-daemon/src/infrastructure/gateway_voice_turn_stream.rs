@@ -115,7 +115,13 @@ pub(super) fn spawn_turn_subscription(
                         ParsedEvent::Failed(reason) => TurnSignal::Failed { epoch, reason },
                         ParsedEvent::Interrupted => TurnSignal::Interrupted { epoch },
                     };
-                    if sink.blocking_send(signal).is_err() {
+                    let terminal = matches!(
+                        signal,
+                        TurnSignal::Completed { .. }
+                            | TurnSignal::Failed { .. }
+                            | TurnSignal::Interrupted { .. }
+                    );
+                    if sink.blocking_send(signal).is_err() || terminal {
                         return;
                     }
                 }
@@ -132,13 +138,16 @@ pub(super) fn spawn_turn_subscription(
 /// 从网关事件里取出本轮可消费的内容。
 fn parse_turn_event(event: &GatewayEvent) -> Option<ParsedEvent> {
     match event.event_type.as_str() {
-        "wire_event" => assistant_delta(&event.payload_json)
-            .map(ParsedEvent::Delta)
-            .or_else(|| {
-                user_question_prompt(&event.payload_json)
-                    .map(|(call_id, summary)| ParsedEvent::Question { call_id, summary })
-            })
-            .or_else(|| is_tool_call(&event.payload_json).then_some(ParsedEvent::ToolCall)),
+        "wire_event" => {
+            let value: serde_json::Value = serde_json::from_str(&event.payload_json).ok()?;
+            assistant_delta(&value)
+                .map(ParsedEvent::Delta)
+                .or_else(|| {
+                    user_question_prompt(&value)
+                        .map(|(call_id, summary)| ParsedEvent::Question { call_id, summary })
+                })
+                .or_else(|| is_tool_call(&value).then_some(ParsedEvent::ToolCall))
+        }
         "turn_completed" => Some(ParsedEvent::Completed(response_of(&event.payload_json))),
         "turn_failed" | "turn_uncertain" => {
             Some(ParsedEvent::Failed(failure_reason_of(&event.payload_json)))
@@ -157,8 +166,7 @@ fn parse_turn_event(event: &GatewayEvent) -> Option<ParsedEvent> {
 }
 
 /// 从 `userQuestion` wire event 提取处于等待作答状态的 `(call_id, question_summary)`。
-fn user_question_prompt(payload_json: &str) -> Option<(String, String)> {
-    let value: serde_json::Value = serde_json::from_str(payload_json).ok()?;
+fn user_question_prompt(value: &serde_json::Value) -> Option<(String, String)> {
     let kind = value.get("kind")?;
     if kind.get("type")?.as_str()? != "userQuestion" {
         return None;
@@ -185,21 +193,15 @@ fn user_question_prompt(payload_json: &str) -> Option<(String, String)> {
     Some((call_id.to_owned(), summary))
 }
 
-fn is_tool_call(payload_json: &str) -> bool {
-    serde_json::from_str::<serde_json::Value>(payload_json)
-        .ok()
-        .and_then(|value| {
-            value
-                .pointer("/kind/type")
-                .and_then(serde_json::Value::as_str)
-                .map(|kind| kind == "toolCall")
-        })
-        .unwrap_or(false)
+fn is_tool_call(value: &serde_json::Value) -> bool {
+    value
+        .pointer("/kind/type")
+        .and_then(serde_json::Value::as_str)
+        .is_some_and(|kind| kind == "toolCall")
 }
 
 /// 只有增量助手消息才是可朗读文本；非增量消息由终态兜底，不重复。
-fn assistant_delta(payload_json: &str) -> Option<String> {
-    let value: serde_json::Value = serde_json::from_str(payload_json).ok()?;
+fn assistant_delta(value: &serde_json::Value) -> Option<String> {
     let kind = value.get("kind")?;
     if kind.get("type")?.as_str()? != "assistantMessage" {
         return None;

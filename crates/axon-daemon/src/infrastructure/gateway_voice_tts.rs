@@ -48,7 +48,7 @@ pub(super) async fn voice_tts(
 fn cue_text(kind: &str) -> Option<&'static str> {
     match kind {
         "ack" => Some("嗯，我在听"),
-        "thinking" => Some("稍等，我想一下"),
+        "thinking" => Some("稍等，我处理一下"),
         "interrupted_ack" => Some("好，你说"),
         "reunion" => Some("好久不见"),
         "done" => Some("好了"),
@@ -281,7 +281,7 @@ mod tests {
     #[test]
     fn cue_text_handles_known_and_unknown_kinds() {
         assert_eq!(cue_text("ack"), Some("嗯，我在听"));
-        assert_eq!(cue_text("thinking"), Some("稍等，我想一下"));
+        assert_eq!(cue_text("thinking"), Some("稍等，我处理一下"));
         assert!(cue_text("nope").is_none());
     }
 

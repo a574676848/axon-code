@@ -20,6 +20,8 @@ use axon_session_runtime::{
     RuntimeClock, model::TURN_COMPLETED_EVENT, wire_event_to_runtime_event,
 };
 
+use std::sync::atomic::{AtomicU64, Ordering};
+
 const WIRE_EVENT_TYPE: &str = "wire_event";
 
 impl<S, C> DaemonGatewayBridge<S, C>
@@ -130,10 +132,12 @@ where
         let Ok(iid) = InteractionId::new(interaction_id) else {
             return;
         };
+        static NEXT_VOICE_DELTA_SEQ: AtomicU64 = AtomicU64::new(1);
         let now_ms = self.dependencies.clock.now_ms();
+        let seq = NEXT_VOICE_DELTA_SEQ.fetch_add(1, Ordering::Relaxed);
         let envelope = WireEventEnvelope {
             schema_version: WireSchemaVersion::default(),
-            event_id: WireCorrelationId(format!("voice-delta:{interaction_id}:{now_ms}")),
+            event_id: WireCorrelationId(format!("voice-delta:{interaction_id}:{now_ms}:{seq}")),
             correlation_id: WireCorrelationId(interaction_id.to_owned()),
             session: WireSessionRef {
                 session_id: session_id.as_str().to_owned(),

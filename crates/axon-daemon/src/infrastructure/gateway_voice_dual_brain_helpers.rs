@@ -1,7 +1,7 @@
 //! 语音双脑编排辅助：后台订阅转发、TTS 帧发送、语音信封与会话标识生成。
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use axon_domain::DaemonSessionId;
@@ -141,13 +141,13 @@ pub(in crate::infrastructure::gateway_http) fn reject_reason(
 }
 
 pub(in crate::infrastructure::gateway_http) fn new_session_id() -> String {
-    format!(
-        "ws-{}",
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|duration| duration.as_nanos())
-            .unwrap_or(0)
-    )
+    static NEXT_WS_SESSION_SEQ: AtomicU64 = AtomicU64::new(1);
+    let seq = NEXT_WS_SESSION_SEQ.fetch_add(1, Ordering::Relaxed);
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_nanos())
+        .unwrap_or(0);
+    format!("ws-{nanos}-{seq}")
 }
 
 /// 在独立后台线程预热前脑模型连接与静态前缀（与语音 worker 预热并行）。

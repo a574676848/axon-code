@@ -1,4 +1,4 @@
-import { levelOfPcm16, publishLevel, resetLevel } from './levelBus';
+import { levelOfSamples, publishLevel, resetLevel } from './levelBus';
 
 /*
  * 下行朗读音频的实时播放器。
@@ -39,9 +39,14 @@ export interface VoiceStreamPlayer {
   destroy(): void;
 }
 
-/** base64 还原成字节。 */
+/** base64 还原成字节；畸形片段安全丢弃。 */
 function decodeBase64(base64: string): Uint8Array {
-  const binary = atob(base64);
+  let binary = '';
+  try {
+    binary = atob(base64);
+  } catch {
+    return new Uint8Array(0);
+  }
   const bytes = new Uint8Array(binary.length);
   for (let index = 0; index < binary.length; index += 1) {
     bytes[index] = binary.charCodeAt(index);
@@ -72,12 +77,20 @@ export function createVoiceStreamPlayer(events: StreamPlayerEvents): VoiceStream
   let drained = false;
   let holdTimer: ReturnType<typeof setTimeout> | null = null;
   let suspendFallbackTimer: ReturnType<typeof setTimeout> | null = null;
+  const levelTimers = new Set<ReturnType<typeof setTimeout>>();
 
   const clearHoldTimer = (): void => {
     if (holdTimer !== null) {
       globalThis.clearTimeout(holdTimer);
       holdTimer = null;
     }
+  };
+
+  const clearLevelTimers = (): void => {
+    for (const timer of levelTimers) {
+      globalThis.clearTimeout(timer);
+    }
+    levelTimers.clear();
   };
 
   const ensureContext = (): AudioContext | null => {
@@ -104,6 +117,7 @@ export function createVoiceStreamPlayer(events: StreamPlayerEvents): VoiceStream
 
   const clearSources = (): void => {
     clearHoldTimer();
+    clearLevelTimers();
     clearSuspendFallback();
     for (const source of sources) {
       source.onended = null;
@@ -172,14 +186,27 @@ export function createVoiceStreamPlayer(events: StreamPlayerEvents): VoiceStream
       events.onError(failure instanceof Error ? failure.message : '音频排程失败');
       return;
     }
-    // 这一块的开头就是此刻的响度：柱体不会等整块播完才动。
-    publishLevel(levelOfPcm16(bytes));
-    // 峰值之后自然回落，避免在块与块之间整段贴底。
-    clearHoldTimer();
-    holdTimer = globalThis.setTimeout(() => {
-      holdTimer = null;
-      if (!closed && sources.size > 0) publishLevel(0.18);
-    }, 110);
+    // 直接复用已解码浮点采样计算 RMS（增益 4.2 与 s16le 口径一致），并对齐实际出声时刻触发声波。
+    const level = levelOfSamples(samples, 4.2);
+    const delayMs = Math.max(0, Math.round((playAt - now) * 1000));
+    const emitAtPlay = (): void => {
+      if (closed || sources.size === 0) return;
+      publishLevel(level);
+      clearHoldTimer();
+      holdTimer = globalThis.setTimeout(() => {
+        holdTimer = null;
+        if (!closed && sources.size > 0) publishLevel(0.18);
+      }, 110);
+    };
+    if (delayMs <= 16) {
+      emitAtPlay();
+    } else {
+      const timer = globalThis.setTimeout(() => {
+        levelTimers.delete(timer);
+        emitAtPlay();
+      }, delayMs);
+      levelTimers.add(timer);
+    }
   };
 
   const unlock = (): void => {

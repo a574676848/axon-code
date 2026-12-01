@@ -562,31 +562,43 @@ fn is_loopback_base_url(base_url: &str) -> bool {
     host.eq_ignore_ascii_case("localhost") || host == "127.0.0.1" || host == "::1"
 }
 
-/// 把协作取消原子布尔桥接到 `RunCancelToken`，随作用域退出自动回收监视线程。
+/// 把协作取消原子布尔桥接到 `RunCancelToken`，随作用域退出即时唤醒并回收监视线程。
 struct CancelBridgeGuard {
-    finished: Arc<AtomicBool>,
+    wake: Arc<(std::sync::Mutex<bool>, std::sync::Condvar)>,
 }
 
 impl CancelBridgeGuard {
     fn spawn(cancel_flag: Arc<AtomicBool>, token: RunCancelToken) -> Self {
-        let finished = Arc::new(AtomicBool::new(false));
-        let worker_finished = Arc::clone(&finished);
+        let wake = Arc::new((std::sync::Mutex::new(false), std::sync::Condvar::new()));
+        let worker_wake = Arc::clone(&wake);
         std::thread::spawn(move || {
-            while !worker_finished.load(Ordering::Acquire) {
+            let (lock, cvar) = &*worker_wake;
+            let mut finished = lock
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            while !*finished {
                 if cancel_flag.load(Ordering::Acquire) {
                     token.cancel();
                     break;
                 }
-                std::thread::sleep(CANCEL_POLL_INTERVAL);
+                let (next, _) = cvar
+                    .wait_timeout(finished, CANCEL_POLL_INTERVAL)
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                finished = next;
             }
         });
-        Self { finished }
+        Self { wake }
     }
 }
 
 impl Drop for CancelBridgeGuard {
     fn drop(&mut self) {
-        self.finished.store(true, Ordering::Release);
+        let (lock, cvar) = &*self.wake;
+        let mut finished = lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *finished = true;
+        cvar.notify_all();
     }
 }
 

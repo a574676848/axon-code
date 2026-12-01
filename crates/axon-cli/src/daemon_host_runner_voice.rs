@@ -11,11 +11,10 @@ use axon_config::AxonConfig;
 use axon_daemon::{GatewayKernel, VoiceFrontBrain, VoiceRuntimeHandle, VoiceSessionControl};
 use axon_session::UserQuestionStore;
 
+use crate::daemon_commands::daemon_host_runner::SERVICE_STOP_WAKEUP_POLL_MS;
 use crate::run_commands::run_steer::ActivePrimaryTurnRegistry;
 use crate::user_question::UserQuestionAnswerService;
 use crate::voice_front_brain_adapter::{CliVoiceFrontBrain, CliVoiceSessionControl};
-
-const SERVICE_STOP_WAKEUP_POLL_MS: u64 = 100;
 
 /// 装配后的语音前脑、会话控制与联动热更新回调。
 pub(super) struct DaemonVoiceWiring {

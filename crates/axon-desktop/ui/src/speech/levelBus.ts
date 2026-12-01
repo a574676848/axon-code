@@ -91,13 +91,13 @@ export function levelOfPcm16(bytes: Uint8Array): number {
   return normalizeLevel(rms * 4.2);
 }
 
-/** 由浮点采样计算 RMS 振幅，供麦克风采集使用。 */
-export function levelOfSamples(samples: Float32Array): number {
+/** 由浮点采样计算 RMS 振幅，采集（默认增益 3.6）与下行播报（增益 4.2）共用。 */
+export function levelOfSamples(samples: Float32Array, gain = 3.6): number {
   if (samples.length === 0) return 0;
   let sum = 0;
   for (let index = 0; index < samples.length; index += 1) {
     const value = samples[index];
     sum += value * value;
   }
-  return normalizeLevel(Math.sqrt(sum / samples.length) * 3.6);
+  return normalizeLevel(Math.sqrt(sum / samples.length) * gain);
 }

@@ -47,6 +47,9 @@ impl Resampler24kTo16k {
     /// 调用前会清空 `out`，只要 `out` 已预分配足够容量便不会产生堆分配。
     pub(super) fn push_into(&mut self, input_s16le: &[u8], out: &mut Vec<u8>) {
         out.clear();
+        if input_s16le.is_empty() {
+            return;
+        }
         let mut data = input_s16le;
         if self.strip_riff_pending {
             self.strip_riff_pending = false;
@@ -178,5 +181,19 @@ mod tests {
             resampler.push_into(&stream_piece, &mut out);
         }
         assert_eq!(out.capacity(), cap, "热路径复用缓冲不得发生堆扩容");
+    }
+
+    #[test]
+    fn empty_leading_chunk_does_not_disarm_riff_header_stripping() {
+        let mut wav = b"RIFF\x24\x00\x00\x00WAVEfmt ".to_vec();
+        wav.extend_from_slice(&[0u8; 28]);
+        wav.extend_from_slice(&encode_samples(&[100, 200, 300]));
+
+        let mut resampler = Resampler24kTo16k::new();
+        let mut out = Vec::new();
+        resampler.push_into(&[], &mut out);
+        assert!(out.is_empty());
+        resampler.push_into(&wav, &mut out);
+        assert_eq!(out, encode_samples(&[100, 250]));
     }
 }

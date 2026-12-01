@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { ChevronDownIcon, PlusIcon, TrashIcon } from '../../icons';
 import type { VoiceModelInput } from '../../types';
 import { Button, Input, NumberInput } from '../ui/controls';
@@ -40,14 +40,52 @@ export const VoiceModelListEditor: React.FC<VoiceModelListEditorProps> = ({
   disabled = false,
   onChange,
 }) => {
-  const [expandedAdvanced, setExpandedAdvanced] = useState<Record<number, boolean>>({});
+  const nextIdRef = useRef(models.length);
+  const [rowIds, setRowIds] = useState<string[]>(() =>
+    models.map((_entry, at) => `voice-row-${at}`),
+  );
+  const [expandedAdvanced, setExpandedAdvanced] = useState<Record<string, boolean>>({});
+
+  useEffect(() => {
+    setRowIds((prev) => {
+      if (prev.length === models.length) return prev;
+      if (prev.length > models.length) return prev.slice(0, models.length);
+      const next = [...prev];
+      while (next.length < models.length) {
+        next.push(`voice-row-${nextIdRef.current}`);
+        nextIdRef.current += 1;
+      }
+      return next;
+    });
+    if (models.length === 0) {
+      setExpandedAdvanced({});
+    }
+  }, [models.length]);
 
   const patch = (index: number, next: Partial<VoiceModelInput>) => {
     onChange(models.map((model, at) => (at === index ? { ...model, ...next } : model)));
   };
 
-  const toggleAdvanced = (index: number) => {
-    setExpandedAdvanced((prev) => ({ ...prev, [index]: !prev[index] }));
+  const toggleAdvanced = (rowId: string) => {
+    setExpandedAdvanced((prev) => ({ ...prev, [rowId]: !prev[rowId] }));
+  };
+
+  const removeAt = (index: number, rowId: string) => {
+    setRowIds((prev) => prev.filter((_id, at) => at !== index));
+    setExpandedAdvanced((prev) => {
+      if (!(rowId in prev)) return prev;
+      const next = { ...prev };
+      delete next[rowId];
+      return next;
+    });
+    onChange(models.filter((_entry, at) => at !== index));
+  };
+
+  const appendRow = () => {
+    const newId = `voice-row-${nextIdRef.current}`;
+    nextIdRef.current += 1;
+    setRowIds((prev) => [...prev, newId]);
+    onChange([...models, { ...EMPTY_VOICE_MODEL }]);
   };
 
   return (
@@ -60,10 +98,11 @@ export const VoiceModelListEditor: React.FC<VoiceModelListEditorProps> = ({
         ) : (
           <div className="divide-hairline divide-border-hairline">
             {models.map((model, index) => {
+              const rowId = rowIds[index] ?? `voice-row-fallback-${index}`;
               const showAdvanced =
-                expandedAdvanced[index] === true || model.priority !== 0 || model.weight !== 1;
+                expandedAdvanced[rowId] === true || model.priority !== 0 || model.weight !== 1;
               return (
-                <div key={`voice-model-${index}`} className="px-3 py-3 space-y-2.5">
+                <div key={rowId} className="px-3 py-3 space-y-2.5">
                   <div className="flex items-center justify-between gap-2">
                     <div className="flex items-center gap-2 min-w-0">
                       <Text tone="secondary" size="xs" truncate className="min-w-0">
@@ -77,7 +116,7 @@ export const VoiceModelListEditor: React.FC<VoiceModelListEditorProps> = ({
                       variant="ghost"
                       size="sm"
                       disabled={disabled}
-                      onClick={() => onChange(models.filter((_entry, at) => at !== index))}
+                      onClick={() => removeAt(index, rowId)}
                     >
                       <TrashIcon size={13} className="text-danger" />
                       <span className="text-danger">移除</span>
@@ -141,7 +180,7 @@ export const VoiceModelListEditor: React.FC<VoiceModelListEditorProps> = ({
                       variant="ghost"
                       size="sm"
                       disabled={disabled}
-                      onClick={() => toggleAdvanced(index)}
+                      onClick={() => toggleAdvanced(rowId)}
                     >
                       <ChevronDownIcon
                         size={12}
@@ -184,7 +223,7 @@ export const VoiceModelListEditor: React.FC<VoiceModelListEditorProps> = ({
         variant="outline"
         size="sm"
         disabled={disabled}
-        onClick={() => onChange([...models, { ...EMPTY_VOICE_MODEL }])}
+        onClick={appendRow}
       >
         <PlusIcon size={13} />
         添加产品

@@ -171,3 +171,32 @@ test('unlock 尝试唤醒 suspended 上下文，且持续挂起时 endOfStream �
     fake.restore();
   }
 });
+
+test('畸形 base64 音频帧安全跳过不崩流，destroy 清理排程电平定时器', () => {
+  const fake = installFakeAudioContext();
+  try {
+    let drained = 0;
+    let errors = 0;
+    const player = createVoiceStreamPlayer({
+      onDrained: () => {
+        drained += 1;
+      },
+      onError: () => {
+        errors += 1;
+      },
+    });
+    // 无效 base64 不得抛异常也不会终止后续合法帧播放。
+    player.push('!!!invalid-base64!!!');
+    const longSamples = new Array(3200).fill(500);
+    player.push(encodePcmBase64(longSamples));
+    player.push(encodePcmBase64([200, -200]));
+    const ctx = fake.created[0];
+    assert.equal(ctx.sources.length, 2, '仅两条合法帧排入播放队列');
+    assert.equal(errors, 0);
+
+    player.destroy();
+    assert.equal(drained, 0);
+  } finally {
+    fake.restore();
+  }
+});

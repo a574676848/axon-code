@@ -215,8 +215,7 @@ pub(super) fn interaction_transport_context(interaction: &InteractionRecord) -> 
      */
     if interaction.source.client() == Some("voice") {
         context["voice"] = serde_json::Value::Bool(true);
-    }
-    if interaction
+    } else if interaction
         .source
         .source_message_id()
         .starts_with(EXTERNAL_EVENT_SOURCE_PREFIX)
@@ -385,7 +384,7 @@ mod tests {
     }
 
     #[test]
-    fn voice_client_sets_voice_flag_in_transport_context() {
+    fn voice_client_sets_voice_flag_in_transport_context_without_webhook_label() {
         let mut record = interaction(None);
         record.source = InteractionSource::new("desktop", "external:voice-1")
             .and_then(|source| source.with_client("voice"))
@@ -394,5 +393,9 @@ mod tests {
         assert_eq!(context["voice"], serde_json::json!(true));
         assert_eq!(context["originChannel"], serde_json::json!("voice"));
         assert_eq!(context["channel"], serde_json::json!("desktop"));
+        assert!(
+            context.get("userAgentChannel").is_none(),
+            "语音委派虽然带 external: 来源，也不得误标为 webhook"
+        );
     }
 }

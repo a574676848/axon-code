@@ -242,7 +242,7 @@ impl VoiceTurn {
             && sentences.is_empty()
             && let Some(text) = response
         {
-            sentences = render_sentences(text, Verbosity::Concise);
+            sentences = render_sentences(text, Verbosity::Detailed);
         }
         let speaks = self.speak_sentences(sentences);
         let epoch = self.active.as_ref().map_or(0, |active| active.epoch);

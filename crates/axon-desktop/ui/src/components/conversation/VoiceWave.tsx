@@ -97,6 +97,7 @@ export const VoiceWave: React.FC<VoiceWaveProps> = ({ active, size = 'sm', class
   const targetRef = React.useRef(0);
   const smoothedRef = React.useRef(0);
   const phaseRef = React.useRef(0);
+  const lastTickAtRef = React.useRef(0);
   const rafRef = React.useRef(0);
   const runningRef = React.useRef(false);
   const inkRef = React.useRef('');
@@ -168,19 +169,26 @@ export const VoiceWave: React.FC<VoiceWaveProps> = ({ active, size = 'sm', class
   const startLoop = React.useCallback(() => {
     if (runningRef.current) return;
     runningRef.current = true;
-    const tick = () => {
+    lastTickAtRef.current = 0;
+    const tick = (now: number) => {
       rafRef.current = 0;
+      const prev = lastTickAtRef.current;
+      lastTickAtRef.current = now;
+      const dt = prev > 0 ? Math.min(0.05, Math.max(0.004, (now - prev) / 1000)) : 1 / 60;
+      const frameScale = dt * 60;
       const rawTarget = activeRef.current ? targetRef.current : 0;
-      const alpha = rawTarget > smoothedRef.current ? ATTACK_ALPHA : RELEASE_ALPHA;
+      const baseAlpha = rawTarget > smoothedRef.current ? ATTACK_ALPHA : RELEASE_ALPHA;
+      const alpha = 1 - Math.pow(1 - baseAlpha, frameScale);
       smoothedRef.current += (rawTarget - smoothedRef.current) * alpha;
       if (smoothedRef.current < SLEEP_THRESHOLD) smoothedRef.current = 0;
-      phaseRef.current += 0.09;
+      phaseRef.current += 0.09 * frameScale;
       const peak = pushSample(smoothedRef.current);
       draw();
       if (!activeRef.current && peak < SLEEP_THRESHOLD) {
         ringRef.current.fill(0);
         targetRef.current = 0;
         smoothedRef.current = 0;
+        lastTickAtRef.current = 0;
         runningRef.current = false;
         return;
       }
@@ -192,6 +200,7 @@ export const VoiceWave: React.FC<VoiceWaveProps> = ({ active, size = 'sm', class
   const stopLoop = React.useCallback(() => {
     if (rafRef.current !== 0) window.cancelAnimationFrame(rafRef.current);
     rafRef.current = 0;
+    lastTickAtRef.current = 0;
     runningRef.current = false;
   }, []);
 

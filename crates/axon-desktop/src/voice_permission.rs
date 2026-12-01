@@ -51,6 +51,18 @@ pub fn parse_windows_consent_value(stdout: &str) -> Option<bool> {
     None
 }
 
+/// 合并机器策略（`HKLM`）与用户开关（`HKCU`）：任一层明确拒绝即视为拒绝。
+#[must_use]
+pub const fn merge_windows_consent(machine: Option<bool>, user: Option<bool>) -> Option<bool> {
+    if matches!(machine, Some(false)) || matches!(user, Some(false)) {
+        return Some(false);
+    }
+    match user {
+        Some(value) => Some(value),
+        None => machine,
+    }
+}
+
 /// 根据 Windows 全局开关与桌面应用子项合成最终状态。
 #[must_use]
 pub const fn classify_windows_consent(
@@ -86,10 +98,18 @@ fn query_windows_consent_key(key: &str) -> Option<bool> {
 pub fn probe_microphone_status() -> MicrophoneAccessDto {
     #[cfg(target_os = "windows")]
     {
-        const ROOT: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone";
-        const NON_PACKAGED: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone\NonPackaged";
-        let global = query_windows_consent_key(ROOT);
-        let desktop = query_windows_consent_key(NON_PACKAGED);
+        const HKCU_ROOT: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone";
+        const HKCU_NON_PACKAGED: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone\NonPackaged";
+        const HKLM_ROOT: &str = r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone";
+        const HKLM_NON_PACKAGED: &str = r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone\NonPackaged";
+        let global = merge_windows_consent(
+            query_windows_consent_key(HKLM_ROOT),
+            query_windows_consent_key(HKCU_ROOT),
+        );
+        let desktop = merge_windows_consent(
+            query_windows_consent_key(HKLM_NON_PACKAGED),
+            query_windows_consent_key(HKCU_NON_PACKAGED),
+        );
         MicrophoneAccessDto {
             state: classify_windows_consent(global, desktop),
             can_open_settings: true,
@@ -160,7 +180,7 @@ pub async fn voice_microphone_status() -> MicrophoneAccessDto {
 
 #[cfg(test)]
 mod tests {
-    use super::{classify_windows_consent, parse_windows_consent_value};
+    use super::{classify_windows_consent, merge_windows_consent, parse_windows_consent_value};
 
     #[test]
     fn windows_reg_query_output_parses_allow_and_deny() {
@@ -186,5 +206,14 @@ mod tests {
         assert_eq!(classify_windows_consent(Some(true), Some(true)), "granted");
         assert_eq!(classify_windows_consent(None, Some(true)), "granted");
         assert_eq!(classify_windows_consent(None, None), "unknown");
+    }
+
+    #[test]
+    fn hklm_deny_overrides_hkcu_allow() {
+        assert_eq!(merge_windows_consent(Some(false), Some(true)), Some(false));
+        assert_eq!(merge_windows_consent(Some(true), Some(false)), Some(false));
+        assert_eq!(merge_windows_consent(Some(true), None), Some(true));
+        assert_eq!(merge_windows_consent(None, Some(true)), Some(true));
+        assert_eq!(merge_windows_consent(None, None), None);
     }
 }
