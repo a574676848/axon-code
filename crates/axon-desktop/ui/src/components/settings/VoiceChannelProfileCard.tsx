@@ -163,7 +163,7 @@ export const VoiceChannelProfileCard: React.FC<VoiceChannelProfileCardProps> = (
   };
 
   const isCreate = channel === null;
-  const displayName = isCreate ? '新建语音供应商' : channel.name;
+  const displayName = isCreate ? '新建供应商' : channel.name;
   const keyEnv = (draft.apiKeyEnv ?? '').trim();
 
   return (
@@ -179,14 +179,14 @@ export const VoiceChannelProfileCard: React.FC<VoiceChannelProfileCardProps> = (
             {!isCreate && !channel.enabled && <Chip tone="warning">已停用</Chip>}
             {!isCreate && (
               <Chip tone={channel.apiKeyConfigured ? 'ok' : 'neutral'}>
-                {channel.apiKeyConfigured ? '密钥已配' : '未配密钥'}
+                {channel.apiKeyConfigured ? '已配密钥' : '未配密钥'}
               </Chip>
             )}
           </div>
           <Text tone="secondary" size="xs" mono truncate className="block mt-0.5 tabular-nums">
             {isCreate
-              ? '选择供应商、配置密钥并添加 ASR / TTS 语音产品后保存'
-              : `${channel.baseUrl.length > 0 ? channel.baseUrl : '未填写地址'} · ${models.length} 条语音产品`}
+              ? '填写连接信息与 ASR / TTS 产品后保存'
+              : `${channel.baseUrl.length > 0 ? channel.baseUrl : '未填地址'} · ${models.length} 个产品`}
           </Text>
         </div>
 
@@ -223,19 +223,17 @@ export const VoiceChannelProfileCard: React.FC<VoiceChannelProfileCardProps> = (
                 }}
               />
             </FormField>
-            <FormField label="供应商标识">
+            <FormField label="名称">
               <Input
                 value={draft.name}
-                placeholder={
-                  draft.protocol === 'dashscope' ? '唯一名称，如 bailian' : '唯一名称，如 volcengine'
-                }
+                placeholder={draft.protocol === 'dashscope' ? '如 bailian' : '如 volcengine'}
                 onChange={(event) => {
                   setDraft({ ...draft, name: event.target.value });
                   setError(null);
                 }}
               />
             </FormField>
-            <FormField label="WebSocket 地址" className="col-span-2">
+            <FormField label="接口地址" className="col-span-2">
               <Input
                 value={draft.baseUrl}
                 placeholder={baseUrlPlaceholder(draft.protocol)}
@@ -250,7 +248,7 @@ export const VoiceChannelProfileCard: React.FC<VoiceChannelProfileCardProps> = (
                 </Text>
               )}
             </FormField>
-            <FormField label="密钥环境变量名" className="col-span-2">
+            <FormField label="密钥变量" className="col-span-2">
               <div className="flex items-center gap-2">
                 <Input
                   value={draft.apiKeyEnv ?? ''}
@@ -274,8 +272,8 @@ export const VoiceChannelProfileCard: React.FC<VoiceChannelProfileCardProps> = (
             </FormField>
             <div className="col-span-2">
               <ToggleField
-                label="参与语音路由"
-                description="关闭后该供应商仍保留在配置里，但不参与运行时调度"
+                label="启用"
+                description="关闭后保留配置，但不参与调度"
                 control={
                   <Switch
                     label="启用语音供应商"
@@ -298,21 +296,21 @@ export const VoiceChannelProfileCard: React.FC<VoiceChannelProfileCardProps> = (
                 size={12}
                 className={`transition-transform ${advancedOpen ? 'rotate-0' : '-rotate-90'}`}
               />
-              高级调度设置
+              高级设置
             </Button>
             {advancedOpen && (
               <div className="mt-2 grid grid-cols-2 gap-3">
-                <FormField label="调度优先级">
+                <FormField label="优先级">
                   <NumberInput
-                    label="供应商调度优先级"
+                    label="供应商优先级"
                     value={draft.priority}
                     step={1}
                     onChange={(next) => setDraft({ ...draft, priority: next })}
                   />
                 </FormField>
-                <FormField label="调度权重">
+                <FormField label="权重">
                   <NumberInput
-                    label="供应商调度权重"
+                    label="供应商权重"
                     value={draft.weight}
                     min={1}
                     step={1}
@@ -373,7 +371,7 @@ export const VoiceChannelProfileCard: React.FC<VoiceChannelProfileCardProps> = (
       <Dialog
         open={confirmRemove}
         onClose={() => setConfirmRemove(false)}
-        title={`移除语音供应商 ${displayName}`}
+        title={`移除供应商 ${displayName}`}
         size="sm"
         primary={{
           label: '确认移除',
@@ -389,7 +387,7 @@ export const VoiceChannelProfileCard: React.FC<VoiceChannelProfileCardProps> = (
         }}
       >
         <Text size="row" className="block leading-relaxed">
-          移除后该语音供应商及其名下 {models.length} 条语音产品会一并从配置中删除，此操作不可撤销。
+          移除后将同步删除名下 {models.length} 个产品，不可撤销。
         </Text>
       </Dialog>
 

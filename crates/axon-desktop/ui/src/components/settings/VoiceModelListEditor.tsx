@@ -52,17 +52,11 @@ export const VoiceModelListEditor: React.FC<VoiceModelListEditorProps> = ({
 
   return (
     <section className="space-y-2" aria-label="语音产品清单">
-      <SectionHeading
-        title="语音产品"
-        description={`该供应商名下已配置 ${models.length} 条产品（ASR 识别 / TTS 合成）`}
-      />
+      <SectionHeading title="语音产品" description={`已配置 ${models.length} 项（ASR / TTS）`} />
 
       <Panel clip>
         {models.length === 0 ? (
-          <EmptyState
-            title="尚未配置语音产品"
-            description="点击下方「添加语音产品」按供应商文档填写 ASR 或 TTS 型号与参数"
-          />
+          <EmptyState title="暂无语音产品" description="点击下方按钮添加 ASR 或 TTS 产品" />
         ) : (
           <div className="divide-hairline divide-border-hairline">
             {models.map((model, index) => {
@@ -91,9 +85,9 @@ export const VoiceModelListEditor: React.FC<VoiceModelListEditorProps> = ({
                   </div>
 
                   <div className="grid grid-cols-2 gap-2">
-                    <FormField label="能力类型">
+                    <FormField label="类型">
                       <Select
-                        label={`产品 ${index + 1} 能力类型`}
+                        label={`产品 ${index + 1} 类型`}
                         value={model.role}
                         disabled={disabled}
                         options={voiceRoleOptions(roles, model.role)}
@@ -104,11 +98,11 @@ export const VoiceModelListEditor: React.FC<VoiceModelListEditorProps> = ({
                       <Input
                         value={model.name}
                         disabled={disabled}
-                        placeholder="配置内唯一名称，如 doubao-tts"
+                        placeholder="如 doubao-tts"
                         onChange={(event) => patch(index, { name: event.target.value })}
                       />
                     </FormField>
-                    <FormField label="产品 ID / Resource-Id" className="col-span-2">
+                    <FormField label="产品 ID" className="col-span-2">
                       <Input
                         value={model.id}
                         disabled={disabled}
@@ -127,7 +121,7 @@ export const VoiceModelListEditor: React.FC<VoiceModelListEditorProps> = ({
                             onChange={(event) => patch(index, { voice: event.target.value })}
                           />
                         </FormField>
-                        <FormField label="语速（-50 到 100）">
+                        <FormField label="语速">
                           <NumberInput
                             label={`产品 ${index + 1} 语速`}
                             value={model.speechRate}
@@ -153,22 +147,22 @@ export const VoiceModelListEditor: React.FC<VoiceModelListEditorProps> = ({
                         size={12}
                         className={`transition-transform ${showAdvanced ? 'rotate-0' : '-rotate-90'}`}
                       />
-                      高级调度参数
+                      高级设置
                     </Button>
                     {showAdvanced && (
                       <div className="mt-2 grid grid-cols-2 gap-2">
-                        <FormField label="调度优先级">
+                        <FormField label="优先级">
                           <NumberInput
-                            label={`产品 ${index + 1} 调度优先级`}
+                            label={`产品 ${index + 1} 优先级`}
                             value={model.priority}
                             step={1}
                             disabled={disabled}
                             onChange={(next) => patch(index, { priority: next })}
                           />
                         </FormField>
-                        <FormField label="调度权重">
+                        <FormField label="权重">
                           <NumberInput
-                            label={`产品 ${index + 1} 调度权重`}
+                            label={`产品 ${index + 1} 权重`}
                             value={model.weight}
                             min={1}
                             step={1}
@@ -193,7 +187,7 @@ export const VoiceModelListEditor: React.FC<VoiceModelListEditorProps> = ({
         onClick={() => onChange([...models, { ...EMPTY_VOICE_MODEL }])}
       >
         <PlusIcon size={13} />
-        添加语音产品
+        添加产品
       </Button>
     </section>
   );

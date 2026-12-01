@@ -166,21 +166,21 @@ export const VoiceSettings: React.FC<VoiceSettingsProps> = ({ onChanged }) => {
 
       <Panel className="px-3.5 py-3 flex items-center justify-between gap-4">
         <div className="min-w-0 space-y-0.5">
-          <Text size="sm" className="font-medium">
-            语音前台模型（双脑快答）
+          <Text size="sm" strong className="block">
+            前台模型
           </Text>
-          <Text size="xs" tone="secondary">
+          <Text size="xs" tone="secondary" className="block">
             {frontSelection.staleCurrent
               ? '当前值不在可用清单里（供应商已停用或模型已删除）'
-              : '用于随问随答与异步派活；留空自动回退全局默认模型并限定低思考开销'}
+              : '语音快答与调度模型，留空跟随默认模型'}
           </Text>
         </div>
         <Select
-          label="语音前台模型"
+          label="前台模型"
           value={frontValue}
           options={frontSelection.options}
           disabled={frontBusy}
-          className="w-60 shrink-0"
+          className="w-64 shrink-0"
           onChange={(next) => void handleFrontModelChange(next)}
         />
       </Panel>
@@ -204,7 +204,7 @@ export const VoiceSettings: React.FC<VoiceSettingsProps> = ({ onChanged }) => {
         {config.channels.length === 0 && !creating ? (
           <EmptyState
             title="尚未配置语音供应商"
-            description="点击右上角「添加供应商」配置火山引擎或阿里百炼的 ASR 与 TTS 产品"
+            description="点击右上角「添加供应商」配置 ASR 与 TTS 产品"
           />
         ) : (
           config.channels.map((channel) => {
@@ -237,10 +237,7 @@ export const VoiceSettings: React.FC<VoiceSettingsProps> = ({ onChanged }) => {
 
       {orphans.length > 0 && (
         <section className="space-y-2">
-          <SectionHeading
-            title="供应商缺失的语音产品"
-            description="这些产品引用的供应商已不存在，移除后可恢复配置一致性"
-          />
+          <SectionHeading title="悬空语音产品" description="关联供应商已不存在，可按需移除" />
           <Panel clip>
             <div className="divide-hairline divide-border-hairline">
               {orphans.map((model, index) => (

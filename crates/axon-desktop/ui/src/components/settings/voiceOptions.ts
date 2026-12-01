@@ -29,11 +29,9 @@ export function voiceFrontModelOptions(
   const trimmedDefault = (defaultModel ?? '').trim();
   const available = [...(textModels ?? [])];
   const fallbackLabel =
-    trimmedDefault.length > 0
-      ? `自动回退默认模型（${trimmedDefault}）`
-      : '自动回退默认模型';
+    trimmedDefault.length > 0 ? `跟随默认（${trimmedDefault}）` : '跟随默认模型';
   const options: VoiceSelectOption[] = [
-    { value: '', label: fallbackLabel, hint: '轻量提示词 + 无/低思考' },
+    { value: '', label: fallbackLabel, hint: '低思考快答' },
     ...available.map((name) => ({ value: name, label: name })),
   ];
   const staleCurrent = trimmedCurrent.length > 0 && !available.includes(trimmedCurrent);
@@ -64,20 +62,19 @@ const PROTOCOL_META: Record<string, ProtocolMeta> = {
     label: '火山引擎',
     defaultBaseUrl: 'wss://openspeech.bytedance.com',
     defaultApiKeyEnv: 'ARK_KEY',
-    baseUrlHint:
-      '统一走双向流式 WebSocket，填根域名即可自动匹配 ASR/TTS 端点；请勿使用 https://ark.cn-beijing.volces.com/api/v3',
+    baseUrlHint: '填 wss:// 根域名自动匹配端点，勿填 https:// 地址',
   },
   dashscope: {
     label: '阿里百炼',
     defaultBaseUrl: 'wss://dashscope.aliyuncs.com/api-ws/v1/inference',
     defaultApiKeyEnv: 'DASHSCOPE_API_KEY',
-    baseUrlHint: '默认走阿里百炼双向流式 WebSocket 推理地址，也可按控制台填写工作区专属地址',
+    baseUrlHint: '默认双向流式地址，可按需替换为自定义 wss:// 地址',
   },
 };
 
 const ROLE_LABELS: Record<string, { label: string; hint: string }> = {
-  asr: { label: '语音识别 (ASR)', hint: '双向流式转写' },
-  tts: { label: '语音合成 (TTS)', hint: '双向流式播报' },
+  asr: { label: 'ASR 识别', hint: '流式转写' },
+  tts: { label: 'TTS 合成', hint: '流式播报' },
 };
 
 /** 新建语音供应商的初始值（默认填入火山引擎接入基址与密钥变量名）。 */
@@ -148,11 +145,11 @@ export function voiceRoleOptions(
 export function voiceRoleBadge(role: string): string {
   switch (role) {
     case 'tts':
-      return '语音合成';
+      return 'TTS';
     case 'asr':
-      return '语音识别';
+      return 'ASR';
     default:
-      return role.length > 0 ? role : '未设能力';
+      return role.length > 0 ? role : '未设置';
   }
 }
 
@@ -209,18 +206,18 @@ export function voiceModelIdPlaceholder(protocol: string, role: string): string 
       ? '如 qwen-audio-3.1-asr-flash-filetrans'
       : '如 qwen-audio-3.1-tts-plus';
   }
-  return '填写上游语音产品 ID 或 Resource-Id';
+  return '产品 ID 或 Resource-Id';
 }
 
 /** 按供应商给出的音色占位提示（仅 TTS 使用）。 */
 export function voiceSpeakerPlaceholder(protocol: string): string {
   if (protocol === 'volcengine-ark-multimodal') {
-    return '必填，如 zh_female_shuangkuaisisi_uranus_bigtts';
+    return '如 zh_female_shuangkuaisisi_uranus_bigtts';
   }
   if (protocol === 'dashscope') {
-    return '必填，如 Cherry 或 longanlingxin_v3.1';
+    return '如 Cherry 或 longanlingxin_v3.1';
   }
-  return '必填，填写官方音色 ID';
+  return '官方音色 ID';
 }
 
 /** 把已登记语音供应商转为可编辑草稿。 */

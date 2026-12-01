@@ -11,7 +11,7 @@ import {
 } from '../../speech/devices';
 import { readVoiceRuntime, type VoiceRuntime } from '../../speech/voicePermission';
 import { IconButton } from '../ui/controls';
-import { Panel, Text } from '../ui/surfaces';
+import { Chip, Panel, Text } from '../ui/surfaces';
 import { Select, type SelectOption } from '../ui/overlays';
 import { VoiceWave } from '../conversation/VoiceWave';
 
@@ -102,27 +102,26 @@ export const VoiceInputSettings: React.FC<VoiceInputSettingsProps> = ({ refreshK
     <Panel className="px-3.5 py-3">
       <div className="flex items-start justify-between gap-4">
         <div className="min-w-0 space-y-0.5">
-          <Text size="sm" strong>
-            语音输入设备
-          </Text>
+          <div className="flex items-center gap-2">
+            <Text size="sm" strong>
+              输入设备
+            </Text>
+            <Chip tone={runtime === null ? 'neutral' : runtime.available ? 'ok' : 'danger'}>
+              {runtime === null ? '检测中' : runtime.available ? '已就绪' : '未就绪'}
+            </Chip>
+          </div>
           <Text tone="secondary" size="xs" className="block">
-            选中哪一路就用哪一路，不会退回到别的麦克风；设备名在首次授权后才会显示。
+            指定录音麦克风，首次授权后显示设备名
           </Text>
-          <Text
-            size="xs"
-            tone={runtime?.available === false ? 'danger' : 'tertiary'}
-            className="block"
-          >
-            {runtime === null
-              ? '正在读取语音服务状态'
-              : runtime.available
-                ? '语音服务已就绪'
-                : '语音服务未就绪：配置语音供应商、ASR / TTS 产品与密钥后自动生效'}
-          </Text>
+          {runtime?.available === false && (
+            <Text size="xs" tone="danger" className="block">
+              配置供应商、ASR / TTS 产品与密钥后生效
+            </Text>
+          )}
         </div>
         <div className="flex shrink-0 items-center gap-2">
           <Select
-            label="语音输入设备"
+            label="输入设备"
             value={deviceId}
             options={options}
             onChange={(next) => {
@@ -133,7 +132,7 @@ export const VoiceInputSettings: React.FC<VoiceInputSettingsProps> = ({ refreshK
             className="w-[220px]"
           />
           <IconButton
-            label={previewing ? '停止试听输入设备' : '试听输入设备'}
+            label={previewing ? '停止试听' : '试听麦克风'}
             onClick={() => void togglePreview()}
             className={previewing ? 'bg-active text-text-primary' : ''}
           >

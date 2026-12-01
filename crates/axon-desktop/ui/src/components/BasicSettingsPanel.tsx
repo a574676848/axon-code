@@ -80,7 +80,7 @@ const SECTIONS: SectionSpec[] = [
   {
     id: 'voice',
     label: '语音',
-    description: '语音供应商、语音产品与输入设备',
+    description: '输入设备、前台模型与语音供应商',
     footer: '每一项改动即时写入 config.toml',
     icon: PulseIcon,
     prefixes: [],

@@ -1652,9 +1652,10 @@
 | 层 | 内容 | 复用基元 |
 |---|---|---|
 | 顶栏动作 | 「添加供应商」按钮，与「打开配置文件」并排 | `SettingsHeaderAction` 与 `Button` |
-| 输入设备 | 麦克风设备、电平试听与提供方就绪提示 | `Panel` 与既有 `VoiceInputSettings` |
-| 供应商档案卡 | 常态头部展示名称、供应商标签（火山引擎 / 阿里百炼）、密钥状态、停用标记、接口地址与产品数；展开区含核心字段（供应商、标识名、接口地址、密钥变量与配置弹窗、启用开关）与默认折叠的「高级设置」（调度优先级与权重） | `Panel clip`、`ListRow`、`FormField`、`Input`、`Select`、`NumberInput`、`Switch`、`ToggleField`、`SecretDialog` |
-| 语音产品清单 | 聚焦 ASR（语音识别）与 TTS（语音合成），不做内置产品与音色预置：每行自由填写名称、产品 ID / Resource-Id、能力类型（`语音识别 (ASR)` / `语音合成 (TTS)`）；TTS 直接填写官方音色标识与语速，ASR 不展示音色与语速，模型调度优先级与权重归入折叠高级区 | 复用 `ModelListEditor` 同款骨架（`SectionHeading`、`Panel clip`、发丝分隔、底部 `Button`） |
+| 输入设备 | 麦克风选择、`已就绪 / 未就绪` 状态标签与电平试听 | `Panel`、`Chip` 与既有 `VoiceInputSettings` |
+| 前台模型 | 快答与调度模型选择（支持留空跟随默认模型） | `Panel`、`Text` 与 `Select` |
+| 供应商档案卡 | 常态头部展示名称、供应商标签（火山引擎 / 阿里百炼）、密钥状态（已配密钥 / 未配密钥）、停用标记、接口地址与产品数；展开区含核心字段（供应商、名称、接口地址、密钥变量与配置弹窗、启用开关）与默认折叠的「高级设置」（优先级与权重） | `Panel clip`、`ListRow`、`FormField`、`Input`、`Select`、`NumberInput`、`Switch`、`ToggleField`、`SecretDialog` |
+| 语音产品清单 | 聚焦 ASR 与 TTS 两类产品，不做内置产品与音色预置：每行填写类型（`ASR 识别` / `TTS 合成`，行内徽标为 `ASR` / `TTS`）、名称、产品 ID；TTS 另填音色与语速，ASR 不展示音色与语速，优先级与权重归入折叠高级区 | 复用 `ModelListEditor` 同款骨架（`SectionHeading`、`Panel clip`、发丝分隔、底部 `Button`） |
 | 破坏性移除 | 展开区左下角「移除供应商」，点击后弹确认框，确认连带删除名下语音产品 | `Dialog`（`size="sm"`） |
 
 - 新增供应商在列表顶部就地展开空白卡片，选定供应商（火山引擎或阿里百炼）自动带出默认密钥环境变量名与接口地址提示；用户填完点「保存」才落盘，点「取消」不产生空条目；保存失败时就地以 `Banner` 说明原因，已填草稿不丢失。
