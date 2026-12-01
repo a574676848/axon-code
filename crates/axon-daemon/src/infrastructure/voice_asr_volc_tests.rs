@@ -375,18 +375,19 @@ fn idle_wait_packet_timeout_retires_connection_without_failing_the_session() {
 }
 
 #[test]
-fn wait_packet_timeout_during_speech_and_other_server_errors_stay_fatal() {
-    let mut speaking = idle_transport(true);
-    let parsed = speaking
+fn wait_packet_timeout_is_benign_even_with_trailing_audio_but_other_errors_stay_fatal() {
+    // 定稿与客户端停止上行之间会夹着几帧尾音，has_uncommitted_audio 此时为真，
+    // 随后到达的等包超时依然只是静默间隙。
+    let mut trailing = idle_transport(true);
+    let parsed = trailing
         .parse_server(&server_error_frame(
             45_000_081,
             "waiting next packet timeout",
         ))
         .expect("解析不应失败");
-    assert!(
-        matches!(&parsed, Some(Frame::Control(Control::Error(error))) if error.code == "asr_45000081"),
-        "说话中途断流必须如实上报：{parsed:?}"
-    );
+    assert!(parsed.is_none(), "带尾音的等包超时同样不得上报：{parsed:?}");
+    assert!(!trailing.request_open, "连接必须退役");
+    assert!(!trailing.has_uncommitted_audio, "退役后不再有未定稿音频");
 
     let mut denied = idle_transport(false);
     let parsed = denied

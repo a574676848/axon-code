@@ -376,12 +376,11 @@ impl VolcAsrTransport {
         }
         if message_type == MT_SERVER_ERROR {
             let (code, _message) = read_error(bytes, offset, compression);
-            let idle_wait_timeout =
-                code == ASR_WAIT_PACKET_TIMEOUT_CODE && !self.has_uncommitted_audio;
             self.retire_socket();
-            if idle_wait_timeout {
-                // 轮到助手思考或播报时客户端不上行麦克风，服务端等包超时属于正常静默间隙：
-                // 退役连接，下一句开口时按需重连，不得把整个语音会话判死。
+            if code == ASR_WAIT_PACKET_TIMEOUT_CODE {
+                // 等包超时说明这条连接已有一段时间没有上行：助手思考与播报期间客户端不上行麦克风，
+                // 定稿与停止上行之间也可能夹着几帧尾音。无论哪种都是静默间隙：退役连接，
+                // 下一句开口时按需重连，不得把整个语音会话判死。
                 return Ok(None);
             }
             return Ok(Some(Frame::Control(Control::Error(ErrorMsg {
