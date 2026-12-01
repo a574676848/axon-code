@@ -188,6 +188,7 @@ impl ConfigHttpAdapter {
                     "embedding_dimension": model.embedding_dimension,
                     "requires_reasoning_content_on_assistant_messages":
                         model.requires_reasoning_content_on_assistant_messages,
+                    "thinking_off_wire": model.thinking_off_wire,
                 })
             })
             .collect::<Vec<_>>();

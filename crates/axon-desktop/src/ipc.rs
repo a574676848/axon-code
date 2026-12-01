@@ -83,6 +83,10 @@ pub struct ModelDto {
     /// 是否要求历史助手消息逐条回传推理内容。
     pub requires_reasoning_content_on_assistant_messages: bool,
     /// 关闭思考时的线上写法。
+    ///
+    /// 旧后台回执不带这一项：缺失时按协议默认，不能因为升级了桌面端就把一份
+    /// 合法的配置读成结构错误。
+    #[serde(default)]
     pub thinking_off_wire: axon_config::ThinkingOffWire,
 }
 

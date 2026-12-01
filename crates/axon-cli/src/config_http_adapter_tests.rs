@@ -377,6 +377,7 @@ fn read_projects_providers_and_models_from_the_loaded_config() {
         name: "fixture-model".to_owned(),
         id: "fixture-model-id".to_owned(),
         provider: "fixture".to_owned(),
+        thinking_off_wire: axon_config::ThinkingOffWire::ThinkingType,
         ..axon_config::ModelConfig::default()
     });
     // 有模型目录时两个模型槽位必须指向已配置模型，否则配置校验不通过。
@@ -398,6 +399,10 @@ fn read_projects_providers_and_models_from_the_loaded_config() {
 
     let models = payload["models"].as_array().expect("模型是数组");
     assert_eq!(models.len(), 1);
+    assert_eq!(
+        models[0]["thinking_off_wire"], "thinking_type",
+        "关闭思考写法必须原样投影给桌面端，否则界面读回默认值后会把它覆盖掉"
+    );
     let mut model_keys = models[0]
         .as_object()
         .expect("模型条目是对象")
@@ -417,6 +422,7 @@ fn read_projects_providers_and_models_from_the_loaded_config() {
             "requires_reasoning_content_on_assistant_messages",
             "supports_embedding",
             "supports_vision",
+            "thinking_off_wire",
         ],
         "模型字段必须与桌面端 ModelDto 逐字一致"
     );

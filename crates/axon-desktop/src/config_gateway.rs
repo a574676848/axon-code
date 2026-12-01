@@ -531,4 +531,52 @@ mod tests {
             "http://127.0.0.1:3143/api/v1/config"
         );
     }
+
+    #[test]
+    fn config_receipt_without_new_model_fields_decodes_with_defaults() {
+        /*
+         * 后台先于桌面端升级过的反向情形：旧后台的回执不带新字段，桌面端不能把
+         * 一份合法配置读成结构错误。这里用真序列化产物摘掉字段来复现，顺带锁定
+         * 「发出去的回执一定带这一项」。
+         */
+        let model = crate::ipc::ModelDto {
+            name: "doubao".to_string(),
+            id: "doubao-seed".to_string(),
+            provider: "ark".to_string(),
+            context_window: 262144,
+            max_output_tokens: Some(8192),
+            supports_vision: true,
+            supports_embedding: false,
+            embedding_dimension: 0,
+            requires_reasoning_content_on_assistant_messages: false,
+            thinking_off_wire: axon_config::ThinkingOffWire::ThinkingType,
+        };
+        let mut receipt = serde_json::to_value(crate::ipc::ConfigReadResponse {
+            flat_values: Default::default(),
+            toml_content: String::new(),
+            env_vars: Vec::new(),
+            specs: Vec::new(),
+            config_path: String::new(),
+            providers: Vec::new(),
+            models: vec![model],
+            provider_protocols: Vec::new(),
+            provider_wire_transports: Vec::new(),
+        })
+        .unwrap();
+        assert!(
+            receipt["models"][0].get("thinking_off_wire").is_some(),
+            "序列化必须带出关闭思考写法，界面才能回读"
+        );
+        receipt["models"][0]
+            .as_object_mut()
+            .expect("模型条目是对象")
+            .remove("thinking_off_wire");
+
+        let decoded: crate::ipc::ConfigReadResponse = super::decode(receipt).unwrap();
+        assert_eq!(
+            decoded.models[0].thinking_off_wire,
+            axon_config::ThinkingOffWire::ProtocolDefault,
+            "旧回执缺字段时必须回落到协议默认，而不是报结构错误"
+        );
+    }
 }
