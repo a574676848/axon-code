@@ -33,6 +33,10 @@ export interface FailureReport {
 /** 面向用户的标题：按错误码给一句人话，认不出时按类别回落，最后才用通用标题。 */
 export function failureHeadline(report: FailureReport): string {
   const code = report.code.toLowerCase();
+  // 上游按调用方所在地拒绝服务：真机样本是 Gemini 经中转渠道回的
+  // `User location is not supported for the API use.`（status: FAILED_PRECONDITION）。
+  // 这类失败与请求内容无关，改渠道或换模型才过得去，因此单独给一句结论。
+  if (LOCATION_BLOCKED.test(report.reason)) return '该渠道不支持当前地区';
   // 协议与参数类：请求本身没被接受，改协议字段或参数才过得去。
   if (code === 'unknown_field' || code === 'unrecognized_field') return '请求字段不被供应商接受';
   if (code === 'invalid_parameter' || code === 'invalid_request_error') return '请求未被供应商接受';
@@ -59,6 +63,9 @@ export function failureHeadline(report: FailureReport): string {
 
 /** 供应商直接回的 `{code, message, data, traceId}` 信封。 */
 const PROVIDER_ENVELOPE_KEYS = ['code', 'message'];
+
+/** 上游按地区拒绝服务的文案特征；各家中转渠道都原样透传这句英文。 */
+const LOCATION_BLOCKED = /location is not supported|unsupported (?:country|region)|not available in your (?:country|region)/i;
 
 /**
  * 从供应商错误信封解读失败；不是信封时返回 null。

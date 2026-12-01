@@ -26,6 +26,7 @@ import type { ConversationMcp } from '../../conversation/useConversationMcp';
 import { changedFilesOf, workingLineOf } from '../../conversation/transcript';
 import type { SessionRuntimeFacts } from '../../conversation/runtimeFacts';
 import {
+  effectiveSessionModelHint,
   resolveConfig,
   resolveEffectiveModel,
   type ResolvedConfig,
@@ -147,7 +148,7 @@ export const ConversationView: React.FC<ConversationViewProps> = ({
     config,
     fixedModel ?? null,
     explicitModel,
-    conversation.sessionModel,
+    effectiveSessionModelHint(conversation.working, conversation.sessionModel),
   );
   /*
    * 会话级读数：上下文快照与运行态证据都只经网关读，头部与换窗进度行读同一份快照。

@@ -158,6 +158,20 @@ export interface EffectiveModel {
 }
 
 /**
+ * 输入坞该拿哪份会话模型当作生效模型。
+ *
+ * 只有会话仍在运行（这一轮还没收口）时，上一轮的模型才是下一轮的模型；已经收口的
+ * 会话不会再沿用历史模型，运行侧按配置默认模型起步，界面必须与它同一口径，否则会
+ * 出现「输入坞写着 A、实际跑 B」。
+ */
+export function effectiveSessionModelHint(
+  working: boolean,
+  sessionModel: SessionEffectiveModel | null,
+): SessionEffectiveModel | null {
+  return working ? sessionModel : null;
+}
+
+/**
  * 解析这次会话真正生效的模型与上下文窗口。
  *
  * 顺序与运行侧一致：目标固定模型 → 本会话显式选择 → 本会话真实运行面 → 配置默认。

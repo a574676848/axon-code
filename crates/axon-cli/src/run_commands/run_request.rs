@@ -12,7 +12,9 @@ use axon_agent_runtime::{
     validate_agent_run_provider_protocol,
 };
 use axon_client_identity::ClientChannel;
-use axon_config::{AxonConfig, ChannelBalancerConfig, ModelConfig, ProviderConfig};
+use axon_config::{
+    AxonConfig, ChannelBalancerConfig, ModelConfig, ProviderConfig, REASONING_EFFORT_VALUES,
+};
 use axon_domain::{DisclosurePolicy, ModelProfileId, PermissionSnapshotId, QuotedMessageContext};
 use axon_session_runtime::TurnPerformanceRecorder;
 
@@ -271,46 +273,43 @@ fn resumed_command(
         return Ok(command.clone());
     };
     let mut effective = command.clone();
-    // 显式 --model 永远最高优先；未指定时沿用会话记录的模型，
-    // 只有该模型已从配置移除才回退 agent.default_model。
+    // 只有「会话仍在运行」才沿用上一轮的选择：这时这一轮是同一段对话的续写。
+    // 会话已结束（完成、中断、失败）就从配置重新起步，不继承一段已收尾对话的模型。
+    if !previous.facts.running {
+        return Ok(effective);
+    }
+    // 显式 --model 永远最高优先；未指定时沿用最近一轮的模型**名称**，按名称在启用
+    // 模型里找回同一条路由。名称不在配置里（改名或停用）时什么都不做，落回
+    // `agent.default_model`。
     if effective.model.is_none()
-        && let Some(model) = resumed_session_model(config, &previous.facts)
+        && let Some(name) = previous.facts.model_name.as_deref()
+        && resumed_model_is_available(config, name)
     {
-        effective.model = Some(model.name.clone());
+        effective.model = Some(name.to_owned());
+    }
+    // 思考强度同一套生命周期：本轮显式优先，其次沿用最近一轮，最后才是配置项。
+    // 记录里的强度必须仍是当前合法取值，否则视为没有记录。
+    if effective.reasoning_effort.is_none()
+        && let Some(effort) = previous
+            .facts
+            .reasoning_effort
+            .as_deref()
+            .filter(|effort| REASONING_EFFORT_VALUES.contains(effort))
+    {
+        effective.reasoning_effort = Some(effort.to_owned());
     }
     Ok(effective)
 }
 
-/// 恢复历史会话时应当沿用的模型。
+/// 运行中的会话能否沿用这条模型：只按**名称**在启用模型里找同一路由键。
 ///
-/// 优先级：同 Provider + 同别名（用户当初选的那条）> 同 Provider + 同 upstream
-/// model.id > 仅同 upstream model.id。同一 (provider, id) 在配置里可能对应多个
-/// 别名，只有按记录里的别名命中，才能还原用户当初选中的那一组参数。
-/// 返回 `None` 表示会话模型在配置内已不存在，调用方回退 `agent.default_model`。
-fn resumed_session_model<'a>(
-    config: &'a AxonConfig,
-    record: &run_thread_store::ResumedSessionFacts,
-) -> Option<&'a ModelConfig> {
-    let mut best: Option<(u8, &'a ModelConfig)> = None;
-    for model in config
+/// 同一名称可能挂多个渠道，找回名称就够了，具体走哪一家交给渠道均衡重新决定；
+/// 停用供应商下的同名模型不算可用，否则会把一段对话续到一个路由不到的名字上。
+fn resumed_model_is_available(config: &AxonConfig, name: &str) -> bool {
+    config
         .models
         .iter()
-        .filter(|model| config.model_is_enabled(model))
-    {
-        if model.id != record.model {
-            continue;
-        }
-        let score = u8::from(model.provider == record.provider) * 2
-            + u8::from(record.model_name.as_deref() == Some(model.name.as_str()));
-        let better = match best {
-            Some((current, _)) => score > current,
-            None => true,
-        };
-        if better {
-            best = Some((score, model));
-        }
-    }
-    best.map(|(_, model)| model)
+        .any(|model| model.name == name && config.model_is_enabled(model))
 }
 
 #[cfg(test)]

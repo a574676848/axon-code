@@ -31,30 +31,41 @@ use resume_repair::number_unnumbered_turns;
 /// 目标态下模型可见历史只有一份：`data/sessions/threads/*.jsonl`。恢复时先定位
 /// thread，再从它的 settings 与最近一轮 metadata 还原 provider、模型、cwd 与父会话，
 /// 不再从第二个数据库副本反推。
+///
+/// 模型与思考强度只服务「会话仍在运行」这一种情形：沿用最近一轮的选择，不读第一轮
+/// 写死的 settings，也不做旧轮次的兼容推断；最近一轮已收口或没有记录时，调用方落回
+/// 配置项。
 #[derive(Debug, Clone)]
 pub(super) struct ResumedSessionFacts {
     /// 这段对话所属的运行窗口（Thread 线程标识）。
     pub(super) thread_id: String,
     pub(super) parent_session_id: Option<String>,
     pub(super) cwd: Option<String>,
-    pub(super) provider: String,
-    pub(super) model: String,
+    /// 最近一轮是否仍在运行；只有运行中才沿用上一轮的模型与强度。
+    pub(super) running: bool,
+    /// 最近一轮用户选中的模型名称（路由键），不是上游 id。
     pub(super) model_name: Option<String>,
+    /// 最近一轮使用的思考强度。
+    pub(super) reasoning_effort: Option<String>,
 }
 
 impl ResumedSessionFacts {
     fn from_detail(detail: &ThreadDetail) -> Self {
-        let settings = &detail.thread.settings;
-        let model_name = detail.turns.iter().rev().find_map(|turn| {
-            turn_metadata(&turn.token_usage_json).and_then(|metadata| metadata.model_name)
-        });
+        let latest = detail.turns.last();
+        // 「仍在运行」只看最近一轮的状态：它已收口就说明这一段对话结束了，新的一轮
+        // 该按配置走，而不是继承一段已经结束的对话的选择。
+        let running = latest.is_some_and(|turn| turn.status == TurnStatus::Active);
+        // 只读最近一轮的 metadata：旧轮次缺字段时宁可落回配置，也不回溯历史推断。
+        let metadata = latest.and_then(|turn| turn_metadata(&turn.token_usage_json));
         Self {
             thread_id: detail.thread.thread_id.clone(),
             parent_session_id: detail.thread.parent_thread_id.clone(),
-            cwd: Some(settings.cwd.clone()).filter(|cwd| !cwd.trim().is_empty()),
-            provider: settings.provider.clone(),
-            model: settings.model.clone(),
-            model_name,
+            cwd: Some(detail.thread.settings.cwd.clone()).filter(|cwd| !cwd.trim().is_empty()),
+            running,
+            model_name: metadata
+                .as_ref()
+                .and_then(|metadata| metadata.model_name.clone()),
+            reasoning_effort: metadata.and_then(|metadata| metadata.reasoning_effort),
         }
     }
 }

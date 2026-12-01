@@ -487,6 +487,16 @@ fn attachments_roundtrip_sqlite_thread_jsonl_and_resume_history() {
 }
 
 #[test]
+fn resumed_facts_continue_choices_only_while_latest_turn_is_active() {
+    let mut detail = thread_detail_from_records(&[session_record("继续", "完成", 1)]).unwrap();
+    detail.turns[0].status = TurnStatus::Active;
+    let running = ResumedSessionFacts::from_detail(&detail);
+    assert!(running.running && running.model_name.as_deref() == Some("model-a"));
+    detail.turns[0].status = TurnStatus::Completed;
+    assert!(!ResumedSessionFacts::from_detail(&detail).running);
+}
+
+#[test]
 fn stale_active_turn_is_recovered_before_mirroring_next_run() {
     let root = temp_root("stale-active-recovery");
     std::fs::create_dir_all(&root).unwrap();

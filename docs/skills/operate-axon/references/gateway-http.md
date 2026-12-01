@@ -70,8 +70,8 @@ Authorization: Bearer <token>
 - `sessionId` 可省略；给出时表示这一轮落进该已登记会话，其归属必须与 `workspaceId` 一致。桌面工作台提交时携带当前打开的会话；省略时服务端按 `workspaceId` 新建一条主会话；外部 webhook 两者都不给，落到服务端固定会话。
 - `client` 可省略；给出时表示按下发送的一端（`cli`、`desktop`、`tui`、`cron`、`webhook` 或自定入口名）。省略时按 `sourceChannel` 标注：会话历史逐轮显示的就是这个值，因此第三方 webhook 的事件显示为它自己的渠道名，不会冒充桌面或 CLI。
 - `localFiles` 为本地附件的绝对路径数组，可省略；单条事件最多 15 个，每个路径必须是真实存在的文件。超限或路径不可读时整条事件被拒（`403 event_rejected`，`reason` 分别为 `attachments_too_many` 与 `attachment_unreadable`）。
-- `model` 可省略；给出时表示这一轮显式使用该模型（引用已配置模型的 `name` 或 `id`）。它优先于会话记录的模型与 `agent.default_model`，空白值按未指定处理。桌面工作台在输入坞改过模型时才填它。
-- `reasoningEffort` 可省略；给出时表示这一轮显式使用该思考强度（`none`、`minimal`、`low`、`medium`、`high`、`xhigh`、`max`），优先于 `agent.reasoning_effort`，空白值按未指定处理。它与 `model` 同源同生命周期：只作用于该轮，不写回配置，桌面工作台与 TUI 在会话内改过档位时才填它。
+- `model` 可省略；给出时表示这一轮显式使用该模型（引用已配置模型的 `name` 或 `id`）。它优先于「运行中会话最近一轮的模型」与 `agent.default_model`，空白值按未指定处理。桌面工作台在输入坞改过模型时才填它。
+- `reasoningEffort` 可省略；给出时表示这一轮显式使用该思考强度（`none`、`minimal`、`low`、`medium`、`high`、`xhigh`、`max`），优先于「运行中会话最近一轮的强度」与 `agent.reasoning_effort`，空白值按未指定处理。它与 `model` 同源同生命周期：只作用于该轮，不写回配置，桌面工作台与 TUI 在会话内改过档位时才填它。
 - `sourceChannel` 为 `desktop` 时提交方同时给出显式 `workspaceId`。
 
 ### provider 路由的前置条件

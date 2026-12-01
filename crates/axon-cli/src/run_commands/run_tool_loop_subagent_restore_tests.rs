@@ -112,9 +112,9 @@ fn prepared_session(session_id: &str) -> PreparedRunSession {
             thread_id: record.thread_id.clone(),
             parent_session_id: record.parent_session_id.clone(),
             cwd: record.cwd.clone(),
-            provider: record.provider.clone(),
-            model: record.model.clone(),
+            running: false,
             model_name: record.model_name.clone(),
+            reasoning_effort: None,
         },
         model_history_json: "[]".to_owned(),
     }

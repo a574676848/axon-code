@@ -115,3 +115,34 @@ test('错误码到标题的映射覆盖各家族，认不出时回落到通用�
     assert.equal(headline('model_not_found'), '模型不可用');
     assert.equal(headline('weird_code'), '本轮执行未完成');
 });
+
+test('上游按地区拒绝服务时给中文结论，而不是让英文原文当标题', () => {
+    // 真机样本：Gemini 经中转渠道回的 400，code 是通用失败码，只有 message 有信息。
+    const report = parseFailureReport(
+        '本轮执行未完成：{"category":"provider_transport","code":"runtime_failed","redactedMessage":"User location is not supported for the API use.","httpStatus":400,"retryable":false}',
+    );
+    assert.ok(report !== null);
+    assert.equal(report.code, 'runtime_failed');
+    assert.equal(failureHeadline(report), '该渠道不支持当前地区');
+
+    // 同义文案与其它写法也认，避免换个中转渠道就退回英文标题。
+    for (const reason of [
+        'The model is not available in your country.',
+        'unsupported region',
+    ]) {
+        assert.equal(
+            failureHeadline({
+                reason,
+                category: 'provider_transport',
+                code: 'runtime_failed',
+                provider: 'cpa',
+                model: 'gemini-4-neon-xhigh',
+                httpStatus: 400,
+                retryable: false,
+                raw: '',
+            }),
+            '该渠道不支持当前地区',
+            reason,
+        );
+    }
+});

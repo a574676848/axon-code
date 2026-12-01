@@ -1,7 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { KEY_DEFAULT_MODEL, modelLabelFor, resolveConfig, resolveEffectiveModel } from '../src/conversation/viewConfig.ts';
+import {
+    KEY_DEFAULT_MODEL,
+    effectiveSessionModelHint,
+    modelLabelFor,
+    resolveConfig,
+    resolveEffectiveModel,
+} from '../src/conversation/viewConfig.ts';
 
 /*
  * 配置投影的口径：输入坞读展示名，上下文窗口与展示名按目录映射。
@@ -100,6 +106,14 @@ test('没有会话事实时，生效模型与窗口都取配置默认值', () =>
     const effective = resolveEffectiveModel(resolved, null, null, null);
     assert.equal(effective.label, 'deepseek-v4.1-flash');
     assert.equal(effective.contextWindow, 262_144);
+});
+
+test('已收口的会话不再把历史模型当作生效模型，界面与运行侧同一口径', () => {
+    const session = { provider: 'cpa', model: 'gemini-4-neon-xhigh', name: 'gemini-4-neon' };
+    // 运行中：上一轮的模型就是这一轮的模型。
+    assert.deepEqual(effectiveSessionModelHint(true, session), session);
+    // 已收口：不再沿用历史模型，交给配置默认值，否则输入坞会写着历史模型。
+    assert.equal(effectiveSessionModelHint(false, session), null);
 });
 
 /* 同一 upstream 模型在配置里挂两个别名：只按 provider 与 id 取第一条会显示错模型。 */

@@ -118,7 +118,7 @@ axon upgrade [--manifest-url <url>] [--download] [--apply] [--rollback] [--outpu
 
 - `axon debug session repair` 修复存量事件日志：`--reorder` 按序号重排（INV-1 的存量入口），`--attribute` 按派发 join 给子代理会话里没有归属的帧补写归属（INV-4 的存量入口）。两个能力一次只能选一个；默认只出清单（等价 `--dry-run`），执行必须显式 `--apply`。执行前先在同目录写带时间戳的备份，重写是原子替换；日志在读取之后被追加过则本轮放弃、原文件不动。重复执行幂等。
 - `axon doctor --check` 可取 `invariants`（三条不变式一起）、`inv-2`（结论状态必须带终态类别）、`inv-7a`（`recovering` 会话必须有在途工作项）、`inv-7b`（`recovering` 不允许超时停留）。守护进程未运行或运行态库未建时这三项如实报「无法检查」，不是零行通过。
-- 接续既有会话（`--continue`、`--session` 或同一会话的后续 turn）且未传 `--model` 时，本轮沿用该会话记录的模型；只有该模型在配置内已不存在（`[[models]]` 条目被移除或所属 Provider 停用）才回退 `agent.default_model`。TUI `/model` 的显式选择随该轮下传，优先于会话模型。
+- 接续既有会话（`--continue`、`--session` 或同一会话的后续 turn）且未传 `--model` 时：只有会话仍在运行（上一轮还没收口）才沿用最近一轮的模型与思考强度，模型按**名称**匹配启用模型，同名的多条渠道交给渠道均衡重新选择；会话已完成、中断或失败后再继续，一律从 `agent.default_model` 与 `agent.reasoning_effort` 起步。本轮显式 `--model` 与 `--reasoning-effort` 永远最高优先，TUI `/model`、`/think` 的选择随该轮下传。
 - `axon debug channel-metrics` 查询已持久化的渠道性能、缓存与连接指标。`--since-hours` 默认读取最近 24 小时，设置为 `0` 取消时间过滤；可用 `--model`、`--provider` 过滤，`--limit` 控制最多输出的渠道数。只有启用 `channel_balancer.telemetry_persistence_enabled` 后，运行遥测才会写入 `~/.axon/data/channel-metrics`。
 - 修改配置、删除会话、执行 Cron、生成图片、升级或写入 Memory 前，先确认目标和副作用，并在完成后读取回执或 status。
 - 命令帮助中出现的 provider、传输、存储或后台行为属于配置和系统细节；Agent 只按命令帮助提供的当前参数执行，不自行构造隐藏设置。
