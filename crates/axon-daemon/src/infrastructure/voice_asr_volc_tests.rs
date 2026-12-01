@@ -14,8 +14,9 @@ use super::super::voice_tts_volc::{
     DEFAULT_TTS_ENDPOINT, DEFAULT_TTS_RESOURCE_ID, DEFAULT_TTS_SPEAKER, VolcTtsConfig, synth_wav,
 };
 use super::{
-    COMPRESSION_GZIP, COMPRESSION_NONE, FLAG_LAST_WITH_SEQ, FLAG_POSITIVE_SEQ, MT_SERVER_RESPONSE,
-    SERIALIZATION_JSON, VolcAsrConfig, audio_frame, gzip, header, utterance_span,
+    COMPRESSION_GZIP, COMPRESSION_NONE, FLAG_LAST_WITH_SEQ, FLAG_POSITIVE_SEQ, MT_SERVER_ERROR,
+    MT_SERVER_RESPONSE, SERIALIZATION_JSON, VolcAsrConfig, audio_frame, gzip, header,
+    utterance_span,
 };
 
 #[test]
@@ -325,4 +326,74 @@ fn audio_after_utterance_end_opens_fresh_connection_instead_of_reusing_finalized
         "UtteranceEnd 后立即上行必须新建第 2 条连接，而非向已结单 socket 复发首帧"
     );
     transport.shutdown();
+}
+
+fn idle_transport(has_uncommitted_audio: bool) -> super::VolcAsrTransport {
+    super::VolcAsrTransport {
+        runtime: tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap(),
+        config: VolcAsrConfig::new("wss://example.invalid/asr", "k", "r", "m", "zh"),
+        socket: None,
+        pending: std::collections::VecDeque::new(),
+        next_seq: 2,
+        next_utterance_seq: 2,
+        pending_stop_seq: None,
+        committed_utterances: 1,
+        last_partial: String::new(),
+        has_uncommitted_audio,
+        frame_buf: Vec::new(),
+        language: "zh".to_owned(),
+        request_open: true,
+        socket_finalized: false,
+        closed: false,
+    }
+}
+
+fn server_error_frame(code: u32, message: &str) -> Vec<u8> {
+    let mut frame = header(MT_SERVER_ERROR, 0, SERIALIZATION_JSON, COMPRESSION_NONE);
+    frame.extend_from_slice(&code.to_be_bytes());
+    frame.extend_from_slice(&(message.len() as u32).to_be_bytes());
+    frame.extend_from_slice(message.as_bytes());
+    frame
+}
+
+#[test]
+fn idle_wait_packet_timeout_retires_connection_without_failing_the_session() {
+    // 助手思考与播报期间客户端不上行麦克风，服务端等包超时是正常静默间隙。
+    let mut transport = idle_transport(false);
+    let parsed = transport
+        .parse_server(&server_error_frame(
+            45_000_081,
+            "waiting next packet timeout",
+        ))
+        .expect("解析不应失败");
+    assert!(parsed.is_none(), "静默间隙的等包超时不得上报为会话错误");
+    assert!(!transport.request_open, "连接必须退役，下一句开口时重连");
+    assert!(!transport.closed, "传输本身仍可继续服务下一句");
+}
+
+#[test]
+fn wait_packet_timeout_during_speech_and_other_server_errors_stay_fatal() {
+    let mut speaking = idle_transport(true);
+    let parsed = speaking
+        .parse_server(&server_error_frame(
+            45_000_081,
+            "waiting next packet timeout",
+        ))
+        .expect("解析不应失败");
+    assert!(
+        matches!(&parsed, Some(Frame::Control(Control::Error(error))) if error.code == "asr_45000081"),
+        "说话中途断流必须如实上报：{parsed:?}"
+    );
+
+    let mut denied = idle_transport(false);
+    let parsed = denied
+        .parse_server(&server_error_frame(45_000_001, "invalid params"))
+        .expect("解析不应失败");
+    assert!(
+        matches!(&parsed, Some(Frame::Control(Control::Error(error))) if error.code == "asr_45000001"),
+        "其他服务端错误不得被吞掉：{parsed:?}"
+    );
 }

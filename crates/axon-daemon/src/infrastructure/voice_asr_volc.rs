@@ -52,6 +52,8 @@ const WS_CLOSE_TIMEOUT: Duration = Duration::from_millis(800);
 const DEFAULT_END_WINDOW_MS: u32 = 800;
 /// 首帧占用的序号；音频从它加一开始。
 const FIRST_AUDIO_SEQ: i32 = 2;
+/// 服务端「等待音频包超时」错误码：连接空闲（客户端在播报期间不上行）时由服务端主动给出。
+const ASR_WAIT_PACKET_TIMEOUT_CODE: u32 = 45_000_081;
 
 /// 附加头：凭据。
 const HEADER_API_KEY: HeaderName = HeaderName::from_static("x-api-key");
@@ -374,7 +376,14 @@ impl VolcAsrTransport {
         }
         if message_type == MT_SERVER_ERROR {
             let (code, _message) = read_error(bytes, offset, compression);
+            let idle_wait_timeout =
+                code == ASR_WAIT_PACKET_TIMEOUT_CODE && !self.has_uncommitted_audio;
             self.retire_socket();
+            if idle_wait_timeout {
+                // 轮到助手思考或播报时客户端不上行麦克风，服务端等包超时属于正常静默间隙：
+                // 退役连接，下一句开口时按需重连，不得把整个语音会话判死。
+                return Ok(None);
+            }
             return Ok(Some(Frame::Control(Control::Error(ErrorMsg {
                 code: format!("asr_{code}"),
                 stage: "listening".to_owned(),
