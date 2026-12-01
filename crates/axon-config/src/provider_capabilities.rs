@@ -20,6 +20,39 @@ pub enum ThinkingOffWire {
     ThinkingType,
 }
 
+impl ThinkingOffWire {
+    /// 配置、CLI 与桌面端共用的取值并集；顺序即选择菜单的顺序。
+    pub const VALUES: &'static [&'static str] = &["protocol_default", "thinking_type"];
+
+    /// 解析取值；未知取值返回 `None`。
+    #[must_use]
+    pub fn from_code(code: &str) -> Option<Self> {
+        match code.trim() {
+            "protocol_default" => Some(Self::ProtocolDefault),
+            "thinking_type" => Some(Self::ThinkingType),
+            _ => None,
+        }
+    }
+
+    /// 稳定取值，用于写回 TOML 与 CLI 参数。
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::ProtocolDefault => "protocol_default",
+            Self::ThinkingType => "thinking_type",
+        }
+    }
+
+    /// 终端（CLI 参数说明与 setup TUI 页）使用的中文名。
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::ProtocolDefault => "按协议默认",
+            Self::ThinkingType => "下发 thinking 关闭字段",
+        }
+    }
+}
+
 /// Provider 请求历史与缓存能力。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ProviderCapabilities {

@@ -1,4 +1,5 @@
 import type { SessionUsageTotals } from './conversation/sessionUsage';
+import type { ModelItem } from './modelTypes';
 
 export type ConfigValueKind = 'bool' | 'unsigned' | 'string' | 'string_list';
 
@@ -27,21 +28,8 @@ export interface ProviderItem {
   weight: number;
 }
 
-/** 模型条目。 */
-export interface ModelItem {
-  name: string;
-  id: string;
-  provider: string;
-  context_window: number;
-  max_output_tokens?: number;
-  supports_vision: boolean;
-  /** 是否支持向量检索。 */
-  supports_embedding: boolean;
-  /** 向量维度；仅 supports_embedding 为 true 时有效。 */
-  embedding_dimension: number;
-  /** 是否要求历史助手消息逐条回传推理内容。 */
-  requires_reasoning_content_on_assistant_messages: boolean;
-}
+/** 模型目录与关闭思考写法的类型放在独立模块，这里统一再导出。 */
+export * from './modelTypes';
 
 /** 车道（等同通用工作台的会话）。 */
 export interface SessionItem {
@@ -118,35 +106,6 @@ export interface ProviderInput {
   wire_transport: string;
   priority: number;
   weight: number;
-}
-
-/** 模型写入入参。 */
-export interface ModelInput {
-  name: string;
-  id: string;
-  provider: string;
-  context_window: number;
-  max_output_tokens?: number;
-  supports_vision: boolean;
-  /** 是否支持向量检索。 */
-  supports_embedding: boolean;
-  embedding_dimension: number;
-  /** 是否要求历史助手消息逐条回传推理内容。 */
-  requires_reasoning_content_on_assistant_messages: boolean;
-}
-
-/** 从上游探测到的候选模型。 */
-export interface DiscoveredModel {
-  id: string;
-  name?: string;
-  context_window?: number;
-  max_output_tokens?: number;
-}
-
-/** 模型列表探测结果。 */
-export interface DiscoverModelsResult {
-  endpoint: string;
-  models: DiscoveredModel[];
 }
 
 /** 顶层导航目标。 */

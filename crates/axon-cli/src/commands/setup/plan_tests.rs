@@ -184,3 +184,108 @@ fn selected_model_updates_agent_slots_only_after_plan_commit() {
     assert_eq!(plan.candidate_config.agent.default_model, "second");
     assert_eq!(plan.candidate_config.agent.fast_model, "second");
 }
+
+fn setup_command_with(args: &[&str]) -> SetupCommand {
+    let mut argv = vec!["axon", "setup"];
+    argv.extend_from_slice(args);
+    let cli = AxonCli::parse_from_args(argv);
+    let Some(crate::AxonCommand::Setup(command)) = cli.command else {
+        panic!("未解析到 setup 命令");
+    };
+    command
+}
+
+fn config_with_one_model() -> AxonConfig {
+    let mut config = AxonConfig::default();
+    config.providers.push(ProviderConfig::new(
+        "ark",
+        "openai-chatcompletions",
+        "https://ark.example.test/v1",
+    ));
+    config.models.push(ModelConfig {
+        name: "doubao".to_owned(),
+        id: "doubao-seed".to_owned(),
+        provider: "ark".to_owned(),
+        ..ModelConfig::default()
+    });
+    config
+}
+
+#[test]
+fn thinking_off_wire_flag_writes_and_clears_the_model_entry() {
+    let config = config_with_one_model();
+    let command = setup_command_with(&[
+        "--non-interactive",
+        "--model",
+        "doubao-seed",
+        "--thinking-off-wire",
+        "thinking-type",
+    ]);
+    let plan = build_setup_plan(
+        &command,
+        &AgentSetupConfig::default(),
+        &InteractiveSetupInput::default(),
+        &config,
+    )
+    .unwrap();
+    let model = plan
+        .candidate_config
+        .models
+        .iter()
+        .find(|model| model.id == "doubao-seed")
+        .expect("模型仍在配置里");
+    assert_eq!(
+        model.thinking_off_wire,
+        axon_config::ThinkingOffWire::ThinkingType
+    );
+
+    let clearing = setup_command_with(&[
+        "--non-interactive",
+        "--model",
+        "doubao-seed",
+        "--clear-thinking-off-wire",
+    ]);
+    let plan = build_setup_plan(
+        &clearing,
+        &AgentSetupConfig::default(),
+        &InteractiveSetupInput::default(),
+        &plan.candidate_config,
+    )
+    .unwrap();
+    let model = plan
+        .candidate_config
+        .models
+        .iter()
+        .find(|model| model.id == "doubao-seed")
+        .expect("模型仍在配置里");
+    assert_eq!(
+        model.thinking_off_wire,
+        axon_config::ThinkingOffWire::ProtocolDefault
+    );
+}
+
+#[test]
+fn agent_config_rejects_unknown_thinking_off_wire() {
+    let config = config_with_one_model();
+    let agent_config = AgentSetupConfig {
+        thinking_off_wire: Some("thinking-disabled".to_owned()),
+        ..AgentSetupConfig::default()
+    };
+    let error = match build_setup_plan(
+        &setup_command_with(&["--non-interactive"]),
+        &agent_config,
+        &InteractiveSetupInput::default(),
+        &config,
+    ) {
+        Ok(_) => panic!("非法 thinking_off_wire 必须被拒绝"),
+        Err(error) => error,
+    };
+    assert!(
+        error.contains("thinking_off_wire"),
+        "错误应点名字段: {error}"
+    );
+    assert!(
+        error.contains("thinking_type"),
+        "错误应列出合法取值: {error}"
+    );
+}

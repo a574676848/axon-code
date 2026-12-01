@@ -37,6 +37,8 @@ pub(crate) struct InteractiveSetupInput {
     pub model: Option<String>,
     pub model_name: Option<String>,
     pub model_provider: Option<String>,
+    /// 关闭思考时的线上写法取值。
+    pub thinking_off_wire: Option<String>,
     pub agent_reasoning_effort: Option<String>,
     pub context_window: Option<u64>,
     pub max_output_tokens: Option<u64>,
@@ -49,6 +51,7 @@ pub(crate) struct InteractiveSetupInput {
     pub clear_api_key: bool,
     pub clear_reasoning_effort: bool,
     pub clear_max_output_tokens: bool,
+    pub clear_thinking_off_wire: bool,
     pub configure_provider: Option<bool>,
     pub configure_model: Option<bool>,
     pub reset_provider: Option<String>,
@@ -66,6 +69,8 @@ pub(super) struct ModelInteractiveInput {
     pub(super) model: Option<String>,
     pub(super) model_name: Option<String>,
     pub(super) model_provider: Option<String>,
+    /// 关闭思考时的线上写法取值（`protocol_default` / `thinking_type`）。
+    pub(super) thinking_off_wire: Option<String>,
     pub(super) agent_reasoning_effort: Option<String>,
     pub(super) context_window: Option<u64>,
     pub(super) max_output_tokens: Option<u64>,
@@ -74,6 +79,7 @@ pub(super) struct ModelInteractiveInput {
     pub(super) embedding_dimension: Option<usize>,
     pub(super) clear_reasoning_effort: bool,
     pub(super) clear_max_output_tokens: bool,
+    pub(super) clear_thinking_off_wire: bool,
     pub(super) configure_model: bool,
 }
 
@@ -212,6 +218,7 @@ pub(crate) fn collect_interactive_setup_input(
         model: model.model,
         model_name: model.model_name,
         model_provider: model.model_provider,
+        thinking_off_wire: model.thinking_off_wire,
         agent_reasoning_effort: model.agent_reasoning_effort,
         context_window: model.context_window,
         max_output_tokens: model.max_output_tokens,
@@ -224,6 +231,7 @@ pub(crate) fn collect_interactive_setup_input(
         clear_api_key: provider.clear_api_key,
         clear_reasoning_effort: model.clear_reasoning_effort,
         clear_max_output_tokens: model.clear_max_output_tokens,
+        clear_thinking_off_wire: model.clear_thinking_off_wire,
         configure_provider: provider.configure_provider.then_some(true),
         configure_model: model.configure_model.then_some(true),
         reset_provider: reset_actions.reset_provider,

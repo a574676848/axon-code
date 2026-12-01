@@ -76,6 +76,7 @@ export const EMPTY_MODEL: Omit<ModelInput, 'provider'> = {
   supports_embedding: false,
   embedding_dimension: 0,
   requires_reasoning_content_on_assistant_messages: false,
+  thinking_off_wire: 'protocol_default',
 };
 
 /*

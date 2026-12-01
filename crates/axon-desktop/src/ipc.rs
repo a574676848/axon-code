@@ -82,6 +82,8 @@ pub struct ModelDto {
     pub embedding_dimension: usize,
     /// 是否要求历史助手消息逐条回传推理内容。
     pub requires_reasoning_content_on_assistant_messages: bool,
+    /// 关闭思考时的线上写法。
+    pub thinking_off_wire: axon_config::ThinkingOffWire,
 }
 
 /// 配置读取响应。
@@ -247,6 +249,7 @@ pub fn execute_config_read_at(config_path: &Path) -> Result<ConfigReadResponse, 
             embedding_dimension: m.embedding_dimension,
             requires_reasoning_content_on_assistant_messages: m
                 .requires_reasoning_content_on_assistant_messages,
+            thinking_off_wire: m.thinking_off_wire,
         })
         .collect();
 

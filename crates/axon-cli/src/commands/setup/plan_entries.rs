@@ -108,6 +108,14 @@ pub(crate) fn collect_explicit_entries(
             false,
             interactive_input.model_provider.as_deref(),
         ),
+        model_thinking_off_wire: merge_string_entry(
+            cmd.thinking_off_wire
+                .map(|value| value.to_config().as_str()),
+            cmd.clear_thinking_off_wire || interactive_input.clear_thinking_off_wire,
+            agent_cfg.thinking_off_wire.as_deref(),
+            agent_cfg.is_clear_field("thinkingOffWire"),
+            interactive_input.thinking_off_wire.as_deref(),
+        ),
         agent_reasoning_effort: merge_string_entry(
             cmd.reasoning_effort.as_deref(),
             cmd.clear_reasoning_effort || interactive_input.clear_reasoning_effort,

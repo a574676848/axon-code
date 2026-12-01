@@ -24,6 +24,7 @@ pub(crate) enum SetupClearField {
     MaxOutputTokens,
     ReasoningEffort,
     ApiKey,
+    ThinkingOffWire,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -39,6 +40,8 @@ pub(crate) struct AgentSetupConfig {
     pub provider_weight: Option<u32>,
     pub model: Option<String>,
     pub model_name: Option<String>,
+    #[serde(rename = "thinkingOffWire")]
+    pub thinking_off_wire: Option<String>,
     #[serde(rename = "reasoningEffort")]
     pub agent_reasoning_effort: Option<String>,
     pub context_window: Option<u64>,
@@ -61,6 +64,7 @@ impl AgentSetupConfig {
             "maxOutputTokens" => SetupClearField::MaxOutputTokens,
             "reasoningEffort" => SetupClearField::ReasoningEffort,
             "apiKey" => SetupClearField::ApiKey,
+            "thinkingOffWire" => SetupClearField::ThinkingOffWire,
             _ => return false,
         };
         self.clear_fields

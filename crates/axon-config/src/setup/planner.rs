@@ -289,7 +289,8 @@ impl SetupPlanner {
             || entries.supports_vision.is_changed()
             || entries.supports_embedding.is_changed()
             || entries.embedding_dimension.is_changed()
-            || entries.model_provider.is_changed();
+            || entries.model_provider.is_changed()
+            || entries.model_thinking_off_wire.is_changed();
         let update_model =
             !(options.quick && model_exists && actions.reset_provider.is_none()) && model_explicit;
         let model_provider = entries
@@ -336,6 +337,12 @@ impl SetupPlanner {
                 .copied()
                 .unwrap_or(false);
             let dimension = entries.embedding_dimension.as_set().copied().unwrap_or(0);
+            let thinking_off = match &entries.model_thinking_off_wire {
+                ExplicitEntry::Set(value) => parse_thinking_off_wire(value)?,
+                ExplicitEntry::Clear | ExplicitEntry::Unchanged => {
+                    crate::ThinkingOffWire::ProtocolDefault
+                }
+            };
             if let Some(index) = source_model_index {
                 let model = &mut candidate.models[index];
                 if entries.model_id.is_changed() {
@@ -362,6 +369,9 @@ impl SetupPlanner {
                 if entries.embedding_dimension.is_changed() {
                     model.embedding_dimension = dimension;
                 }
+                if entries.model_thinking_off_wire.is_changed() {
+                    model.thinking_off_wire = thinking_off;
+                }
                 changed.push("model.updated".to_owned());
             } else {
                 candidate.models.push(ModelConfig {
@@ -374,7 +384,7 @@ impl SetupPlanner {
                     supports_embedding: embedding,
                     embedding_dimension: dimension,
                     requires_reasoning_content_on_assistant_messages: false,
-                    thinking_off_wire: crate::ThinkingOffWire::ProtocolDefault,
+                    thinking_off_wire: thinking_off,
                 });
                 changed.push("model.added".to_owned());
             }
@@ -459,4 +469,14 @@ impl SetupPlanner {
             effective_api_key_env: effective_key,
         })
     }
+}
+
+/// 解析模型级关闭思考写法；未知取值直接拒绝，避免把拼错的值写进配置。
+fn parse_thinking_off_wire(value: &str) -> Result<crate::ThinkingOffWire, String> {
+    crate::ThinkingOffWire::from_code(value).ok_or_else(|| {
+        format!(
+            "thinking_off_wire 只接受 {}，收到 '{value}'",
+            crate::ThinkingOffWire::VALUES.join("、")
+        )
+    })
 }

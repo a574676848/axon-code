@@ -85,6 +85,8 @@ pub struct ModelInput {
     pub embedding_dimension: usize,
     /// 是否要求历史助手消息逐条回传推理内容。
     pub requires_reasoning_content_on_assistant_messages: bool,
+    /// 关闭思考时的线上写法。
+    pub thinking_off_wire: axon_config::ThinkingOffWire,
 }
 
 impl Default for ModelInput {
@@ -101,6 +103,7 @@ impl Default for ModelInput {
             embedding_dimension: base.embedding_dimension,
             requires_reasoning_content_on_assistant_messages: base
                 .requires_reasoning_content_on_assistant_messages,
+            thinking_off_wire: base.thinking_off_wire,
         }
     }
 }
@@ -175,7 +178,7 @@ fn build_model(input: &ModelInput, provider_name: &str) -> Result<ModelConfig, S
         embedding_dimension: input.embedding_dimension,
         requires_reasoning_content_on_assistant_messages: input
             .requires_reasoning_content_on_assistant_messages,
-        thinking_off_wire: axon_config::ThinkingOffWire::ProtocolDefault,
+        thinking_off_wire: input.thinking_off_wire,
     })
 }
 
@@ -309,16 +312,13 @@ fn upsert_into(
     config
         .models
         .retain(|model| !(model.provider == final_name && !keep.contains(&model.name)));
-    for mut model in built_models {
+    for model in built_models {
         match config
             .models
             .iter()
             .position(|existing| existing.provider == final_name && existing.name == model.name)
         {
             Some(index) => {
-                // 关闭思考写法只在 config.toml 维护：表格整体替换模型时保持原值，
-                // 否则在桌面端改一次上下文窗口就会把模型级声明悄悄抹回默认。
-                model.thinking_off_wire = config.models[index].thinking_off_wire;
                 config.models[index] = model;
             }
             None => config.models.push(model),

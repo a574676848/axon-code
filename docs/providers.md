@@ -159,7 +159,7 @@ thinking_off_wire = "thinking_type"
 | `protocol_default`（默认） | `reasoning.effort=none` | `reasoning_effort=none` | 不下发思考参数 |
 | `thinking_type` | `reasoning.effort=minimal` | `thinking.type=disabled` | `thinking.type=disabled` |
 
-该声明只改写「关闭思考」这一档的线上形状：`minimal` 及以上仍按协议字段下发，未声明时保持原有请求形状不变。它只在 `config.toml` 维护，桌面端编辑模型档案时保持原值，不会把已有声明重置为默认值。
+该声明只改写「关闭思考」这一档的线上形状：`minimal` 及以上仍按协议字段下发，未声明时保持原有请求形状不变。三个入口改的都是同一个字段：桌面端设置 › 模型的「关闭思考写法」下拉、`axon setup --thinking-off-wire`，以及 `axon setup` 交互向导模型页的「关闭思考写法」一项（清除走 `--clear-thinking-off-wire` 或向导里的「清除可选项」）。
 
 ### 思考内容来源
 

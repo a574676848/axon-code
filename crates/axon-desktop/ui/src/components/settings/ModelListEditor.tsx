@@ -3,7 +3,12 @@ import { AlertCircleIcon, PlusIcon, TrashIcon } from '../../icons';
 import type { DiscoveredModel, DiscoverModelsResult, ModelInput } from '../../types';
 import * as ipc from '../../ipc';
 import { EMPTY_MODEL, mergeDiscoveredModels } from '../../modelCatalog';
+import {
+  THINKING_OFF_WIRE_OPTIONS,
+  normalizeThinkingOffWire,
+} from '../../thinkingOffWire';
 import { Button, Input, NumberInput, Switch } from '../ui/controls';
+import { Select } from '../ui/overlays';
 import { Banner, EmptyState, FormField, Panel, SectionHeading, Text, ToggleField } from '../ui/surfaces';
 import { DiscoverModelsModal } from './DiscoverModelsModal';
 
@@ -181,6 +186,27 @@ export const ModelListEditor: React.FC<ModelListEditorProps> = ({
                         patch(index, {
                           requires_reasoning_content_on_assistant_messages: next,
                         })
+                      }
+                    />
+                  }
+                />
+
+                <ToggleField
+                  label="关闭思考写法"
+                  description="DeepSeek 与火山方舟关闭思考要下发 thinking 字段，其余供应商保持按协议默认"
+                  control={
+                    <Select
+                      label={`模型 ${model.name} 关闭思考写法`}
+                      value={model.thinking_off_wire}
+                      disabled={disabled}
+                      className="w-[220px] shrink-0"
+                      options={THINKING_OFF_WIRE_OPTIONS.map((option) => ({
+                        value: option.value,
+                        label: option.label,
+                        hint: option.hint,
+                      }))}
+                      onChange={(next) =>
+                        patch(index, { thinking_off_wire: normalizeThinkingOffWire(next) })
                       }
                     />
                   }

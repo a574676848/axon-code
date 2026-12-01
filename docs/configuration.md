@@ -371,6 +371,13 @@ axon run --model gpt-4o-mini "任务"
 axon setup --non-interactive --model claude-sonnet-4-5
 ```
 
+模型的关闭思考写法（DeepSeek 与火山方舟需要 `thinking_type`）：
+
+```bash
+axon setup --non-interactive --model deepseek-flash --thinking-off-wire thinking-type
+axon setup --non-interactive --model deepseek-flash --clear-thinking-off-wire
+```
+
 重置与清除配置：
 
 ```bash

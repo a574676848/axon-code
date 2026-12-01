@@ -99,6 +99,8 @@ pub struct SetupExplicitEntries {
     pub model_name: ExplicitEntry<String>,
     /// 模型所属 Provider。
     pub model_provider: ExplicitEntry<String>,
+    /// 关闭思考时的线上写法（`protocol_default` 或 `thinking_type`）。
+    pub model_thinking_off_wire: ExplicitEntry<String>,
     /// Agent 推理强度。
     pub agent_reasoning_effort: ExplicitEntry<String>,
     /// 模型上下文窗口大小。
@@ -134,6 +136,7 @@ impl SetupExplicitEntries {
             || self.model_id.is_changed()
             || self.model_name.is_changed()
             || self.model_provider.is_changed()
+            || self.model_thinking_off_wire.is_changed()
             || self.agent_reasoning_effort.is_changed()
             || self.context_window.is_changed()
             || self.max_output_tokens.is_changed()

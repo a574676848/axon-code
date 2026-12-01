@@ -11,6 +11,7 @@ import {
 } from '../../icons';
 import type { ModelInput, ModelItem, ProviderInput, ProviderItem } from '../../types';
 import * as ipc from '../../ipc';
+import { normalizeThinkingOffWire } from '../../thinkingOffWire';
 import { Button, Input, Switch } from '../ui/controls';
 import { Dialog, Select } from '../ui/overlays';
 import {
@@ -87,6 +88,7 @@ function toModelInput(model: ModelItem, provider: string): ModelInput {
     embedding_dimension: model.supports_embedding ? model.embedding_dimension : 0,
     requires_reasoning_content_on_assistant_messages:
       model.requires_reasoning_content_on_assistant_messages,
+    thinking_off_wire: normalizeThinkingOffWire(model.thinking_off_wire),
   };
 }
 

@@ -13,7 +13,7 @@ use crate::SetupCommand;
 use axon_config::setup::{SETUP_SECRET_PRESENT, secret_status};
 use axon_config::{
     AxonConfig, DEFAULT_CHANNEL_PRIORITY, DEFAULT_CHANNEL_WEIGHT, ModelConfig, ProviderConfig,
-    REASONING_EFFORT_VALUES,
+    REASONING_EFFORT_VALUES, ThinkingOffWire,
 };
 use std::path::Path;
 
@@ -40,6 +40,7 @@ struct ModelFrame<'a> {
     supports_vision: bool,
     supports_embedding: bool,
     embedding_dimension: usize,
+    thinking_off_wire: &'a str,
 }
 
 pub(super) fn edit_provider_input(
@@ -237,6 +238,12 @@ pub(super) fn edit_model_input(
         let embedding_dimension = input
             .embedding_dimension
             .unwrap_or_else(|| current.map_or(0, |model| model.embedding_dimension));
+        let thinking_off_wire = input.thinking_off_wire.clone().unwrap_or_else(|| {
+            current.map_or_else(
+                || ThinkingOffWire::default().as_str().to_owned(),
+                |model| model.thinking_off_wire.as_str().to_owned(),
+            )
+        });
         let frame = ModelFrame {
             id: &model_id,
             name: &model_name,
@@ -247,8 +254,9 @@ pub(super) fn edit_model_input(
             supports_vision,
             supports_embedding,
             embedding_dimension,
+            thinking_off_wire: &thinking_off_wire,
         };
-        let choices = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "C"]
+        let choices = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "C"]
             .into_iter()
             .map(str::to_owned)
             .collect::<Vec<_>>();
@@ -269,6 +277,7 @@ pub(super) fn edit_model_input(
             "7" => set_supports_vision(input, supports_vision),
             "8" => set_supports_embedding(input, supports_embedding),
             "9" => set_embedding_dimension(input, embedding_dimension),
+            "10" => set_thinking_off_wire(input, &thinking_off_wire),
             "c" | "clear" => clear_model_field(input),
             "0" | "" | ESCAPE_CHOICE => break,
             _ => {}
@@ -342,6 +351,7 @@ fn render_model_frame(frame: &ModelFrame<'_>, prompt: &str, focus: usize, select
             format!("[7] 是否支持视觉      {}", frame.supports_vision),
             format!("[8] 是否为 Embedding  {}", frame.supports_embedding),
             format!("[9] Embedding 维度    {}", frame.embedding_dimension),
+            format!("[10] 关闭思考写法     {}", frame.thinking_off_wire),
             "[C] 清除可选项".to_owned(),
         ],
         focus,
@@ -526,11 +536,24 @@ fn set_embedding_dimension(input: &mut ModelInteractiveInput, value: usize) {
     input.configure_model = true;
 }
 
+fn set_thinking_off_wire(input: &mut ModelInteractiveInput, value: &str) {
+    if let Some(thinking_off_wire) = prompt_optional_choice(
+        "关闭思考写法",
+        "DeepSeek 与火山方舟关闭思考要下发 thinking 字段，选 thinking_type；其余供应商保持按协议默认。",
+        ThinkingOffWire::VALUES,
+        Some(value),
+    ) {
+        input.thinking_off_wire = Some(thinking_off_wire);
+        input.clear_thinking_off_wire = false;
+        input.configure_model = true;
+    }
+}
+
 fn clear_model_field(input: &mut ModelInteractiveInput) {
     match prompt_choice(
         "清除模型字段",
         "选择要恢复默认值的可选项。",
-        &["推理强度", "最大输出 Token"],
+        &["推理强度", "最大输出 Token", "关闭思考写法"],
         "推理强度",
     )
     .as_str()
@@ -542,6 +565,11 @@ fn clear_model_field(input: &mut ModelInteractiveInput) {
         "最大输出 Token" => {
             input.max_output_tokens = None;
             input.clear_max_output_tokens = true;
+        }
+        "关闭思考写法" => {
+            input.thinking_off_wire = None;
+            input.clear_thinking_off_wire = true;
+            input.configure_model = true;
         }
         _ => {}
     }

@@ -218,13 +218,19 @@ fn test_provider_profile_upsert_and_remove_are_atomic() {
         Some(&serde_json::json!("scratch-a")),
         "首次写入档案必须自动绑定快速委托槽位"
     );
+    assert_eq!(
+        added.models[0].thinking_off_wire,
+        axon_config::ThinkingOffWire::ProtocolDefault,
+        "未声明关闭思考写法时按协议默认落盘"
+    );
 
     // 2. 未设置的密钥引用必须如实报告未配置，绝不谎报已就绪
     assert!(!added.providers[0].api_key_configured);
 
-    // 3. 整卡更新：移除 scratch-b 并修改 scratch-a 的上下文窗口
+    // 3. 整卡更新：移除 scratch-b 并修改 scratch-a 的上下文窗口与关闭思考写法
     let mut tuned = primary.clone();
     tuned.context_window = 128000;
+    tuned.thinking_off_wire = axon_config::ThinkingOffWire::ThinkingType;
     provider_profile_upsert_at(
         &config_file,
         profile.clone(),
@@ -235,6 +241,11 @@ fn test_provider_profile_upsert_and_remove_are_atomic() {
     let updated = execute_config_read_at(&config_file).unwrap();
     assert_eq!(updated.models.len(), 1, "整卡提交必须移除未提交的旧模型");
     assert_eq!(updated.models[0].context_window, 128000);
+    assert_eq!(
+        updated.models[0].thinking_off_wire,
+        axon_config::ThinkingOffWire::ThinkingType,
+        "模型级关闭思考写法必须随档案一起落盘并回读"
+    );
 
     // 4. 供应商改名：名下模型的归属同步跟随
     let mut renamed_profile = profile.clone();
