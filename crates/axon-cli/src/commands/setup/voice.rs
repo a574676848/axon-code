@@ -171,6 +171,7 @@ pub(super) fn apply_voice_mutation(
             if trimmed_secret.is_empty() {
                 return Err("API key 密钥值不能为空".to_owned());
             }
+            channel.api_key = None;
             let env_name = resolve_channel_env_name(channel)?;
             env_changes.push(EnvKeyChange::Set(
                 env_name.clone(),
@@ -178,6 +179,7 @@ pub(super) fn apply_voice_mutation(
             ));
             changed.push(format!("voice.secret.set:{env_name}"));
         } else if command.clear_api_key {
+            channel.api_key = None;
             let env_name = resolve_channel_env_name(channel)?;
             env_changes.push(EnvKeyChange::Clear(env_name.clone()));
             changed.push(format!("voice.secret.cleared:{env_name}"));

@@ -456,7 +456,7 @@ async fn user_cancel_stops_only_front_brain_while_cancel_handoff_cancels_agent_r
 
     send_audio_frame(&mut socket).await;
     let first_turn = next_json_matching(&mut socket, |v| v["type"] == "turn").await;
-    let epoch = first_turn["epoch"].as_u64().expect("epoch");
+    assert!(first_turn["epoch"].as_u64().is_some(), "首轮应分配 epoch");
 
     socket
         .send(Message::Text(
@@ -466,7 +466,12 @@ async fn user_cancel_stops_only_front_brain_while_cancel_handoff_cancels_agent_r
         ))
         .await
         .expect("发送 user_cancel");
-    drain_epoch(&mut socket, epoch).await;
+    // 思考阶段尚无任何音频下发：打断直接回到聆听，没有需要回执的播放，因此不会有 stopAudio。
+    let listening = next_json_matching(&mut socket, |v| {
+        v["type"] == "state" && v["phase"] == "listening"
+    })
+    .await;
+    assert_eq!(listening["phase"], "listening");
     assert!(
         control.cancelled_sessions.lock().unwrap().is_empty(),
         "普通打断绝不能调用 cancel_active_turn 中止主会话委派"

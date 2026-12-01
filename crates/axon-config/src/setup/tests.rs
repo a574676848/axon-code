@@ -63,3 +63,45 @@ fn planner_rejects_unknown_model_and_bad_env_reference() {
         .unwrap_err();
     assert!(err.contains("环境变量名"));
 }
+
+#[test]
+fn reset_provider_clears_dangling_voice_front_model() {
+    let mut config = AxonConfig::default();
+    config.providers.push(crate::ProviderConfig::new(
+        "openai",
+        "openai",
+        "https://api.openai.com/v1",
+    ));
+    config.models.push(crate::ModelConfig {
+        name: "front-chat".to_owned(),
+        id: "gpt-mini".to_owned(),
+        provider: "openai".to_owned(),
+        context_window: crate::DEFAULT_MODEL_CONTEXT_WINDOW,
+        max_output_tokens: Some(crate::DEFAULT_MODEL_MAX_OUTPUT_TOKENS),
+        supports_vision: false,
+        supports_embedding: false,
+        embedding_dimension: 0,
+        requires_reasoning_content_on_assistant_messages: false,
+        thinking_off_wire: crate::ThinkingOffWire::ProtocolDefault,
+    });
+    config.agent.default_model = "front-chat".to_owned();
+    config.agent.fast_model = "front-chat".to_owned();
+    config.voice.front_model = Some("front-chat".to_owned());
+
+    let plan = SetupPlanner
+        .plan(
+            &config,
+            &SetupIntent {
+                actions: super::SetupActions {
+                    reset_provider: Some("openai".to_owned()),
+                    ..Default::default()
+                },
+                ..SetupIntent::default()
+            },
+        )
+        .unwrap();
+    assert!(plan.candidate_config.voice.front_model.is_none());
+    plan.candidate_config
+        .validate()
+        .expect("清除失效 voice.front_model 后候选配置必须通过全量校验");
+}

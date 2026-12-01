@@ -184,7 +184,9 @@ fn client_cancel_stops_immediately_and_silences_later_deltas() {
     let mut voice = voice();
     voice.submitted("interaction-1");
     voice.on_assistant_delta("第一句。");
-    let stop = voice.on_client_cancel(Instant::now()).expect("应停播");
+    let super::CancelOutcome::StopAudio(stop) = voice.on_client_cancel(Instant::now()) else {
+        panic!("应停播");
+    };
     assert_eq!(stop.reason, "user_cancel");
     assert_eq!(stop.epoch, 1);
     assert!(
@@ -238,7 +240,16 @@ fn stop_is_idempotent_per_turn() {
         voice.on_turn_completed(now, None).stop.is_none(),
         "同一轮不得重复停播"
     );
-    assert!(voice.on_client_cancel(now).is_none());
+    // 等待排空期间收到 user_cancel 必须重发 stopAudio(user_cancel) 以防止死锁。
+    assert_eq!(
+        voice.on_client_cancel(now),
+        super::CancelOutcome::StopAudio(super::StopAudio {
+            epoch: 1,
+            reason: "user_cancel",
+        })
+    );
+    assert_eq!(voice.on_playback_drained(1), DrainedOutcome::Accepted);
+    assert_eq!(voice.on_client_cancel(now), super::CancelOutcome::Idle);
 }
 
 #[test]
@@ -285,4 +296,41 @@ fn slow_tool_call_triggers_single_cue_after_delay_unless_speech_started() {
     assert!(voice.cue_deadline().is_some());
     assert!(!voice.on_assistant_delta("结果如下。").is_empty());
     assert!(voice.cue_deadline().is_none());
+}
+
+#[test]
+fn audio_end_then_client_cancel_reemits_user_cancel_stop_audio() {
+    let mut voice = voice();
+    voice.submitted("interaction-1");
+    let now = Instant::now();
+    assert!(!voice.on_assistant_delta("第一句。").is_empty());
+    assert!(voice.on_turn_completed(now, None).stop.is_none());
+    let turn_end = voice
+        .on_audio_end(now, 1)
+        .expect("音频结束应产出 turn_end 停播");
+    assert_eq!(turn_end.epoch, 1);
+    assert_eq!(turn_end.reason, "turn_end");
+
+    assert_eq!(
+        voice.on_client_cancel(now),
+        super::CancelOutcome::StopAudio(super::StopAudio {
+            epoch: 1,
+            reason: "user_cancel",
+        }),
+        "AudioEnd 后已进入 AwaitingDrain，此时 user_cancel 必须重发 stopAudio(user_cancel)"
+    );
+}
+
+#[test]
+fn thinking_with_zero_audio_bytes_cancel_clears_to_listening() {
+    let mut voice = voice();
+    voice.submitted("interaction-1");
+    assert_eq!(voice.phase(), TurnPhase::Thinking);
+    assert_eq!(
+        voice.on_client_cancel(Instant::now()),
+        super::CancelOutcome::ClearedToListening,
+        "尚无任何音频下发时打断应直接切回 Listening 而不是卡在 AwaitingDrain"
+    );
+    assert_eq!(voice.phase(), TurnPhase::Listening);
+    assert_eq!(voice.epoch(), 0);
 }

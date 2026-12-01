@@ -577,14 +577,20 @@ export function useConversation(
       if (expected.length > 0 && sessionCapability.sessionId !== expected) return;
       const workspace = sessionCapability.workspaceId ?? '';
       if (!sessionCapability.available || interactionId.length === 0) return;
-      const visibleText = utterance.trim();
-      const nowMs = Date.now();
-      const localTurnId = `voice-${nowMs}-${Math.random().toString(36).slice(2, 7)}`;
-      dispatch({ type: 'submit', turnId: localTurnId, text: visibleText, nowMs, attachments: [] });
-      dispatch({ type: 'bind', turnId: localTurnId, interactionId });
-      if (watchedRef.current !== interactionId) {
+      const alreadyTracked = turnsRef.current.some(
+        (turn) => turn.id === interactionId || turn.interactionId === interactionId,
+      );
+      if (!alreadyTracked) {
+        const visibleText = utterance.trim();
+        const nowMs = Date.now();
+        const localTurnId = `voice-${nowMs}-${Math.random().toString(36).slice(2, 7)}`;
+        dispatch({ type: 'submit', turnId: localTurnId, text: visibleText, nowMs, attachments: [] });
+        dispatch({ type: 'bind', turnId: localTurnId, interactionId });
+      }
+      const subscribeKey = `interaction:${interactionId}`;
+      if (!subscribedIdsRef.current.has(subscribeKey)) {
         watchedRef.current = interactionId;
-        rememberSubscribed(`interaction:${interactionId}`);
+        rememberSubscribed(subscribeKey);
         await ipc.conversationWatch(workspace, interactionId, null);
       }
     },

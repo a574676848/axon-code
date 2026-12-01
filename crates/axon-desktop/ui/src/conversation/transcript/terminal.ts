@@ -18,12 +18,12 @@
 import { parsePayload, type InteractionStatus } from '../wire';
 import { failureReportFromPayload, parseFailureReport, type FailureReport } from '../failureReport';
 import {
-  activeTurnIndex,
   appendTurnSummary,
   closeAssistant,
   durationFromEvents,
   hasTurnSummary,
   settleTurn,
+  targetTurnIndex,
   upsertCell,
   withTurn,
 } from './turns';
@@ -41,21 +41,6 @@ export function hasOpenTurn(state: ConversationState): boolean {
  */
 function isOpenTurn(turn: TurnState | undefined): boolean {
   return turn !== undefined && (turn.status === 'pending' || turn.status === 'streaming');
-}
-
-/**
- * 终态帧落到哪一轮。
- *
- * 载荷带着 Interaction 标识时以它为准：上一轮的终态帧重放得比新一轮的提交还晚时，
- * 按「最后一条未收口轮次」会把它结算到新一轮上，新一轮的正文当场被提前收口。
- * 没有标识的老载荷仍然按活跃轮次落帧，口径与既有实现一致。
- */
-function targetTurnIndex(
-  state: ConversationState,
-  interactionId: string | null | undefined,
-): number {
-  const target = (interactionId ?? '').trim();
-  return target.length === 0 ? activeTurnIndex(state) : statusTurnIndex(state, target);
 }
 
 /** 失败帧：载荷可能带结构化失败回执，也可能只有一句错误正文。 */
@@ -141,7 +126,7 @@ export function applyInteractionStatus(
   interactionId: string,
 ): ConversationState {
   if (status === 'received' || status === 'processing') return state;
-  const position = statusTurnIndex(state, interactionId);
+  const position = targetTurnIndex(state, interactionId);
   if (position < 0) return state;
   return withTurn(state, position, (turn) => {
     /*
@@ -163,18 +148,6 @@ export function applyInteractionStatus(
   });
 }
 
-/**
- * 状态帧落到哪一轮。
- *
- * 归属标识能对上投影里的某条轮次时才落帧；对不上返回 -1（这一帧不属于任何一轮）。
- * 绑定了交互标识的轮次两个标识相同，比较两个字段是为了兼容只绑定其一的旧投影。
- */
-function statusTurnIndex(state: ConversationState, interactionId: string): number {
-  const target = interactionId.trim();
-  if (target.length === 0) return activeTurnIndex(state);
-  return state.turns.findIndex((turn) => turn.id === target || turn.interactionId === target);
-}
-
 /** 服务端显式收口的判据到正文。 */
 function silentSettleSummary(verdict: string): string {
   switch (verdict) {
@@ -191,20 +164,13 @@ function silentSettleSummary(verdict: string): string {
   }
 }
 
-/**
- * 运行证据判过期之后，按服务端判据在本地收口这一轮。
- *
- * 界面不再拿「重启后台服务」当唯一出路：收口由服务端给出判据（租约过期、首字超时、
- * 本来就不在途），界面只把结论落成正文与终态，因此计时停下、工作状态行退场、
- * 正文末尾留一条可追溯的结论行。已经收口的轮次不动，重复调用与迟到帧都安全。
- */
 export function applySettledSilentTurn(
   state: ConversationState,
   interactionId: string,
   verdict: string,
   nowMs: number,
 ): ConversationState {
-  const position = statusTurnIndex(state, interactionId);
+  const position = targetTurnIndex(state, interactionId);
   if (position < 0) return state;
   return withTurn(state, position, (turn) => {
     if (!isOpenTurn(turn)) return turn;

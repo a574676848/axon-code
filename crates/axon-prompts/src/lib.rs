@@ -6,10 +6,11 @@ mod voice;
 
 pub use voice::{
     VoiceHandoffSnapshotItem, VoiceTemplateKind, render_voice_announcement_completed,
-    render_voice_announcement_question, render_voice_default_persona,
-    render_voice_front_brain_budget_warning, render_voice_front_brain_handoff_snapshot,
-    render_voice_front_brain_session_context, render_voice_front_brain_system_prompt,
-    render_voice_mode_environment_hint, voice_template_source,
+    render_voice_announcement_failed, render_voice_announcement_question,
+    render_voice_default_persona, render_voice_front_brain_budget_warning,
+    render_voice_front_brain_handoff_snapshot, render_voice_front_brain_session_context,
+    render_voice_front_brain_system_prompt, render_voice_mode_environment_hint,
+    voice_template_source,
 };
 
 const AXON_WORKSPACE_INSTRUCTIONS_TEMPLATE: &str =

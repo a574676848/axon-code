@@ -7,31 +7,36 @@
 use super::GatewayHttpState;
 use super::gateway_http_response::{bearer, unauthorized};
 use super::gateway_voice_dual_brain::{
-    DualBrainSession, VoiceWorkspaceGuard, apply_turn_complete_plan, new_session_id, reject_reason,
-    send_speaks, spawn_front_brain_prewarm, voice_envelope,
+    DualBrainSession, VoiceWorkspaceGuard, new_session_id, spawn_front_brain_prewarm,
 };
 use super::gateway_voice_frames::{CancelReason, Classified, StartRequest, classify};
 use super::gateway_voice_metrics::VoiceMetrics;
 use super::gateway_voice_out_frames::{backpressure_json, error_json, state_json};
 use super::gateway_voice_ready::ready_json;
 use super::gateway_voice_turn::{
-    DrainedOutcome, TurnPhase, VoiceTurn, drain_timeout_json, final_json, stop_audio_json,
-    submit_rejected_json, turn_json,
+    CancelOutcome, DrainedOutcome, TurnPhase, VoiceTurn, final_json, stop_audio_json,
+    submit_rejected_json,
 };
-use super::gateway_voice_turn_stream::{TurnSignal, spawn_turn_subscription};
+use super::gateway_voice_turn_stream::TurnSignal;
 use super::gateway_voice_worker::{
     MAX_AUDIO_FRAME_BYTES, PushOutcome, VoiceOut, VoiceOutSender, VoiceWorker,
 };
 use crate::infrastructure::gateway_auth::query_token;
-use axon_domain::DaemonSessionId;
 use axum::extract::State;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::http::{HeaderMap, Uri};
 use axum::response::Response;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc as tokio_mpsc;
+
+#[path = "gateway_voice_helpers.rs"]
+mod helpers;
+use helpers::{
+    ActiveSessionGuard, close, encode_audio_frame_into, force_drain_cleanup, handle_final,
+    handle_turn_signal, reject, send_json, stop_subscription,
+};
 
 /// 连续超限多久后断连（PROTOCOL §4.2 的 `backpressure` 条件）。
 #[derive(Debug, Clone, Copy)]
@@ -71,13 +76,14 @@ const VOICE_OUT_CAPACITY: usize = 64;
 /// 回合事件订阅有界通道容量。
 const TURN_SIGNAL_CAPACITY: usize = 128;
 
-/// 超时判定：返回触发关闭的阶段；`idle` 为距上一帧的时长，`session` 为会话时长。
+/// 超时判定：返回触发关闭的阶段；`idle` 仅在建连前或无排空等待的 `listening` 期生效。
 fn timeout_stage(
     idle: Duration,
+    idle_applies: bool,
     session: Option<Duration>,
     timeouts: &VoiceTimeouts,
 ) -> Option<&'static str> {
-    if idle >= timeouts.idle {
+    if idle_applies && idle >= timeouts.idle {
         return Some("connect");
     }
     if session.is_some_and(|elapsed| elapsed >= timeouts.session) {
@@ -114,18 +120,16 @@ async fn session(
     timeouts: VoiceTimeouts,
     metrics: Arc<VoiceMetrics>,
 ) {
-    if serve_session(socket, &state, &timeouts, &metrics).await {
-        metrics.session_finished();
-    }
+    serve_session(socket, &state, &timeouts, &metrics).await;
 }
 
-/// 会话主体；返回是否真的开始过会话（决定指标里的活跃数）。
+/// 会话主体；通过 RAII 守卫保证 `sessionsActive` 任何退出路径（含 unwind）均严格平衡。
 async fn serve_session(
     mut socket: WebSocket,
     state: &Arc<GatewayHttpState>,
     timeouts: &VoiceTimeouts,
     metrics: &Arc<VoiceMetrics>,
-) -> bool {
+) {
     let initial_runtime = state.voice_runtime.snapshot();
     send_json(&mut socket, ready_json(&initial_runtime)).await;
     let mut started = false;
@@ -142,14 +146,17 @@ async fn serve_session(
     let mut voice = VoiceTurn::new(timeouts.drained);
     let mut dual = DualBrainSession::new();
     let mut _workspace_guard: Option<VoiceWorkspaceGuard> = None;
+    let mut _active_session_guard: Option<ActiveSessionGuard> = None;
     // 当前轮的事件订阅；换轮或收线时置位停止标志。
     let mut subscription: Option<Arc<AtomicBool>> = None;
 
     loop {
         let now = Instant::now();
         let idle = now.saturating_duration_since(last_activity);
+        let idle_applies =
+            !started || (voice.phase() == TurnPhase::Listening && voice.drain_deadline().is_none());
         let listening = listening_started.map(|s| now.saturating_duration_since(s));
-        if let Some(stage) = timeout_stage(idle, listening, timeouts) {
+        if let Some(stage) = timeout_stage(idle, idle_applies, listening, timeouts) {
             send_json(&mut socket, error_json("session_idle", stage)).await;
             close(&mut socket).await;
             break;
@@ -178,7 +185,11 @@ async fn serve_session(
             continue;
         }
         // 空闲、单轮收音、停播回执、TTS 结束与慢工具 cue 取最小等待上限。
-        let mut wait = timeouts.idle.saturating_sub(idle);
+        let mut wait = if idle_applies {
+            timeouts.idle.saturating_sub(idle)
+        } else {
+            Duration::from_secs(60)
+        };
         if let Some(elapsed) = listening {
             wait = wait.min(timeouts.session.saturating_sub(elapsed));
         }
@@ -236,8 +247,11 @@ async fn serve_session(
                         continue;
                     }
                     let listening = listening_started.map(|s| now.saturating_duration_since(s));
+                    let idle_applies = !started
+                        || (voice.phase() == TurnPhase::Listening && voice.drain_deadline().is_none());
                     if let Some(stage) = timeout_stage(
                         now.saturating_duration_since(last_activity),
+                        idle_applies,
                         listening,
                         timeouts,
                     ) {
@@ -269,6 +283,7 @@ async fn serve_session(
                                 started = true;
                                 listening_started = Some(Instant::now());
                                 metrics.session_started();
+                                _active_session_guard = Some(ActiveSessionGuard::new(Arc::clone(metrics)));
                                 voice.set_read_aloud(request_wire.tts);
                                 connection_session_id = new_session_id();
                                 let session_id = connection_session_id.clone();
@@ -285,7 +300,7 @@ async fn serve_session(
                                         send_json(&mut socket, error).await;
                                         if !ready {
                                             close(&mut socket).await;
-                                            return true;
+                                            return;
                                         }
                                     }
                                 }
@@ -296,8 +311,10 @@ async fn serve_session(
                                 }
                             }
                             Ok(Classified::Cancel(CancelReason::ClientClose)) => {
-                                dual.cancel_front_only();
-                                if let Some(stop) = voice.on_client_cancel(Instant::now()) {
+                                dual.cancel_front_and_settle(state);
+                                if let CancelOutcome::StopAudio(stop) =
+                                    voice.on_client_cancel(Instant::now())
+                                {
                                     send_json(&mut socket, stop_audio_json(&stop)).await;
                                     if let Some(handle) = worker.as_ref() {
                                         handle.cancel(stop.reason);
@@ -312,13 +329,37 @@ async fn serve_session(
                             }
                             Ok(Classified::Cancel(CancelReason::UserCancel)) => {
                                 // 打断仅作用于前脑响应与 TTS，绝不中止后台已委派 Agent Run。
-                                dual.cancel_front_only();
+                                dual.cancel_front_and_settle(state);
                                 if let Some(handle) = worker.as_ref() {
                                     handle.cancel("user_cancel");
                                 }
-                                if let Some(stop) = voice.on_client_cancel(Instant::now()) {
-                                    send_json(&mut socket, stop_audio_json(&stop)).await;
-                                    stop_subscription(&mut subscription);
+                                match voice.on_client_cancel(Instant::now()) {
+                                    CancelOutcome::StopAudio(stop) => {
+                                        send_json(&mut socket, stop_audio_json(&stop)).await;
+                                        stop_subscription(&mut subscription);
+                                    }
+                                    CancelOutcome::ClearedToListening => {
+                                        stop_subscription(&mut subscription);
+                                        listening_started = Some(Instant::now());
+                                        send_json(
+                                            &mut socket,
+                                            state_json(TurnPhase::Listening.as_str()),
+                                        )
+                                        .await;
+                                        for frame in dual
+                                            .maybe_announce_next(
+                                                &mut socket,
+                                                state,
+                                                &mut voice,
+                                                metrics,
+                                                request.as_ref(),
+                                            )
+                                            .await
+                                        {
+                                            send_json(&mut socket, frame).await;
+                                        }
+                                    }
+                                    CancelOutcome::Idle => {}
                                 }
                             }
                             Ok(Classified::PlaybackDrained(epoch)) => {
@@ -372,7 +413,9 @@ async fn serve_session(
                         }
                     }
                     Message::Close(_) => break,
-                    Message::Ping(_) | Message::Pong(_) => {}
+                    Message::Ping(_) | Message::Pong(_) => {
+                        last_activity = Instant::now();
+                    }
                 }
             }
             Some(out) = out_rx.recv() => {
@@ -401,6 +444,18 @@ async fn serve_session(
                                 send_json(&mut socket, state_json(TurnPhase::Listening.as_str()))
                                     .await;
                                 continue;
+                            }
+                            if voice.phase() != TurnPhase::Listening || dual.has_active_front() {
+                                dual.cancel_front_and_settle(state);
+                                stop_subscription(&mut subscription);
+                                if let Some(handle) = worker.as_ref() {
+                                    handle.cancel("barge");
+                                }
+                                if let CancelOutcome::StopAudio(stop) =
+                                    voice.on_client_cancel(Instant::now())
+                                {
+                                    send_json(&mut socket, stop_audio_json(&stop)).await;
+                                }
                             }
                             let phase_events = if DualBrainSession::is_available(state) {
                                 dual.start_user_turn(
@@ -534,161 +589,6 @@ async fn serve_session(
     if let Some(handle) = worker {
         handle.shutdown();
     }
-    started
-}
-
-/// 提交定稿并为成功的一轮分配 epoch；返回还需要下发的状态帧。
-#[allow(clippy::too_many_arguments)]
-async fn handle_final(
-    socket: &mut WebSocket,
-    state: &Arc<GatewayHttpState>,
-    voice: &mut VoiceTurn,
-    subscription: &mut Option<Arc<AtomicBool>>,
-    turn_tx: &tokio_mpsc::Sender<TurnSignal>,
-    metrics: &Arc<VoiceMetrics>,
-    request: &StartRequest,
-    bound_sid: &DaemonSessionId,
-    connection_session_id: &str,
-    utterance_seq: u32,
-    text: &str,
-) -> Vec<String> {
-    let content = text.trim();
-    if content.is_empty() {
-        voice.rejected();
-        return vec![
-            submit_rejected_json("转写文本为空"),
-            state_json(TurnPhase::Listening.as_str()),
-        ];
-    }
-    send_json(socket, state_json(TurnPhase::Thinking.as_str())).await;
-    let envelope = voice_envelope(
-        request,
-        bound_sid,
-        connection_session_id,
-        utterance_seq,
-        content,
-    );
-    let context = state.context.clone();
-    let submitted =
-        tokio::task::spawn_blocking(move || context.submit_external_event(envelope)).await;
-    match submitted {
-        Ok(Ok(receipt)) => {
-            let interaction_id = receipt.interaction_id.as_str().to_owned();
-            let assigned = voice.submitted(&interaction_id);
-            let frame = turn_json(&interaction_id, &assigned, bound_sid.as_str());
-            let stop = Arc::new(AtomicBool::new(false));
-            if let Some(previous) = subscription.replace(Arc::clone(&stop)) {
-                previous.store(true, Ordering::Relaxed);
-            }
-            spawn_turn_subscription(
-                state.context.clone(),
-                request.workspace_id.clone(),
-                interaction_id,
-                assigned.epoch,
-                turn_tx.clone(),
-                stop,
-            );
-            vec![frame]
-        }
-        Ok(Err(error)) => {
-            voice.rejected();
-            metrics.record_error("submit_rejected");
-            vec![
-                submit_rejected_json(reject_reason(&error)),
-                state_json(TurnPhase::Listening.as_str()),
-            ]
-        }
-        Err(_) => {
-            voice.rejected();
-            metrics.record_error("submit_rejected");
-            vec![
-                submit_rejected_json("提交任务未能完成"),
-                state_json(TurnPhase::Listening.as_str()),
-            ]
-        }
-    }
-}
-
-/// 处理订阅线程投递的助手增量、工具调用与终态；返回还需要下发的帧。
-fn handle_turn_signal(
-    signal: &TurnSignal,
-    voice: &mut VoiceTurn,
-    subscription: &mut Option<Arc<AtomicBool>>,
-    worker: Option<&Arc<VoiceWorker>>,
-) -> Vec<String> {
-    match signal {
-        TurnSignal::Delta { epoch, text } => {
-            if *epoch != voice.epoch() {
-                return Vec::new();
-            }
-            let speaks = voice.on_assistant_delta(text);
-            send_speaks(worker, &speaks);
-            Vec::new()
-        }
-        TurnSignal::ToolCall { epoch } => {
-            if *epoch == voice.epoch() {
-                voice.on_tool_call(Instant::now());
-            }
-            Vec::new()
-        }
-        TurnSignal::Question { .. } => Vec::new(),
-        TurnSignal::Completed { epoch, response } => {
-            if *epoch != voice.epoch() {
-                return Vec::new();
-            }
-            let plan = voice.on_turn_completed(Instant::now(), response.as_deref());
-            apply_turn_complete_plan(plan, worker, subscription)
-        }
-        TurnSignal::Closed { epoch } => {
-            if *epoch != voice.epoch() {
-                return Vec::new();
-            }
-            // 订阅断开后不会再有任何增量：按本轮结束收口，避免相位永久停在说话。
-            let plan = voice.on_turn_completed(Instant::now(), None);
-            apply_turn_complete_plan(plan, worker, subscription)
-        }
-    }
-}
-
-fn stop_subscription(slot: &mut Option<Arc<AtomicBool>>) {
-    if let Some(stop) = slot.take() {
-        stop.store(true, Ordering::Relaxed);
-    }
-}
-
-fn encode_audio_frame_into(frame: &mut Vec<u8>, epoch: u32, seq: u32, pcm: &[u8]) {
-    frame.clear();
-    frame.reserve(9 + pcm.len());
-    frame.push(0x02);
-    frame.extend_from_slice(&epoch.to_be_bytes());
-    frame.extend_from_slice(&seq.to_be_bytes());
-    frame.extend_from_slice(pcm);
-}
-
-async fn reject(socket: &mut WebSocket, code: &str) {
-    send_json(socket, error_json(code, "connect")).await;
-    close(socket).await;
-}
-
-/// 停播回执超时：记 `internal` 并强制清理一侧的可见动作。
-async fn force_drain_cleanup(
-    socket: &mut WebSocket,
-    metrics: &Arc<VoiceMetrics>,
-    subscription: &mut Option<Arc<AtomicBool>>,
-) {
-    metrics.record_error("internal");
-    metrics.record_drain_timeout();
-    send_json(socket, drain_timeout_json()).await;
-    send_json(socket, state_json(TurnPhase::Listening.as_str())).await;
-    stop_subscription(subscription);
-}
-
-async fn send_json(socket: &mut WebSocket, payload: String) {
-    let _ = socket.send(Message::Text(payload.into())).await;
-}
-
-async fn close(socket: &mut WebSocket) {
-    let _ = socket.send(Message::Close(None)).await;
 }
 
 #[cfg(test)]

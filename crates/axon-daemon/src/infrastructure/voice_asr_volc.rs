@@ -20,6 +20,7 @@ use std::time::{Duration, Instant};
 mod codec;
 use codec::*;
 
+use axon_rustls_provider::ensure_rustls_crypto_provider;
 use axon_voice_bridge::axon_voice_protocol::{
     Control, ErrorMsg, Final, Frame, Partial, Warm, decode_audio_in_slice,
 };
@@ -45,6 +46,10 @@ pub(super) const DEFAULT_ASR_LANGUAGE: &str = "zh";
 
 /// 建连超时：与预热合同值一致。
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+/// WebSocket 上行帧发送超时，避免弱网黑洞阻塞线程。
+const WS_SEND_TIMEOUT: Duration = Duration::from_secs(5);
+/// WebSocket 关闭帧发送超时。
+const WS_CLOSE_TIMEOUT: Duration = Duration::from_millis(800);
 /// 服务端 VAD 静音判停窗口（ms）：停顿超过该值即自动定稿，支撑免提连续对话。
 const DEFAULT_END_WINDOW_MS: u32 = 800;
 /// 首帧占用的序号；音频从它加一开始。
@@ -138,6 +143,8 @@ pub(super) struct VolcAsrTransport {
     language: String,
     /// 当前是否有未收尾的请求（已发首帧、未发末帧）。
     request_open: bool,
+    /// 当前连接是否已发送负序号末帧（等待收尾中，不可复发首帧）。
+    socket_finalized: bool,
     /// 是否已收线。
     closed: bool,
 }
@@ -167,6 +174,7 @@ impl VolcAsrTransport {
             frame_buf: Vec::with_capacity(4096),
             language: config.language.clone(),
             request_open: false,
+            socket_finalized: false,
             closed: false,
         };
         transport.connect()?;
@@ -175,6 +183,7 @@ impl VolcAsrTransport {
 
     /// 按配置建连；已有连接会被替换。
     fn connect(&mut self) -> Result<(), TransportError> {
+        ensure_rustls_crypto_provider();
         let mut request = self
             .config
             .endpoint
@@ -202,12 +211,17 @@ impl VolcAsrTransport {
             .map_err(|_| TransportError::Timeout)?
             .map_err(|error| TransportError::Write(format!("识别握手失败：{error}")))?;
         self.socket = Some(connected.0);
+        self.socket_finalized = false;
         Ok(())
     }
 
-    /// 开一次识别请求：无连接时先重连，再发首帧。
+    /// 开一次识别请求：无连接或旧连接已发末帧时先收尾重连，再发首帧。
     fn begin_request(&mut self) -> Result<(), TransportError> {
-        if self.socket.is_none() {
+        if self.socket.is_none() || self.socket_finalized {
+            if self.socket_finalized {
+                self.close_socket();
+                self.retire_socket();
+            }
             self.connect()?;
         }
         self.next_seq = FIRST_AUDIO_SEQ;
@@ -229,6 +243,7 @@ impl VolcAsrTransport {
     fn retire_socket(&mut self) {
         self.socket = None;
         self.request_open = false;
+        self.socket_finalized = false;
         self.committed_utterances = 0;
         self.last_partial.clear();
         self.has_uncommitted_audio = false;
@@ -255,7 +270,9 @@ impl VolcAsrTransport {
     fn close_socket(&mut self) {
         if let Some(mut socket) = self.socket.take() {
             let runtime = &self.runtime;
-            let _ = runtime.block_on(socket.send(Message::Close(None)));
+            let _ = runtime.block_on(async {
+                tokio::time::timeout(WS_CLOSE_TIMEOUT, socket.send(Message::Close(None))).await
+            });
         }
     }
 
@@ -314,7 +331,11 @@ impl VolcAsrTransport {
         };
         let runtime = &self.runtime;
         runtime
-            .block_on(socket.send(Message::Binary(bytes.into())))
+            .block_on(async {
+                tokio::time::timeout(WS_SEND_TIMEOUT, socket.send(Message::Binary(bytes.into())))
+                    .await
+            })
+            .map_err(|_| TransportError::Timeout)?
             .map_err(|error| TransportError::Write(format!("识别上行失败：{error}")))
     }
 
@@ -324,7 +345,10 @@ impl VolcAsrTransport {
         };
         let payload = tokio_tungstenite::tungstenite::Bytes::copy_from_slice(bytes);
         self.runtime
-            .block_on(socket.send(Message::Binary(payload)))
+            .block_on(async {
+                tokio::time::timeout(WS_SEND_TIMEOUT, socket.send(Message::Binary(payload))).await
+            })
+            .map_err(|_| TransportError::Timeout)?
             .map_err(|error| TransportError::Write(format!("识别上行失败：{error}")))
     }
 
@@ -527,8 +551,9 @@ impl HostTransport for VolcAsrTransport {
                     return Ok(());
                 }
                 self.send_audio(&[], true)?;
-                // 请求已收尾，连接留给 `recv` 收结果，收完再退役。
+                // 请求已收尾，连接留给 `recv` 收结果，但不可再复发首帧。
                 self.request_open = false;
+                self.socket_finalized = true;
                 Ok(())
             }
             Control::Cancel(cancel) => {

@@ -206,10 +206,6 @@ fn load_persona_context_from_root(
         .stable
         .as_ref()
         .map_or(0, |message| message.content.len());
-    let dynamic_bytes = context
-        .dynamic
-        .as_ref()
-        .map_or(0, |message| message.content.len());
     let total_us = elapsed_us(started);
     if total_us >= budget_ms.saturating_mul(1_000) {
         context.degraded = true;
@@ -219,6 +215,11 @@ fn load_persona_context_from_root(
     } else {
         context.dynamic = dynamic_message(&directive, &scene);
     }
+    // 动态段只在未降级时装配：字节数必须放在装配之后统计，放在前面遥测会恒为 0。
+    let dynamic_bytes = context
+        .dynamic
+        .as_ref()
+        .map_or(0, |message| message.content.len());
 
     if first_token_telemetry_enabled() {
         axon_logger::debug(&format!(

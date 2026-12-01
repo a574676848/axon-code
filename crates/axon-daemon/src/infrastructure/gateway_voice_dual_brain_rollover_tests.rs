@@ -6,7 +6,7 @@ use super::gateway_voice_worker::{BoxedTransport, HostLauncher};
 use super::test_support::{RecordingIngress, TEST_AUTH_TOKEN, TestServer};
 use super::voice_front_brain::{
     FrontBrainRequest, FrontBrainToolCall, FrontBrainTurnOutput, TOOL_COMPACT_CONTEXT,
-    TOOL_HANDOFF_TO_AGENT, VoiceFrontBrain, VoiceSessionControl,
+    TOOL_HANDOFF_TO_AGENT, TOOL_QUERY_HANDOFF, VoiceFrontBrain, VoiceSessionControl,
 };
 use axon_voice_bridge::axon_voice_protocol::{
     AudioEnd, Control, Final, Frame, Heartbeat, Warm, decode_frame,
@@ -28,6 +28,7 @@ struct StubHost {
     next_seq: AtomicU32,
     reply_tx: std::sync::mpsc::Sender<Frame>,
     replies: std::sync::mpsc::Receiver<Frame>,
+    spoken_texts: Option<Arc<Mutex<Vec<String>>>>,
 }
 
 impl StubHost {
@@ -52,11 +53,16 @@ impl HostTransport for StubHost {
                 queue_in: 0,
                 queue_out: 0,
             }))),
-            Control::Speak(speak) => self.reply(Frame::AudioOut {
-                epoch: speak.epoch,
-                seq: speak.seq,
-                audio: vec![0x11, 0x22, 0x33, 0x44],
-            }),
+            Control::Speak(speak) => {
+                if let Some(captured) = self.spoken_texts.as_ref() {
+                    captured.lock().unwrap().push(speak.text.clone());
+                }
+                self.reply(Frame::AudioOut {
+                    epoch: speak.epoch,
+                    seq: speak.seq,
+                    audio: vec![0x11, 0x22, 0x33, 0x44],
+                });
+            }
             Control::SpeakFinish(finish) => {
                 self.reply(Frame::Control(Control::AudioEnd(AudioEnd {
                     epoch: finish.epoch,
@@ -114,6 +120,19 @@ fn stub_host() -> HostLauncher {
             next_seq: AtomicU32::new(1),
             reply_tx,
             replies,
+            spoken_texts: None,
+        }) as BoxedTransport)
+    })
+}
+
+fn stub_host_recording_speaks(spoken_texts: Arc<Mutex<Vec<String>>>) -> HostLauncher {
+    Arc::new(move || {
+        let (reply_tx, replies) = std::sync::mpsc::channel();
+        Ok(Box::new(StubHost {
+            next_seq: AtomicU32::new(1),
+            reply_tx,
+            replies,
+            spoken_texts: Some(Arc::clone(&spoken_texts)),
         }) as BoxedTransport)
     })
 }
@@ -357,4 +376,40 @@ async fn compact_context_rolls_over_history_preserves_handoff_and_prewarms_on_st
     let status = http_get_voice_status(server.address);
     assert_eq!(status["metrics"]["frontBrainPrewarms"], 1);
     assert_eq!(status["metrics"]["frontBrainCompactions"], 1);
+}
+
+#[tokio::test]
+async fn query_handoff_must_speak_even_after_front_brain_already_spoke() {
+    let ingress = RecordingIngress::idle();
+    let control = Arc::new(NoopControl::default());
+    let spoken = Arc::new(Mutex::new(Vec::new()));
+    let front_brain = RolloverFrontBrain::new(vec![(
+        vec!["好，我看看。"],
+        vec![FrontBrainToolCall {
+            id: "call-q".to_owned(),
+            name: TOOL_QUERY_HANDOFF.to_owned(),
+            arguments: serde_json::json!({}),
+        }],
+    )]);
+    let (server, _) = TestServer::start_dual_brain(
+        Arc::clone(&ingress),
+        timeouts(),
+        stub_host_recording_speaks(Arc::clone(&spoken)),
+        Some(Arc::clone(&front_brain) as Arc<dyn VoiceFrontBrain>),
+        Some(Arc::clone(&control) as Arc<dyn VoiceSessionControl>),
+    );
+
+    let mut socket = connect_start(&server, "ws-must-speak").await;
+    send_audio(&mut socket).await;
+    drain_turn(&mut socket).await;
+
+    let texts = spoken.lock().unwrap().join(" ");
+    assert!(
+        texts.contains("好，我看看"),
+        "前脑先说出的增量应送达 TTS：{texts}"
+    );
+    assert!(
+        texts.contains("当前没有正在运行或历史主会话委派"),
+        "P0-11: query_handoff 的 MustSpeak 结果即使用户已听到前导文本也不得被吞掉：{texts}"
+    );
 }

@@ -11,7 +11,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use axon_prompts::{render_voice_announcement_completed, render_voice_announcement_question};
+use axon_prompts::{
+    render_voice_announcement_completed, render_voice_announcement_failed,
+    render_voice_announcement_question,
+};
 
 use super::gateway_voice_turn::TurnPhase;
 use super::voice_front_brain::{FrontBrainHandoffSnapshot, FrontBrainPendingQuestion};
@@ -185,6 +188,24 @@ impl VoiceHandoffRegistry {
         Some((entry.handoff_id.clone(), entry.instruction.clone()))
     }
 
+    /// 标记指定 `interaction_id` 对应委派为已取消并停止其事件订阅循环。
+    pub(super) fn mark_cancelled_by_interaction(&mut self, interaction_id: &str) -> bool {
+        let Some(entry) = self
+            .entries
+            .iter_mut()
+            .rev()
+            .find(|entry| entry.interaction_id == interaction_id)
+        else {
+            return false;
+        };
+        entry.stop_flag.store(true, Ordering::Relaxed);
+        if !entry.status.is_active() {
+            return false;
+        }
+        entry.status = VoiceHandoffStatus::Cancelled;
+        true
+    }
+
     /// 标记匹配 `handoff_id`（或最新活跃委派）为已取消并停止其事件订阅线程。
     pub(super) fn mark_cancelled(&mut self, handoff_id: Option<&str>) -> Option<String> {
         let needle = handoff_id.map(str::trim).filter(|id| !id.is_empty());
@@ -274,13 +295,19 @@ impl Drop for VoiceHandoffRegistry {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum SafeAnnouncement {
     /// 主会话委派完成收口。
-    HandoffCompleted {
+    Completed {
         handoff_id: String,
         instruction: String,
         summary: String,
     },
+    /// 主会话委派执行失败或被拒绝。
+    Failed {
+        handoff_id: String,
+        instruction: String,
+        reason: String,
+    },
     /// 主会话委派发起用户提问，需口头转述问题。
-    HandoffQuestion {
+    Question {
         handoff_id: String,
         call_id: String,
         summary: String,
@@ -292,12 +319,17 @@ impl SafeAnnouncement {
     #[must_use]
     pub(super) fn into_prompt_text(self) -> String {
         match self {
-            Self::HandoffCompleted {
+            Self::Completed {
                 handoff_id,
                 instruction,
                 summary,
             } => render_voice_announcement_completed(&handoff_id, &instruction, &summary),
-            Self::HandoffQuestion {
+            Self::Failed {
+                handoff_id,
+                instruction,
+                reason,
+            } => render_voice_announcement_failed(&handoff_id, &instruction, &reason),
+            Self::Question {
                 handoff_id,
                 call_id,
                 summary,
@@ -416,7 +448,7 @@ mod tests {
     #[test]
     fn safe_announcer_defers_when_speaking_or_busy_and_drains_when_quiet() {
         let mut announcer = SafeAnnouncer::new();
-        announcer.push(SafeAnnouncement::HandoffCompleted {
+        announcer.push(SafeAnnouncement::Completed {
             handoff_id: "handoff-1".to_owned(),
             instruction: "构建项目".to_owned(),
             summary: "全部通过".to_owned(),
@@ -437,10 +469,7 @@ mod tests {
                 .is_none()
         );
         let item = announcer.pop_if_ready(TurnPhase::Listening, false, false);
-        assert!(matches!(
-            item,
-            Some(SafeAnnouncement::HandoffCompleted { .. })
-        ));
+        assert!(matches!(item, Some(SafeAnnouncement::Completed { .. })));
         assert!(
             announcer
                 .pop_if_ready(TurnPhase::Listening, false, false)

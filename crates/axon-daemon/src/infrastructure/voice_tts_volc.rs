@@ -137,11 +137,17 @@ pub(super) async fn synth_wav(cfg: &VolcTtsConfig, text: &str) -> Result<Vec<u8>
 
     let deadline = tokio::time::Instant::now() + SYNTH_TIMEOUT;
     let first_audio_deadline = tokio::time::Instant::now() + FIRST_AUDIO_TIMEOUT;
+    const WS_SEND_TIMEOUT: Duration = Duration::from_secs(5);
+    const WS_CLOSE_TIMEOUT: Duration = Duration::from_millis(800);
 
     // 1. StartConnection -> ConnectionStarted
-    sink.send(Message::Binary(start_connection_frame().into()))
-        .await
-        .map_err(|_| TtsError::Transport)?;
+    tokio::time::timeout(
+        WS_SEND_TIMEOUT,
+        sink.send(Message::Binary(start_connection_frame().into())),
+    )
+    .await
+    .map_err(|_| TtsError::Timeout)?
+    .map_err(|_| TtsError::Transport)?;
     await_event(
         &mut stream,
         EVENT_CONNECTION_STARTED,
@@ -151,10 +157,14 @@ pub(super) async fn synth_wav(cfg: &VolcTtsConfig, text: &str) -> Result<Vec<u8>
 
     // 2. StartSession -> SessionStarted
     let session_id = uuid::Uuid::new_v4().simple().to_string();
-    sink.send(Message::Binary(
-        start_session_frame(&session_id, &cfg.speaker, cfg.speech_rate).into(),
-    ))
+    tokio::time::timeout(
+        WS_SEND_TIMEOUT,
+        sink.send(Message::Binary(
+            start_session_frame(&session_id, &cfg.speaker, cfg.speech_rate).into(),
+        )),
+    )
     .await
+    .map_err(|_| TtsError::Timeout)?
     .map_err(|_| TtsError::Transport)?;
     await_event(
         &mut stream,
@@ -164,14 +174,22 @@ pub(super) async fn synth_wav(cfg: &VolcTtsConfig, text: &str) -> Result<Vec<u8>
     .await?;
 
     // 3. TaskRequest + FinishSession
-    sink.send(Message::Binary(
-        task_request_frame(&session_id, text).into(),
-    ))
+    tokio::time::timeout(
+        WS_SEND_TIMEOUT,
+        sink.send(Message::Binary(
+            task_request_frame(&session_id, text).into(),
+        )),
+    )
     .await
+    .map_err(|_| TtsError::Timeout)?
     .map_err(|_| TtsError::Transport)?;
-    sink.send(Message::Binary(finish_session_frame(&session_id).into()))
-        .await
-        .map_err(|_| TtsError::Transport)?;
+    tokio::time::timeout(
+        WS_SEND_TIMEOUT,
+        sink.send(Message::Binary(finish_session_frame(&session_id).into())),
+    )
+    .await
+    .map_err(|_| TtsError::Timeout)?
+    .map_err(|_| TtsError::Transport)?;
 
     // 4. 接收音频分片直到 SessionFinished
     let mut audio: Vec<u8> = Vec::new();
@@ -206,10 +224,12 @@ pub(super) async fn synth_wav(cfg: &VolcTtsConfig, text: &str) -> Result<Vec<u8>
     }
 
     // 5. 优雅收线
-    let _ = sink
-        .send(Message::Binary(finish_connection_frame().into()))
-        .await;
-    let _ = sink.close().await;
+    let _ = tokio::time::timeout(
+        WS_CLOSE_TIMEOUT,
+        sink.send(Message::Binary(finish_connection_frame().into())),
+    )
+    .await;
+    let _ = tokio::time::timeout(WS_CLOSE_TIMEOUT, sink.close()).await;
     if audio.is_empty() {
         return Err(TtsError::Empty);
     }

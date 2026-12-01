@@ -87,25 +87,33 @@ pub(super) async fn synth_wav(cfg: &DashscopeTtsConfig, text: &str) -> Result<Ve
             .map_err(|_| TtsError::Timeout)?
             .map_err(|_| TtsError::Transport)?;
 
+    const WS_SEND_TIMEOUT: Duration = Duration::from_secs(5);
+    const WS_CLOSE_TIMEOUT: Duration = Duration::from_millis(800);
     let task_id = Uuid::new_v4().simple().to_string();
     let run_task = run_task_payload(&task_id, cfg);
-    socket
-        .send(Message::Text(run_task.into()))
+    tokio::time::timeout(WS_SEND_TIMEOUT, socket.send(Message::Text(run_task.into())))
         .await
+        .map_err(|_| TtsError::Timeout)?
         .map_err(|_| TtsError::Transport)?;
 
     let deadline = tokio::time::Instant::now() + SYNTH_TIMEOUT;
     let first_audio_deadline = tokio::time::Instant::now() + FIRST_AUDIO_TIMEOUT;
     await_task_started(&mut socket, first_audio_deadline.min(deadline)).await?;
 
-    socket
-        .send(Message::Text(continue_task_payload(&task_id, text).into()))
-        .await
-        .map_err(|_| TtsError::Transport)?;
-    socket
-        .send(Message::Text(finish_task_payload(&task_id).into()))
-        .await
-        .map_err(|_| TtsError::Transport)?;
+    tokio::time::timeout(
+        WS_SEND_TIMEOUT,
+        socket.send(Message::Text(continue_task_payload(&task_id, text).into())),
+    )
+    .await
+    .map_err(|_| TtsError::Timeout)?
+    .map_err(|_| TtsError::Transport)?;
+    tokio::time::timeout(
+        WS_SEND_TIMEOUT,
+        socket.send(Message::Text(finish_task_payload(&task_id).into())),
+    )
+    .await
+    .map_err(|_| TtsError::Timeout)?
+    .map_err(|_| TtsError::Transport)?;
 
     let mut audio: Vec<u8> = Vec::new();
     loop {
@@ -133,7 +141,7 @@ pub(super) async fn synth_wav(cfg: &DashscopeTtsConfig, text: &str) -> Result<Ve
             Some(Err(_)) => return Err(TtsError::Transport),
         }
     }
-    let _ = socket.close(None).await;
+    let _ = tokio::time::timeout(WS_CLOSE_TIMEOUT, socket.close(None)).await;
     if audio.is_empty() {
         return Err(TtsError::Empty);
     }

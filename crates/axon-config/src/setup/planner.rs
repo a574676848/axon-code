@@ -51,6 +51,7 @@ impl SetupPlanner {
             }) {
                 candidate.agent.default_model.clear();
             }
+            let _ = clear_missing_voice_front_model(&mut candidate);
             changed_summary.push(format!("已移除供应商 {provider_name} 及其模型"));
         }
 
@@ -126,6 +127,7 @@ impl SetupPlanner {
             candidate
                 .providers
                 .retain(|provider| provider.name != provider_name);
+            let _ = clear_missing_voice_front_model(&mut candidate);
             changed.push("reset_provider".to_owned());
             if agent_model_slots_reference_missing(&candidate) {
                 if candidate.models.is_empty() {
@@ -469,6 +471,21 @@ impl SetupPlanner {
             effective_api_key_env: effective_key,
         })
     }
+}
+
+fn clear_missing_voice_front_model(candidate: &mut AxonConfig) -> bool {
+    let Some(front) = candidate.voice.normalized_front_model().map(str::to_owned) else {
+        return false;
+    };
+    let exists = candidate
+        .models
+        .iter()
+        .any(|model| !model.supports_embedding && (model.name == front || model.id == front));
+    if !exists {
+        candidate.voice.front_model = None;
+        return true;
+    }
+    false
 }
 
 /// 解析模型级关闭思考写法；未知取值直接拒绝，避免把拼错的值写进配置。

@@ -104,7 +104,8 @@ export const INTERACTION_SUBSCRIBE_PREFIX = 'interaction:';
  * 没有可以读的轮次标识；会话级订阅（轮次头）则不属于任何一条 Interaction。
  * 认不出来时返回空串，调用方据此退回「只认当前活跃轮次」的旧口径。
  */
-export function subscribedInteractionId(subscribeId: string): string {
+export function subscribedInteractionId(subscribeId: string | undefined): string {
+  if (typeof subscribeId !== 'string') return '';
   return subscribeId.startsWith(INTERACTION_SUBSCRIBE_PREFIX)
     ? subscribeId.slice(INTERACTION_SUBSCRIBE_PREFIX.length)
     : '';

@@ -25,6 +25,8 @@ export interface StreamPlayerEvents {
 
 /** 一个可按块推送的播放器（支持跨轮重置与区分自然排空/立即打断）。 */
 export interface VoiceStreamPlayer {
+  /** 在用户手势内提前创建并尝试恢复 AudioContext，避免 WebView 自动播放策略挂起音频输出。 */
+  unlock(): void;
   /** 推入一块 base64 编码的 s16le PCM。 */
   push(pcmBase64: string): void;
   /** 标记本轮流结束：待在途音频块全部自然播完后才回调 `onDrained`。 */
@@ -69,6 +71,7 @@ export function createVoiceStreamPlayer(events: StreamPlayerEvents): VoiceStream
   let ended = false;
   let drained = false;
   let holdTimer: ReturnType<typeof setTimeout> | null = null;
+  let suspendFallbackTimer: ReturnType<typeof setTimeout> | null = null;
 
   const clearHoldTimer = (): void => {
     if (holdTimer !== null) {
@@ -92,14 +95,27 @@ export function createVoiceStreamPlayer(events: StreamPlayerEvents): VoiceStream
     return context;
   };
 
+  const clearSuspendFallback = (): void => {
+    if (suspendFallbackTimer !== null) {
+      globalThis.clearTimeout(suspendFallbackTimer);
+      suspendFallbackTimer = null;
+    }
+  };
+
   const clearSources = (): void => {
     clearHoldTimer();
+    clearSuspendFallback();
     for (const source of sources) {
       source.onended = null;
       try {
         source.stop();
       } catch {
         // 已经自然结束的块再停一次会抛，忽略即可。
+      }
+      try {
+        if (typeof source.disconnect === 'function') source.disconnect();
+      } catch {
+        // 节点未连接或已断开时忽略。
       }
     }
     sources = new Set();
@@ -108,6 +124,7 @@ export function createVoiceStreamPlayer(events: StreamPlayerEvents): VoiceStream
 
   const finish = (): void => {
     if (drained || closed) return;
+    clearSuspendFallback();
     drained = true;
     resetLevel();
     events.onDrained();
@@ -141,6 +158,11 @@ export function createVoiceStreamPlayer(events: StreamPlayerEvents): VoiceStream
     sources.add(source);
     source.onended = () => {
       sources.delete(source);
+      try {
+        if (typeof source.disconnect === 'function') source.disconnect();
+      } catch {
+        // 节点已断开时忽略。
+      }
       settle();
     };
     try {
@@ -160,10 +182,28 @@ export function createVoiceStreamPlayer(events: StreamPlayerEvents): VoiceStream
     }, 110);
   };
 
+  const unlock = (): void => {
+    if (closed) return;
+    const ctx = ensureContext();
+    if (ctx !== null && ctx.state === 'suspended') {
+      void ctx.resume().catch(() => undefined);
+    }
+  };
+
   const endOfStream = (): void => {
     if (closed) return;
     ended = true;
     settle();
+    if (!drained && context !== null && context.state !== 'running') {
+      clearSuspendFallback();
+      suspendFallbackTimer = globalThis.setTimeout(() => {
+        suspendFallbackTimer = null;
+        if (!closed && ended && !drained) {
+          clearSources();
+          finish();
+        }
+      }, 400);
+    }
   };
 
   const stop = (options: { drain?: boolean } = {}): void => {
@@ -192,5 +232,5 @@ export function createVoiceStreamPlayer(events: StreamPlayerEvents): VoiceStream
     }
   };
 
-  return { push, endOfStream, stop, reset, destroy };
+  return { unlock, push, endOfStream, stop, reset, destroy };
 }

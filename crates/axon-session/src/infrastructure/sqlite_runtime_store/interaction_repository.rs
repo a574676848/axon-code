@@ -45,6 +45,7 @@ const SELECT_CLAIMABLE_INTERACTIONS: &str = "SELECT queued.interaction_id,queued
      LEFT JOIN work_items AS current ON current.inbox_id=queued.interaction_id \
      WHERE COALESCE(owner.kind,'primary') IN ('primary','cron','goal') \
        AND queued.terminal_kind IS NULL \
+       AND queued.source_message_id NOT LIKE 'voice-front:%' \
        AND (current.execution_id IS NULL OR current.status=?1) \
        AND NOT EXISTS(SELECT 1 FROM work_item_history AS done \
                       WHERE done.inbox_id=queued.interaction_id) \
@@ -332,7 +333,7 @@ impl InteractionStore for SqliteRuntimeStore {
             .map_err(runtime_error)?
             .execute(
                 "UPDATE inbox SET terminal_kind=?2, updated_at_ms=?3 \
-                 WHERE interaction_id=?1 AND source_channel=?4",
+                 WHERE interaction_id=?1 AND (source_channel=?4 OR source_message_id LIKE 'voice-front:%')",
                 params![
                     interaction_id.as_str(),
                     terminal_kind.as_str(),

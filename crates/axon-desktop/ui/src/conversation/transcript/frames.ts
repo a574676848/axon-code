@@ -74,6 +74,7 @@ import {
   appendTurnSummary,
   durationFromEvents,
   findQuestionCell,
+  findTurnIndexByInteraction,
   hasTurnSummary,
   openTurn,
   questionSettled,
@@ -83,6 +84,25 @@ import {
   withJobLedger,
   withTurn,
 } from './turns';
+
+/**
+ * 解析终态帧（完成/失败/不确定）的目标轮次归属。
+ *
+ * 载荷自带归属时优先认它；缺省仅当订阅归属确已对应某条已打开轮次时回落到订阅归属，
+ * 避免未绑定真实 `interactionId` 的离线测试或旧载荷被错判成「不属于本地打开轮次」。
+ */
+function resolveTerminalOwner(
+  state: ConversationState,
+  payloadOwner: string | null | undefined,
+  subscribeOwner: string,
+): string | null {
+  const explicit = (payloadOwner ?? '').trim();
+  if (explicit.length > 0) return explicit;
+  if (subscribeOwner.length > 0 && findTurnIndexByInteraction(state, subscribeOwner) >= 0) {
+    return subscribeOwner;
+  }
+  return null;
+}
 
 /** 逐帧归约。 */
 export function applyFrames(
@@ -126,14 +146,16 @@ function applyFrame(
   }
   const cursor = frame.cursor ?? state.cursor;
   const withCursor = cursor === state.cursor ? state : { ...state, cursor };
+  const subscribeOwner =
+    typeof frame.subscribeId === 'string' ? subscribedInteractionId(frame.subscribeId) : '';
   if (frame.eventType === EVENT_TYPE_WIRE) {
     const envelope = parsePayload<WireEventEnvelope>(frame.payloadJson);
     if (envelope === null) return withCursor;
-    return applyWireEvent(withCursor, envelope, nowMs);
+    return applyWireEvent(withCursor, envelope, nowMs, subscribeOwner);
   }
   if (frame.eventType === EVENT_TYPE_RUNTIME_OBSERVATION) {
     const observation = parsePayload<RuntimeObservationFrame>(frame.payloadJson);
-    return observation === null ? withCursor : applyObservation(withCursor, observation);
+    return observation === null ? withCursor : applyObservation(withCursor, observation, subscribeOwner);
   }
   if (frame.eventType === EVENT_TYPE_INTERACTION_STATUS) {
     const status = parsePayload<InteractionStatus>(frame.payloadJson);
@@ -143,7 +165,7 @@ function applyFrame(
           withCursor,
           status,
           nowMs,
-          subscribedInteractionId(frame.subscribeId),
+          subscribeOwner,
         );
   }
   if (frame.eventType === EVENT_TYPE_TURN_COMPLETED) {
@@ -154,6 +176,7 @@ function applyFrame(
       generation?: GenerationMetricsPayload;
       usage?: WireUsageUpdate;
     }>(frame.payloadJson);
+    const completedOwner = resolveTerminalOwner(withCursor, payload?.interactionId, subscribeOwner);
     /*
      * 用量帧在实时流里是「该条 provider 流的快照」，收尾负载另存了同形的一份。
      * 先把还在跑的那条流并入累计：累计一旦有过观测，这份快照就与最后一条流同源，
@@ -163,7 +186,7 @@ function applyFrame(
     const withUsage = applyTurnCompletedUsage(
       withCursor,
       payload?.usage ?? null,
-      payload?.interactionId ?? null,
+      completedOwner,
     );
     return applyTurnCompleted(
       withUsage,
@@ -173,14 +196,24 @@ function applyFrame(
       payload?.generation ?? null,
       // 终态载荷里的结构化失败优先；没有时由正文里的回执解读兜底。
       failureReportFromPayload(payload),
-      payload?.interactionId ?? null,
+      completedOwner,
     );
   }
   if (frame.eventType === EVENT_TYPE_TURN_FAILED) {
-    return applyTurnFailed(withCursor, frame.payloadJson, nowMs, payloadInteractionId(frame.payloadJson));
+    const failedOwner = resolveTerminalOwner(
+      withCursor,
+      payloadInteractionId(frame.payloadJson),
+      subscribeOwner,
+    );
+    return applyTurnFailed(withCursor, frame.payloadJson, nowMs, failedOwner);
   }
   if (frame.eventType === EVENT_TYPE_TURN_UNCERTAIN) {
-    return applyTurnUncertain(withCursor, frame.payloadJson, nowMs, payloadInteractionId(frame.payloadJson));
+    const uncertainOwner = resolveTerminalOwner(
+      withCursor,
+      payloadInteractionId(frame.payloadJson),
+      subscribeOwner,
+    );
+    return applyTurnUncertain(withCursor, frame.payloadJson, nowMs, uncertainOwner);
   }
   return withCursor;
 }
@@ -190,11 +223,12 @@ function payloadInteractionId(payloadJson: string): string | null {
   return parsePayload<{ interactionId?: string }>(payloadJson)?.interactionId ?? null;
 }
 
-/** 一条 wire 事件落到当前活跃轮次上。 */
+/** 一条 wire 事件按归属落到对应轮次上（并发多轮互不串扰）。 */
 function applyWireEvent(
   state: ConversationState,
   envelope: WireEventEnvelope,
   nowMs: number,
+  subscribeInteractionId = '',
 ): ConversationState {
   // UQ-102: 提问状态权威驻留于 state.pendingQuestions，零轮次或历史卸载不影响其权威性
   const question = wirePayload<WireUserQuestion>(envelope.kind, 'userQuestion');
@@ -240,13 +274,6 @@ function applyWireEvent(
    * 用户消息的 partId（`user:<action-id>`），同一轮会先有一份骨架、再长出一份帧轮，
    * 正文里就会出现两条一样的用户消息。
    */
-  if (incomingUser !== null && state.turns.length > 0 && !hasOpenTurn(state)) {
-    state = openTurn(
-      state,
-      envelope.interactionId ?? incomingUser.partId,
-      envelope.recordedAtMs,
-    );
-  }
   if (state.turns.length === 0) {
     if (incomingUser === null && question === null) return state;
     // 轮次键取归属标识：`session` 只是旧载荷的附带事实，子代理的帧不带它，
@@ -255,8 +282,30 @@ function applyWireEvent(
     if (turnKey.length === 0) return state;
     state = openTurn(state, turnKey, envelope.recordedAtMs);
   }
-  const position = activeTurnIndex(state);
-  if (position < 0) return state;
+  const ownerId = (envelope.interactionId ?? subscribeInteractionId).trim();
+  let position = ownerId.length > 0 ? findTurnIndexByInteraction(state, ownerId) : -1;
+  /*
+   * 并发多轮（如语音快答与后台委派交错、或上一轮已经收口）到达新用户消息时，
+   * 不得挤进别条已绑定交互标识的轮次，必须为该归属单开一轮。
+   */
+  if (
+    position < 0 &&
+    incomingUser !== null &&
+    (!hasOpenTurn(state) || (ownerId.length > 0 && state.turns.some((turn) => turn.interactionId !== null)))
+  ) {
+    const turnKey = ownerId || incomingUser.partId;
+    state = openTurn(state, turnKey, envelope.recordedAtMs);
+    position = findTurnIndexByInteraction(state, turnKey);
+  }
+  if (position < 0) {
+    const fallback = activeTurnIndex(state);
+    if (fallback < 0) return state;
+    const candidate = state.turns[fallback];
+    if (ownerId.length > 0 && candidate.interactionId !== null && candidate.interactionId !== ownerId) {
+      return state;
+    }
+    position = fallback;
+  }
   const kind = envelope.kind;
   state = withTurn(state, position, (turn) => ({
     ...turn,
@@ -523,10 +572,11 @@ function providerActivity(status: WireProviderStatus): string {
   }
 }
 
-/** 运行指标帧：只写指标，不产生正文单元。 */
+/** 运行指标帧：只写指标，不产生正文单元；按归属或订阅标识定位轮次。 */
 function applyObservation(
   state: ConversationState,
   frame: RuntimeObservationFrame,
+  subscribeInteractionId = '',
 ): ConversationState {
   const next: ConversationState = {
     ...state,
@@ -535,12 +585,22 @@ function applyObservation(
   };
   // 未采集的子结构在线上是 null 而不只是缺字段，两者都必须视作「本帧无该指标」。
   if (frame.generation === undefined || frame.generation === null) return next;
-  const position = activeTurnIndex(next);
+  const explicitTurnId = (frame.turnId ?? '').trim();
+  let position = -1;
+  if (explicitTurnId.length > 0) {
+    position = findTurnIndexByInteraction(next, explicitTurnId);
+  } else if (subscribeInteractionId.length > 0) {
+    position = findTurnIndexByInteraction(next, subscribeInteractionId);
+    if (position < 0) {
+      const fallback = activeTurnIndex(next);
+      if (fallback >= 0 && next.turns[fallback].interactionId === null) {
+        position = fallback;
+      }
+    }
+  } else {
+    position = activeTurnIndex(next);
+  }
   if (position < 0) return next;
-  const turn = next.turns[position];
-  // 收尾指标帧按广播投递，可能属于别的会话：turnId 为空表示全局帧，
-  // 非空时必须与本轮一致，否则会把别人的速率写到这一轮上。
-  if (frame.turnId !== undefined && frame.turnId !== '' && frame.turnId !== turn.id) return next;
   // 乱序帧丢弃；终态回合不再丢弃，因为首字与速率正是在收口那一刻才补齐的。
   if (frame.generatedAtMs < next.lastObservationAtMs) {
     return { ...next, observation: frame, lastObservationAtMs: Math.max(next.lastObservationAtMs, frame.generatedAtMs) };

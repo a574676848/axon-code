@@ -5,7 +5,9 @@
 
 use super::gateway_voice_metrics::VoiceMetrics;
 use super::gateway_voice_out_frames::{error_json, error_json_with_family, state_json};
-use super::gateway_voice_provider::{ProviderSession, VoiceRuntime, open};
+#[cfg(test)]
+use super::gateway_voice_provider::ProviderSession;
+use super::gateway_voice_provider::{VoiceRuntime, open};
 use axon_voice_bridge::{BridgeError, HostTransport, VoiceBridge};
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -346,12 +348,13 @@ pub(super) fn spawn_worker(
     out: VoiceOutSender,
     warmup: Duration,
     metrics: Arc<VoiceMetrics>,
-    runtime: &VoiceRuntime,
+    runtime: Arc<VoiceRuntime>,
 ) -> Result<Arc<VoiceWorker>, (String, bool)> {
-    let session =
-        open(runtime, Arc::clone(&metrics)).map_err(|code| (error_json(code, "arming"), false))?;
-    Ok(spawn_worker_with(
-        session,
+    if runtime.asr().is_none() {
+        return Err((error_json("provider_unavailable", "arming"), false));
+    }
+    Ok(spawn_worker_from_source(
+        WorkerSessionSource::OpenFromRuntime(runtime),
         session_id.to_owned(),
         out,
         warmup,
@@ -367,8 +370,25 @@ pub(super) type BoxedTransport = Box<dyn HostTransport + Send>;
 pub(super) type HostLauncher = std::sync::Arc<dyn Fn() -> Result<BoxedTransport, ()> + Send + Sync>;
 
 /// 用给定的提供方通道启动工作线程。
+#[cfg(test)]
 pub(super) fn spawn_worker_with(
     session: ProviderSession,
+    session_id: String,
+    out: VoiceOutSender,
+    warmup: Duration,
+    metrics: Arc<VoiceMetrics>,
+) -> Arc<VoiceWorker> {
+    spawn_worker_from_source(
+        WorkerSessionSource::Ready(session),
+        session_id,
+        out,
+        warmup,
+        metrics,
+    )
+}
+
+fn spawn_worker_from_source(
+    source: WorkerSessionSource,
     session_id: String,
     out: VoiceOutSender,
     warmup: Duration,
@@ -378,10 +398,7 @@ pub(super) fn spawn_worker_with(
     let worker = Arc::new(VoiceWorker::new(Arc::clone(&queue), Arc::clone(&metrics)));
     std::thread::spawn(move || {
         run_worker(
-            WorkerConfig {
-                session,
-                session_id,
-            },
+            WorkerConfig { source, session_id },
             queue,
             out,
             warmup,
@@ -417,12 +434,18 @@ impl super::GatewayHttpState {
             ));
         }
         let runtime = self.voice_runtime.snapshot();
-        spawn_worker(session_id, out, warmup, metrics, &runtime)
+        spawn_worker(session_id, out, warmup, metrics, runtime)
     }
 }
 
+enum WorkerSessionSource {
+    #[cfg(test)]
+    Ready(ProviderSession),
+    OpenFromRuntime(Arc<VoiceRuntime>),
+}
+
 struct WorkerConfig {
-    session: ProviderSession,
+    source: WorkerSessionSource,
     session_id: String,
 }
 
@@ -433,10 +456,20 @@ fn run_worker(
     warmup: Duration,
     metrics: Arc<VoiceMetrics>,
 ) {
-    let WorkerConfig {
-        session,
-        session_id,
-    } = config;
+    let WorkerConfig { source, session_id } = config;
+    let session = match source {
+        #[cfg(test)]
+        WorkerSessionSource::Ready(session) => session,
+        WorkerSessionSource::OpenFromRuntime(runtime) => match open(&runtime, Arc::clone(&metrics))
+        {
+            Ok(session) => session,
+            Err(code) => {
+                metrics.record_error(code);
+                out.send_control(VoiceOut::Text(error_json(code, "arming")));
+                return;
+            }
+        },
+    };
     let mut bridge = VoiceBridge::new(session.transport);
     match bridge.warmup(session.family, &session.model, warmup) {
         Ok(Some(warm)) => metrics.set_rtf(warm.rtf_p50),

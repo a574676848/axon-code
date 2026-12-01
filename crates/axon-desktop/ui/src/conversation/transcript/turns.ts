@@ -110,6 +110,29 @@ export function openTurn(state: ConversationState, turnId: string, nowMs: number
   };
 }
 
+/** 按 Interaction 标识倒序查找对应轮次（同时兼容仅设 `id` 的索引骨架与已绑 `interactionId` 的本地轮）。 */
+export function findTurnIndexByInteraction(state: ConversationState, interactionId: string): number {
+  const target = interactionId.trim();
+  if (target.length === 0) return -1;
+  for (let position = state.turns.length - 1; position >= 0; position -= 1) {
+    const turn = state.turns[position];
+    if (turn.id === target || turn.interactionId === target) return position;
+  }
+  return -1;
+}
+
+/**
+ * 帧/状态归属落点：携带非空 `interactionId` 时严格按归属定位（找不到返回 -1），
+ * 仅无归属标识的兼容载荷回落到当前活跃轮次。
+ */
+export function targetTurnIndex(
+  state: ConversationState,
+  interactionId: string | null | undefined,
+): number {
+  const target = (interactionId ?? '').trim();
+  return target.length === 0 ? activeTurnIndex(state) : findTurnIndexByInteraction(state, target);
+}
+
 /** 当前活跃轮次：最后一条尚未收口的轮次，缺省时用最后一条真实轮次。 */
 export function activeTurnIndex(state: ConversationState): number {
   for (let position = state.turns.length - 1; position >= 0; position -= 1) {

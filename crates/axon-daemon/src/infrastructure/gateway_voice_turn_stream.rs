@@ -43,6 +43,18 @@ pub(super) enum TurnSignal {
         /// 收口回复正文；没有时为空。
         response: Option<String>,
     },
+    /// 本轮异常失败或不确定。
+    Failed {
+        /// 轮次。
+        epoch: u32,
+        /// 失败原因摘要；没有时为空。
+        reason: Option<String>,
+    },
+    /// 本轮被取消/中断。
+    Interrupted {
+        /// 轮次。
+        epoch: u32,
+    },
     /// 订阅已断开。
     Closed {
         /// 轮次。
@@ -57,6 +69,8 @@ enum ParsedEvent {
     ToolCall,
     Question { call_id: String, summary: String },
     Completed(Option<String>),
+    Failed(Option<String>),
+    Interrupted,
 }
 
 /// 拉起本轮的事件订阅线程；`stop` 置位后线程在一个轮询步长内退出。
@@ -98,6 +112,8 @@ pub(super) fn spawn_turn_subscription(
                         ParsedEvent::Completed(response) => {
                             TurnSignal::Completed { epoch, response }
                         }
+                        ParsedEvent::Failed(reason) => TurnSignal::Failed { epoch, reason },
+                        ParsedEvent::Interrupted => TurnSignal::Interrupted { epoch },
                     };
                     if sink.blocking_send(signal).is_err() {
                         return;
@@ -124,10 +140,17 @@ fn parse_turn_event(event: &GatewayEvent) -> Option<ParsedEvent> {
             })
             .or_else(|| is_tool_call(&event.payload_json).then_some(ParsedEvent::ToolCall)),
         "turn_completed" => Some(ParsedEvent::Completed(response_of(&event.payload_json))),
+        "turn_failed" | "turn_uncertain" => {
+            Some(ParsedEvent::Failed(failure_reason_of(&event.payload_json)))
+        }
         "interaction.status" => {
             let status: String = serde_json::from_str(&event.payload_json).ok()?;
-            matches!(status.as_str(), "understood" | "rejected" | "interrupted")
-                .then_some(ParsedEvent::Completed(None))
+            match status.as_str() {
+                "understood" => Some(ParsedEvent::Completed(None)),
+                "rejected" => Some(ParsedEvent::Failed(None)),
+                "interrupted" => Some(ParsedEvent::Interrupted),
+                _ => None,
+            }
         }
         _ => None,
     }
@@ -157,7 +180,7 @@ fn user_question_prompt(payload_json: &str) -> Option<(String, String)> {
         .and_then(serde_json::Value::as_str)
         .map(str::trim)
         .filter(|text| !text.is_empty())
-        .unwrap_or("后台任务有待确认的问题")
+        .unwrap_or("主会话委派有待确认的问题")
         .to_owned();
     Some((call_id.to_owned(), summary))
 }
@@ -198,6 +221,22 @@ fn response_of(payload_json: &str) -> Option<String> {
         .map(str::trim)
         .filter(|text| !text.is_empty())
         .map(str::to_owned)
+}
+
+/// 失败或不确定事件里的原因摘要；没有时为空。
+fn failure_reason_of(payload_json: &str) -> Option<String> {
+    let value: serde_json::Value = serde_json::from_str(payload_json).ok()?;
+    for key in ["error", "message", "reason", "response"] {
+        if let Some(text) = value
+            .get(key)
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+        {
+            return Some(text.to_owned());
+        }
+    }
+    None
 }
 
 #[cfg(test)]

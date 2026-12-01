@@ -17,6 +17,8 @@ const VOICE_ANNOUNCEMENT_COMPLETED_TEMPLATE: &str =
     include_str!("../templates/voice/announcement_completed.md");
 const VOICE_ANNOUNCEMENT_COMPLETED_BRIEF_TEMPLATE: &str =
     include_str!("../templates/voice/announcement_completed_brief.md");
+const VOICE_ANNOUNCEMENT_FAILED_TEMPLATE: &str =
+    include_str!("../templates/voice/announcement_failed.md");
 const VOICE_ANNOUNCEMENT_QUESTION_TEMPLATE: &str =
     include_str!("../templates/voice/announcement_question.md");
 const VOICE_BACKEND_MODE_HINT_TEMPLATE: &str =
@@ -39,6 +41,8 @@ pub enum VoiceTemplateKind {
     AnnouncementCompleted,
     /// 主会话委派完成插话（无摘要简版）。
     AnnouncementCompletedBrief,
+    /// 主会话委派失败插话。
+    AnnouncementFailed,
     /// 主会话委派发起待确认提问插话。
     AnnouncementQuestion,
     /// 后端执行环境上下文中的语音输出模式提示。
@@ -71,6 +75,7 @@ pub fn voice_template_source(kind: VoiceTemplateKind) -> Cow<'static, str> {
         VoiceTemplateKind::AnnouncementCompletedBrief => {
             VOICE_ANNOUNCEMENT_COMPLETED_BRIEF_TEMPLATE
         }
+        VoiceTemplateKind::AnnouncementFailed => VOICE_ANNOUNCEMENT_FAILED_TEMPLATE,
         VoiceTemplateKind::AnnouncementQuestion => VOICE_ANNOUNCEMENT_QUESTION_TEMPLATE,
         VoiceTemplateKind::BackendVoiceModeHint => VOICE_BACKEND_MODE_HINT_TEMPLATE,
     })
@@ -204,6 +209,32 @@ pub fn render_voice_announcement_question(
     )
 }
 
+/// 渲染主会话委派失败或被拒绝后的前脑安全插话指令。
+#[must_use]
+pub fn render_voice_announcement_failed(
+    handoff_id: &str,
+    instruction: &str,
+    reason: &str,
+) -> String {
+    let trimmed = reason.trim();
+    let effective_reason = if trimmed.is_empty() {
+        "执行失败"
+    } else {
+        trimmed
+    };
+    normalize_line_endings(
+        render_template(
+            VOICE_ANNOUNCEMENT_FAILED_TEMPLATE,
+            &[
+                ("handoff_id", handoff_id.to_owned()),
+                ("instruction", instruction.to_owned()),
+                ("reason", effective_reason.to_owned()),
+            ],
+        )
+        .trim(),
+    )
+}
+
 /// 渲染后端环境上下文的语音输出模式提示。
 #[must_use]
 pub fn render_voice_mode_environment_hint() -> String {
@@ -224,6 +255,7 @@ mod tests {
             VoiceTemplateKind::FrontBrainBudgetWarning,
             VoiceTemplateKind::AnnouncementCompleted,
             VoiceTemplateKind::AnnouncementCompletedBrief,
+            VoiceTemplateKind::AnnouncementFailed,
             VoiceTemplateKind::AnnouncementQuestion,
             VoiceTemplateKind::BackendVoiceModeHint,
         ];
@@ -287,6 +319,12 @@ mod tests {
         let done_brief = render_voice_announcement_completed("handoff-2", "检查日志", "  ");
         assert!(done_brief.contains("handoff-2"));
         assert!(!done_brief.contains("{{ "));
+
+        let failed = render_voice_announcement_failed("handoff-3", "修复测试", "工具超时");
+        assert!(failed.contains("handoff-3"));
+        assert!(failed.contains("修复测试"));
+        assert!(failed.contains("工具超时"));
+        assert!(!failed.contains("{{ "));
 
         let question = render_voice_announcement_question("handoff-1", "call-9", "确认覆盖？");
         assert!(question.contains("callId=call-9"));

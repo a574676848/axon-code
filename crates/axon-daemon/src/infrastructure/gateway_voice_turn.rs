@@ -126,6 +126,17 @@ pub(super) enum DrainedOutcome {
     Idle,
 }
 
+/// 客户端主动取消（`user_cancel` / `client_close`）的状态机迁移结论。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum CancelOutcome {
+    /// 当前没有活跃或待排空轮次。
+    Idle,
+    /// 思考期尚无任何音频发出，无需等待播放器排空，已立即复位到 `listening`。
+    ClearedToListening,
+    /// 已进入停播排空闭环，需向客户端下发（或重发）`stopAudio`。
+    StopAudio(StopAudio),
+}
+
 /// 一路语音的回合编排。
 #[derive(Debug)]
 pub(super) struct VoiceTurn {
@@ -359,9 +370,32 @@ impl VoiceTurn {
         })
     }
 
-    /// 客户端取消：朗读期立即停播并进入回执闭环。
-    pub(super) fn on_client_cancel(&mut self, now: Instant) -> Option<StopAudio> {
+    /// 客户端取消：
+    /// - 若已发过 `stopAudio(turn_end)` 正等排空，刷新 deadline 并重发 `stopAudio(user_cancel)`，避免死锁；
+    /// - 若尚无任何音频下发（思考期无声或关闭朗读），直接清空切回 `listening`；
+    /// - 其余情况立即停播并进入排空回执闭环。
+    pub(super) fn on_client_cancel(&mut self, now: Instant) -> CancelOutcome {
+        let Some(active) = self.active.as_mut() else {
+            return CancelOutcome::Idle;
+        };
+        if active.stopped && self.awaiting.is_some() {
+            self.awaiting = Some(AwaitingDrain {
+                epoch: active.epoch,
+                deadline: now + self.drain_timeout,
+            });
+            return CancelOutcome::StopAudio(StopAudio {
+                epoch: active.epoch,
+                reason: "user_cancel",
+            });
+        }
+        if !self.spoken_any && active.audio_bytes_sent == 0 && !active.cue_emitted {
+            self.awaiting = None;
+            self.active = None;
+            self.phase = TurnPhase::Listening;
+            return CancelOutcome::ClearedToListening;
+        }
         self.begin_stop(now, "user_cancel", Duration::ZERO)
+            .map_or(CancelOutcome::Idle, CancelOutcome::StopAudio)
     }
 
     /// 收到 `playbackDrained`；只有命中当前停播轮次才算数。

@@ -281,3 +281,101 @@ fn dashscope_duplex_tts_streams_audio_and_caches_cue() {
     handle.cancel();
     handle.shutdown();
 }
+
+#[test]
+fn shutdown_does_not_deadlock_when_speak_queue_is_saturated() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let _accept_guard = std::thread::spawn(move || {
+        let mut sockets = Vec::new();
+        while let Ok((stream, _)) = listener.accept() {
+            sockets.push(stream);
+        }
+    });
+
+    let cfg = VolcTtsConfig {
+        endpoint: format!("ws://{addr}/hang"),
+        api_key: "k".to_owned(),
+        resource_id: "r".to_owned(),
+        speaker: "s".to_owned(),
+        speech_rate: 0,
+    };
+    let handle = TtsStreamHandle::spawn(VoiceTtsConfig::Volc(cfg));
+    for i in 0..320 {
+        handle.speak(1, format!("饱和测试句子 {i}"));
+    }
+    handle.finish_turn(1);
+
+    let (done_tx, done_rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        handle.shutdown();
+        let _ = done_tx.send(());
+    });
+    done_rx
+        .recv_timeout(Duration::from_secs(2))
+        .expect("满队列下的 shutdown 必须在 2 秒内完成，绝不死锁");
+}
+
+#[test]
+fn control_audio_end_is_never_dropped_when_audio_queue_is_full() {
+    use super::queues::{StreamEmit, TtsOutQueue};
+
+    let out = Arc::new(TtsOutQueue::new());
+    let dropped = Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let mut emit = StreamEmit::new(Arc::clone(&out), Arc::clone(&dropped));
+
+    let raw_24k = vec![0x11u8; 20_000];
+    let mut seq = 0u32;
+    for _ in 0..80 {
+        emit.push_pcm(1, &raw_24k, &mut seq);
+    }
+    emit.send_control(TtsStreamEvent::AudioEnd { epoch: 1 });
+
+    assert!(
+        dropped.load(Ordering::Relaxed) > 0,
+        "超出 64 槽音频应触发丢帧计数"
+    );
+    let mut got_audio_end = false;
+    while let Some(ev) = out.try_recv() {
+        if matches!(ev, TtsStreamEvent::AudioEnd { epoch: 1 }) {
+            got_audio_end = true;
+        }
+    }
+    assert!(
+        got_audio_end,
+        "AudioEnd 控制帧即使在音频满队列后也绝不可丢失"
+    );
+}
+
+#[test]
+fn cancel_promptly_aborts_stalled_connect_without_waiting_for_timeout() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let _hold_open = std::thread::spawn(move || {
+        let mut sockets = Vec::new();
+        while let Ok((stream, _)) = listener.accept() {
+            sockets.push(stream);
+        }
+    });
+
+    let cfg = VolcTtsConfig {
+        endpoint: format!("ws://{addr}/stall"),
+        api_key: "k".to_owned(),
+        resource_id: "r".to_owned(),
+        speaker: "s".to_owned(),
+        speech_rate: 0,
+    };
+    let handle = TtsStreamHandle::spawn(VoiceTtsConfig::Volc(cfg));
+    handle.speak(1, "挂起握手测试。".to_owned());
+    std::thread::sleep(Duration::from_millis(80));
+    handle.cancel();
+
+    let (done_tx, done_rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        handle.shutdown();
+        let _ = done_tx.send(());
+    });
+    done_rx
+        .recv_timeout(Duration::from_secs(2))
+        .expect("cancel 与 shutdown 必须立即打断挂起的握手建连");
+}

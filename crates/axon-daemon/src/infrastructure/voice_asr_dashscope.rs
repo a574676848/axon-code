@@ -27,6 +27,10 @@ pub(super) const DEFAULT_DASHSCOPE_ASR_ENDPOINT: &str =
 pub(super) const DEFAULT_DASHSCOPE_ASR_LANGUAGE: &str = "zh";
 /// 建连与启动握手超时。
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+/// WebSocket 上行发送超时，避免弱网黑洞阻塞线程。
+const WS_SEND_TIMEOUT: Duration = Duration::from_secs(5);
+/// WebSocket 关闭帧发送超时。
+const WS_CLOSE_TIMEOUT: Duration = Duration::from_millis(800);
 /// 句尾收口最长等待时长。
 const FINISH_TIMEOUT: Duration = Duration::from_secs(5);
 /// 句尾静音判停阈值（ms）：开启服务端 VAD 自动断句以支撑免提连续对话。
@@ -145,9 +149,9 @@ impl DashscopeAsrTransport {
                     .await
                     .map_err(|_| TransportError::Timeout)?
                     .map_err(|error| TransportError::Write(format!("识别握手失败：{error}")))?;
-            socket
-                .send(Message::Text(run_task.into()))
+            tokio::time::timeout(WS_SEND_TIMEOUT, socket.send(Message::Text(run_task.into())))
                 .await
+                .map_err(|_| TransportError::Timeout)?
                 .map_err(|error| TransportError::Write(format!("识别首帧发送失败：{error}")))?;
             await_task_started(&mut socket, CONNECT_TIMEOUT).await?;
             Ok::<Socket, TransportError>(socket)
@@ -167,7 +171,9 @@ impl DashscopeAsrTransport {
         };
         let finish = finish_task_payload(&task_id);
         let events = self.runtime.block_on(async {
-            let _ = socket.send(Message::Text(finish.into())).await;
+            let _ =
+                tokio::time::timeout(WS_SEND_TIMEOUT, socket.send(Message::Text(finish.into())))
+                    .await;
             let mut collected = Vec::new();
             let deadline = Instant::now() + FINISH_TIMEOUT;
             while Instant::now() < deadline {
@@ -188,7 +194,7 @@ impl DashscopeAsrTransport {
                     Ok(Some(Ok(_))) => {}
                 }
             }
-            let _ = socket.close(None).await;
+            let _ = tokio::time::timeout(WS_CLOSE_TIMEOUT, socket.close(None)).await;
             collected
         });
         self.request_open = false;
@@ -206,7 +212,9 @@ impl DashscopeAsrTransport {
 
     fn drop_socket(&mut self) {
         if let Some(mut socket) = self.socket.take() {
-            let _ = self.runtime.block_on(socket.close(None));
+            let _ = self.runtime.block_on(async {
+                tokio::time::timeout(WS_CLOSE_TIMEOUT, socket.close(None)).await
+            });
         }
         self.task_id = None;
         self.last_partial.clear();
@@ -349,7 +357,16 @@ impl HostTransport for DashscopeAsrTransport {
         };
         let payload = tokio_tungstenite::tungstenite::Bytes::copy_from_slice(pcm);
         self.runtime
-            .block_on(socket.send(Message::Binary(payload)))
+            .block_on(async {
+                tokio::time::timeout(WS_SEND_TIMEOUT, socket.send(Message::Binary(payload))).await
+            })
+            .map_err(|_| {
+                self.socket = None;
+                self.task_id = None;
+                self.request_open = false;
+                self.has_uncommitted_audio = false;
+                TransportError::Timeout
+            })?
             .map_err(|error| {
                 self.socket = None;
                 self.task_id = None;

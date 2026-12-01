@@ -26,10 +26,7 @@ use axon_daemon::{
     VoiceSessionControl, build_front_brain_system_prompt, format_front_brain_handoff_snapshot,
     format_front_brain_session_context, front_brain_tools,
 };
-use axon_domain::{
-    ToolCallInput, ToolInputFormat, UserAnswerItem, UserQuestionItem, UserQuestionRecord,
-    UserQuestionState,
-};
+use axon_domain::{ToolCallInput, ToolInputFormat, UserQuestionItem};
 use axon_provider_transport::{
     AgentRunProviderPrewarmInput, AgentRunProviderRequestInput, AgentRunProviderTransportSession,
     agent_run_prewarm_provider_transport, agent_run_send_provider_request,
@@ -43,6 +40,10 @@ use crate::run_commands::run_model_routing::{
 };
 use crate::run_commands::run_steer::ActivePrimaryTurnRegistry;
 use crate::user_question::UserQuestionAnswerService;
+
+#[path = "voice_front_brain_question.rs"]
+mod question;
+use question::{map_spoken_answer_to_items, resolve_target_question};
 
 /// 前脑流式推理超时（仅处理轻对话与 5 个调度/换窗工具）。
 const FRONT_BRAIN_TIMEOUT: Duration = Duration::from_secs(60);
@@ -96,7 +97,11 @@ impl CliVoiceFrontBrain {
 impl VoiceFrontBrain for CliVoiceFrontBrain {
     fn is_available(&self) -> bool {
         let config = self.current_config();
-        resolve_front_model(&config, "voice-probe", unix_now_ms()).is_ok()
+        let Ok(balanced) = resolve_front_model(&config, "voice-probe", unix_now_ms()) else {
+            return false;
+        };
+        ProviderStreamProtocol::from_code(&balanced.provider.protocol).is_ok()
+            && provider_has_front_brain_credential(&balanced.provider)
     }
 
     fn prewarm(&self, persona_instructions: &str) {
@@ -228,6 +233,8 @@ impl VoiceFrontBrain for CliVoiceFrontBrain {
 
         let result = ProviderStreamingTransportRuntime
             .run_with_transport(&transport_input, |transport_request| {
+                aggregated.clear();
+                let mut emitted_visible_delta = false;
                 let mut projection = |frame: axon_provider_transport::AgentRunStreamFrame<'_>| {
                     for delta in frame.content_deltas {
                         if delta.content_delta.is_empty() {
@@ -238,11 +245,12 @@ impl VoiceFrontBrain for CliVoiceFrontBrain {
                                 u64::try_from(started_at.elapsed().as_millis()).unwrap_or(u64::MAX),
                             );
                         }
+                        emitted_visible_delta = true;
                         aggregated.push_str(&delta.content_delta);
                         on_delta(&delta.content_delta);
                     }
                 };
-                agent_run_send_provider_request(AgentRunProviderRequestInput {
+                let outcome = agent_run_send_provider_request(AgentRunProviderRequestInput {
                     wire_transport,
                     logical_session: &logical_session,
                     session: &transport_session,
@@ -255,7 +263,12 @@ impl VoiceFrontBrain for CliVoiceFrontBrain {
                     stream_projection_callback: Some(&mut projection),
                     cancel_token: Some(&cancel_token),
                 })
-                .outcome
+                .outcome;
+                if emitted_visible_delta {
+                    outcome.with_visible_output()
+                } else {
+                    outcome
+                }
             })
             .map_err(|error| format!("前脑模型请求失败：{error:?}"))?;
 
@@ -508,65 +521,39 @@ fn convert_tool_call(call: ProviderToolCall) -> FrontBrainToolCall {
     }
 }
 
-fn resolve_target_question(
-    store: &dyn UserQuestionStore,
-    session_id: &str,
-    call_id: Option<&str>,
-) -> Result<UserQuestionRecord, String> {
-    if let Some(cid) = call_id.map(str::trim).filter(|value| !value.is_empty()) {
-        if let Some(record) = store
-            .get_question_by_call_id(cid)
-            .map_err(|error| format!("查询待作答问题失败：{error}"))?
-        {
-            return Ok(record);
-        }
-        return Err(format!("未找到 callId={cid} 对应的提问记录"));
+fn provider_has_front_brain_credential(provider: &axon_config::ProviderConfig) -> bool {
+    if provider
+        .api_key
+        .as_deref()
+        .is_some_and(|value| !value.trim().is_empty())
+    {
+        return true;
     }
-    let list = store
-        .list_questions_by_session(session_id, None, 20)
-        .map_err(|error| format!("读取会话提问列表失败：{error}"))?;
-    list.into_iter()
-        .find(|record| {
-            matches!(
-                record.state,
-                UserQuestionState::Pending | UserQuestionState::Suspended
-            )
-        })
-        .ok_or_else(|| "当前会话没有等待作答的后台提问".to_owned())
+    if let Some(env_name) = provider
+        .api_key_env
+        .as_deref()
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+    {
+        return axon_config::provider_credential(env_name)
+            .is_some_and(|value| !value.trim().is_empty());
+    }
+    is_loopback_base_url(&provider.base_url)
 }
 
-fn map_spoken_answer_to_items(
-    questions: &[UserQuestionItem],
-    answer_text: &str,
-) -> Result<Vec<UserAnswerItem>, String> {
-    if questions.is_empty() {
-        return Err("提问记录缺少问题条目".to_owned());
-    }
-    let normalized = answer_text.trim().to_ascii_lowercase();
-    let answers = questions
-        .iter()
-        .map(|question| {
-            let matched = question.options.iter().find(|option| {
-                let label = option.label.trim().to_ascii_lowercase();
-                label == normalized || (!label.is_empty() && normalized.contains(&label))
-            });
-            if let Some(option) = matched {
-                UserAnswerItem {
-                    id: question.id.clone(),
-                    selected: vec![option.label.clone()],
-                    custom: (normalized != option.label.trim().to_ascii_lowercase())
-                        .then(|| answer_text.to_owned()),
-                }
-            } else {
-                UserAnswerItem {
-                    id: question.id.clone(),
-                    selected: Vec::new(),
-                    custom: Some(answer_text.to_owned()),
-                }
-            }
-        })
-        .collect();
-    Ok(answers)
+fn is_loopback_base_url(base_url: &str) -> bool {
+    let trimmed = base_url.trim();
+    let Some((_, rest)) = trimmed.split_once("://") else {
+        return false;
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let host_port = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
+    let host = if let Some(stripped) = host_port.strip_prefix('[') {
+        stripped.split(']').next().unwrap_or("")
+    } else {
+        host_port.split(':').next().unwrap_or("")
+    };
+    host.eq_ignore_ascii_case("localhost") || host == "127.0.0.1" || host == "::1"
 }
 
 /// 把协作取消原子布尔桥接到 `RunCancelToken`，随作用域退出自动回收监视线程。

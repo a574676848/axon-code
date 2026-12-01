@@ -191,6 +191,7 @@ fn reconcile_model_slots(config: &mut axon_config::AxonConfig) {
     if config.models.is_empty() {
         config.agent.default_model = String::new();
         config.agent.fast_model = String::new();
+        config.voice.front_model = None;
         return;
     }
 
@@ -210,6 +211,14 @@ fn reconcile_model_slots(config: &mut axon_config::AxonConfig) {
     let default_name = config.agent.default_model.clone();
     if !references_existing(config, &config.agent.fast_model) {
         config.agent.fast_model = default_name;
+    }
+    if let Some(front) = config.voice.normalized_front_model()
+        && !config
+            .models
+            .iter()
+            .any(|model| !model.supports_embedding && (model.name == front || model.id == front))
+    {
+        config.voice.front_model = None;
     }
 }
 
@@ -509,5 +518,28 @@ mod tests {
             .collect();
         assert_eq!(beta_models.len(), 1, "beta 只应保留本次提交的模型");
         assert_eq!(beta_models[0].id, "shared-beta");
+    }
+
+    #[test]
+    fn removing_model_or_provider_clears_stale_voice_front_model() {
+        let mut alt_profile = profile();
+        alt_profile.name = "backup-provider".to_owned();
+        let mut alt_model = model();
+        alt_model.name = "backup-chat".to_owned();
+        alt_model.id = "backup-1".to_owned();
+
+        let mut config = axon_config::AxonConfig::default();
+        upsert_into(&mut config, profile(), vec![model()], None).unwrap();
+        upsert_into(&mut config, alt_profile, vec![alt_model], None).unwrap();
+        config.voice.front_model = Some("demo-a".to_owned());
+        config.validate().expect("绑定有效模型时校验应通过");
+
+        // 移除被 voice.front_model 引用的供应商档案后必须联动清空，确保配置仍可通过校验。
+        remove_from(&mut config, "demo-provider").unwrap();
+        assert!(
+            config.voice.front_model.is_none(),
+            "删掉对应供应商后 voice.front_model 必须清空"
+        );
+        config.validate().expect("联动清空后配置校验必须通过");
     }
 }

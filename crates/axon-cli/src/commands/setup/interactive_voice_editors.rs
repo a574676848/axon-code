@@ -177,6 +177,7 @@ pub(super) fn edit_voice_channel(
                     "语音供应商 API Key",
                     "输入后会在确认保存时写入相邻 .env 文件。",
                 ) {
+                    draft.channels[index].api_key = None;
                     let env_name = ensure_env_name_for_channel(draft, index);
                     record_env_change(env_changes, EnvKeyChange::Set(env_name, secret));
                 }
@@ -198,6 +199,7 @@ pub(super) fn edit_voice_channel(
                 .max(1);
             }
             "c" => {
+                draft.channels[index].api_key = None;
                 let env_name = ensure_env_name_for_channel(draft, index);
                 record_env_change(env_changes, EnvKeyChange::Clear(env_name));
             }

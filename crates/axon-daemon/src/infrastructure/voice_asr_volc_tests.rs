@@ -101,6 +101,7 @@ fn streaming_definite_utterances_increment_sequence_without_closing() {
         frame_buf: Vec::new(),
         language: "zh".to_owned(),
         request_open: true,
+        socket_finalized: false,
         closed: false,
     };
 
@@ -254,4 +255,74 @@ fn live_recognition_returns_expected_text() {
     let text = final_text.expect("必须收到定稿");
     assert!(!text.trim().is_empty(), "识别结果不应为空");
     assert!(text.contains("语音"), "识别文本应包含参考词，实际：{text}");
+}
+
+#[test]
+fn audio_after_utterance_end_opens_fresh_connection_instead_of_reusing_finalized_socket() {
+    use futures_util::StreamExt;
+    use tokio::net::TcpListener;
+
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let conn_count = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let conn_count_srv = std::sync::Arc::clone(&conn_count);
+
+    let listener = rt.block_on(TcpListener::bind("127.0.0.1:0")).unwrap();
+    let addr = listener.local_addr().unwrap();
+
+    std::thread::spawn(move || {
+        rt.block_on(async move {
+            while let Ok((stream, _)) = listener.accept().await {
+                let c = std::sync::Arc::clone(&conn_count_srv);
+                tokio::spawn(async move {
+                    let idx = c.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+                    let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
+                    let mut full_requests = 0usize;
+                    while let Some(Ok(tokio_tungstenite::tungstenite::Message::Binary(bytes))) =
+                        ws.next().await
+                    {
+                        if bytes.len() >= 2 && (bytes[1] >> 4) == 0b0001 {
+                            full_requests += 1;
+                            assert_eq!(
+                                full_requests, 1,
+                                "连接 #{idx} 已收尾后不得被复用再发第二次 FullRequest"
+                            );
+                        }
+                        if bytes.len() >= 2 && (bytes[1] & 0x0F) == 0b0011 {
+                            tokio::time::sleep(Duration::from_millis(200)).await;
+                            break;
+                        }
+                    }
+                });
+            }
+        });
+    });
+
+    let config = VolcAsrConfig::new(format!("ws://{addr}/asr"), "k", "r", "m", "zh");
+    let mut transport =
+        super::VolcAsrTransport::open(&config).expect("应成功连上本地回环 ASR 服务");
+    transport
+        .send_control(&Control::SessionStart(SessionStart {
+            session_id: "s-1".to_owned(),
+            mode: "full_duplex".to_owned(),
+            lang: "zh".to_owned(),
+            hot_words: Vec::new(),
+            sample_rate: 16_000,
+        }))
+        .unwrap();
+    let frame = encode_audio_in(&[1u8; 320]).unwrap();
+    transport.send_bytes(&frame).unwrap();
+    transport
+        .send_control(&Control::UtteranceEnd(UtteranceEnd { utterance_seq: 1 }))
+        .unwrap();
+    // 末帧刚发完、旧连接尚未返回结果期间立刻开启第二轮说话。
+    transport.send_bytes(&frame).unwrap();
+    assert_eq!(
+        conn_count.load(std::sync::atomic::Ordering::SeqCst),
+        2,
+        "UtteranceEnd 后立即上行必须新建第 2 条连接，而非向已结单 socket 复发首帧"
+    );
+    transport.shutdown();
 }

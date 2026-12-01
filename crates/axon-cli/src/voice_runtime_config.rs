@@ -8,8 +8,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use axon_config::voice::{
-    VOICE_ROLE_ASR, VOICE_ROLE_TTS, VoiceChannelConfig, VoiceConfig, resolve_voice_endpoint,
-    resolve_voice_resource_id,
+    VOICE_ROLE_ASR, VOICE_ROLE_TTS, VoiceChannelConfig, VoiceConfig, default_voice_base_url,
+    resolve_voice_endpoint, resolve_voice_resource_id,
 };
 use axon_config::{
     ConfigLoader, PROVIDER_PROTOCOL_DASHSCOPE, PROVIDER_PROTOCOL_VOLCENGINE_ARK_MULTIMODAL,
@@ -53,27 +53,34 @@ pub fn build_voice_runtime_handle_with_reload(
     (handle, on_changed)
 }
 
-/// 解析渠道凭据：直填优先，其次按环境变量名取，最后读凭据库。
+/// 解析渠道凭据：直填非空优先，否则按显式环境变量名从凭据库读取（不做隐式环境变量兜底）。
 fn credential(channel: &VoiceChannelConfig) -> Option<String> {
-    channel.api_key.clone().or_else(|| {
-        channel
-            .api_key_env
-            .as_deref()
-            .and_then(|name| {
-                axon_config::provider_credential(name).or_else(|| std::env::var(name).ok())
-            })
-            .filter(|value| !value.trim().is_empty())
-    })
+    if let Some(inline) = channel
+        .api_key
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        return Some(inline.to_owned());
+    }
+    let env_name = channel
+        .api_key_env
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())?;
+    axon_config::provider_credential(env_name).filter(|value| !value.trim().is_empty())
 }
 
-/// 渠道的完整双向流式 WS 地址：火山引擎填根域名时按角色自动补齐默认双向流式端点，
+/// 渠道的完整双向流式 WS 地址：空地址按协议回退默认端点；火山引擎填根域名时按角色自动补齐，
 /// 填完整路径时原样保留。
 fn endpoint_of(channel: &VoiceChannelConfig, role: &str) -> Option<String> {
     let base = channel.base_url.trim();
-    if base.is_empty() {
-        return None;
-    }
-    Some(resolve_voice_endpoint(&channel.protocol, base, role))
+    let effective = if base.is_empty() {
+        default_voice_base_url(&channel.protocol)?
+    } else {
+        base
+    };
+    Some(resolve_voice_endpoint(&channel.protocol, effective, role))
 }
 
 /// 合成目录：`tts` 角色下全部凭据齐全的候选，按优先级与权重排序，首位为默认条目。
@@ -326,5 +333,38 @@ mod tests {
             asr.endpoint,
             "wss://dashscope.aliyuncs.com/api-ws/v1/inference"
         );
+    }
+
+    #[test]
+    fn empty_inline_key_does_not_mask_api_key_env_and_empty_base_url_uses_default() {
+        let env_name = "AXON_VOICE_TEST_RUNTIME_CFG_KEY";
+        axon_config::set_provider_credential(env_name, "ark-from-env-store");
+        let voice = VoiceConfig {
+            front_model: None,
+            channels: vec![VoiceChannelConfig {
+                name: "volc".to_owned(),
+                protocol: PROVIDER_PROTOCOL_VOLCENGINE_ARK_MULTIMODAL.to_owned(),
+                base_url: "   ".to_owned(),
+                api_key: Some("   ".to_owned()),
+                api_key_env: Some(env_name.to_owned()),
+                ..VoiceChannelConfig::default()
+            }],
+            models: vec![VoiceModelConfig {
+                name: "asr-default".to_owned(),
+                channel: "volc".to_owned(),
+                id: "doubao-seed-asr-2.0".to_owned(),
+                role: VOICE_ROLE_ASR.to_owned(),
+                ..VoiceModelConfig::default()
+            }],
+        };
+        let runtime = voice_runtime_from_config(&voice);
+        let Some(VoiceAsrConfig::Volc(asr)) = runtime.asr() else {
+            panic!("空直填 api_key 不得遮蔽 api_key_env，空 base_url 应回退默认端点");
+        };
+        assert_eq!(
+            asr.endpoint,
+            "wss://openspeech.bytedance.com/api/v3/plan/sauc/bigmodel_async"
+        );
+        assert_eq!(asr.api_key, "ark-from-env-store");
     }
 }

@@ -23,24 +23,21 @@ use super::gateway_voice_frames::StartRequest;
 use super::gateway_voice_handoffs::{SafeAnnouncement, SafeAnnouncer, VoiceHandoffRegistry};
 use super::gateway_voice_metrics::VoiceMetrics;
 use super::gateway_voice_out_frames::state_json;
-use super::gateway_voice_turn::{
-    TurnPhase, VoiceTurn, handoff_turn_json, submit_rejected_json, turn_json,
-};
+use super::gateway_voice_turn::{TurnPhase, VoiceTurn, submit_rejected_json, turn_json};
 use super::gateway_voice_turn_stream::TurnSignal;
 use super::gateway_voice_worker::VoiceWorker;
-use super::voice_front_brain::{
-    FrontBrainHistory, FrontBrainRequest, FrontBrainToolCall, FrontBrainTurnOutput,
-    TOOL_ANSWER_QUESTION, TOOL_CANCEL_HANDOFF, TOOL_COMPACT_CONTEXT, TOOL_HANDOFF_TO_AGENT,
-    TOOL_QUERY_HANDOFF,
-};
+use super::voice_front_brain::{FrontBrainHistory, FrontBrainRequest, FrontBrainTurnOutput};
 
 #[path = "gateway_voice_dual_brain_helpers.rs"]
 mod helpers;
+#[path = "gateway_voice_dual_brain_tools.rs"]
+mod tools;
+use helpers::send_json;
 pub(super) use helpers::{
     apply_turn_complete_plan, new_session_id, reject_reason, send_speaks,
     spawn_front_brain_prewarm, voice_envelope,
 };
-use helpers::{send_json, spawn_handoff_subscription};
+use tools::{ToolCallFeedback, execute_tool_call};
 
 /// 前脑流式通道有界容量。
 const FRONT_BRAIN_CHANNEL_CAPACITY: usize = 64;
@@ -104,6 +101,7 @@ struct ActiveFrontTurn {
     interaction_id: String,
     session_id: DaemonSessionId,
     utterance: String,
+    accumulated: String,
     cancel: Arc<AtomicBool>,
     is_announcement: bool,
 }
@@ -205,6 +203,26 @@ impl DualBrainSession {
         }
     }
 
+    /// 取消当前前脑生成并把已输出片段异步落库收口，避免时间线气泡与事件订阅悬空。
+    pub(super) fn cancel_front_and_settle(&mut self, state: &Arc<GatewayHttpState>) {
+        self.user_speaking = false;
+        if let Some(active) = self.active_front.take() {
+            active.cancel.store(true, Ordering::Release);
+            let context = state.context.clone();
+            let sid = active.session_id;
+            let iid = active.interaction_id;
+            let text = active.accumulated;
+            tokio::task::spawn_blocking(move || {
+                let _ = context.complete_voice_front_turn(&sid, &iid, &text);
+            });
+        }
+    }
+
+    /// 当前是否有尚未收口的前脑请求正在生成。
+    pub(super) fn has_active_front(&self) -> bool {
+        self.active_front.is_some()
+    }
+
     /// 语音定稿进入前脑快答流；返回需要立即下发给 WS 客户端的状态/轮次帧。
     pub(super) async fn start_user_turn(
         &mut self,
@@ -249,6 +267,9 @@ impl DualBrainSession {
         timeline_user_text: String,
         is_announcement: bool,
     ) -> Vec<String> {
+        if self.active_front.is_some() {
+            self.cancel_front_and_settle(state);
+        }
         let Some(front_brain) = state.voice_front_brain.as_ref().map(Arc::clone) else {
             voice.rejected();
             return vec![state_json(TurnPhase::Listening.as_str())];
@@ -306,6 +327,7 @@ impl DualBrainSession {
             interaction_id: front_iid,
             session_id,
             utterance: prompt_text.clone(),
+            accumulated: String::new(),
             cancel: Arc::clone(&cancel),
             is_announcement,
         });
@@ -353,12 +375,13 @@ impl DualBrainSession {
     ) -> Vec<String> {
         match event {
             FrontBrainEvent::Delta { epoch, text } => {
-                let Some(active) = self.active_front.as_ref() else {
+                let Some(active) = self.active_front.as_mut() else {
                     return Vec::new();
                 };
                 if active.epoch != epoch || active.cancel.load(Ordering::Acquire) {
                     return Vec::new();
                 }
+                active.accumulated.push_str(&text);
                 state.context.emit_voice_front_delta(
                     &active.session_id,
                     &active.interaction_id,
@@ -412,31 +435,64 @@ impl DualBrainSession {
             Ok(output) => {
                 metrics.record_front_brain_turn(output.ttft_ms);
                 let mut spoken = output.spoken_text;
+                let mut must_speak = Vec::new();
+                let mut fallbacks = Vec::new();
                 if let Some(req) = request {
                     for call in output.tool_calls {
-                        if let Some(fallback_line) = self
-                            .execute_tool_call(
-                                call,
-                                active.epoch,
-                                state,
-                                metrics,
-                                req,
-                                connection_session_id,
-                                &mut compacted_in_turn,
-                                &mut extra_frames,
-                            )
-                            .await
-                            && spoken.trim().is_empty()
+                        match execute_tool_call(
+                            self,
+                            call,
+                            active.epoch,
+                            state,
+                            metrics,
+                            req,
+                            connection_session_id,
+                            &mut compacted_in_turn,
+                            &mut extra_frames,
+                        )
+                        .await
                         {
-                            spoken = fallback_line;
+                            Some(ToolCallFeedback::MustSpeak(text)) => must_speak.push(text),
+                            Some(ToolCallFeedback::FallbackOnly(text)) => fallbacks.push(text),
+                            None => {}
                         }
                     }
+                }
+                let append_line = if !must_speak.is_empty() {
+                    Some(must_speak.join(" "))
+                } else if spoken.trim().is_empty() && !fallbacks.is_empty() {
+                    Some(fallbacks.join(" "))
+                } else {
+                    None
+                };
+                if let Some(extra) = append_line {
+                    let delta_piece = if spoken.trim().is_empty() {
+                        extra
+                    } else {
+                        format!("\n{extra}")
+                    };
+                    spoken.push_str(&delta_piece);
+                    state.context.emit_voice_front_delta(
+                        &active.session_id,
+                        &active.interaction_id,
+                        &delta_piece,
+                    );
+                    let speaks = voice.on_assistant_delta(&delta_piece);
+                    send_speaks(worker, &speaks);
                 }
                 spoken
             }
             Err(_) => {
                 metrics.record_error("internal");
-                "抱歉，刚才语音助手响应失败，请再说一次。".to_owned()
+                let apology = "抱歉，刚才语音助手响应失败，请再说一次。".to_owned();
+                state.context.emit_voice_front_delta(
+                    &active.session_id,
+                    &active.interaction_id,
+                    &apology,
+                );
+                let speaks = voice.on_assistant_delta(&apology);
+                send_speaks(worker, &speaks);
+                apology
             }
         };
 
@@ -462,148 +518,7 @@ impl DualBrainSession {
         extra_frames
     }
 
-    #[allow(clippy::too_many_arguments)]
-    async fn execute_tool_call(
-        &mut self,
-        call: FrontBrainToolCall,
-        epoch: u32,
-        state: &Arc<GatewayHttpState>,
-        metrics: &Arc<VoiceMetrics>,
-        request: &StartRequest,
-        connection_session_id: &str,
-        compacted: &mut bool,
-        out_frames: &mut Vec<String>,
-    ) -> Option<String> {
-        let Some(bound_sid) = self.bound_session_id.clone() else {
-            return Some("当前语音会话未绑定主会话。".to_owned());
-        };
-        match call.name.as_str() {
-            TOOL_HANDOFF_TO_AGENT => {
-                let instruction = call
-                    .arguments
-                    .get("instruction")
-                    .and_then(serde_json::Value::as_str)
-                    .map(str::trim)
-                    .filter(|value| !value.is_empty())?
-                    .to_owned();
-                if let Some(existing_id) =
-                    self.handoffs.check_duplicate(&instruction, Instant::now())
-                {
-                    metrics.record_handoff_deduplicated();
-                    return Some(format!(
-                        "相同的委派事项 {existing_id} 正在处理中，稍后有结果告诉你。"
-                    ));
-                }
-                self.handoff_seq = self.handoff_seq.saturating_add(1);
-                let envelope = voice_envelope(
-                    request,
-                    &bound_sid,
-                    connection_session_id,
-                    self.handoff_seq,
-                    &instruction,
-                );
-                let context = state.context.clone();
-                match tokio::task::spawn_blocking(move || context.submit_external_event(envelope))
-                    .await
-                {
-                    Ok(Ok(receipt)) => {
-                        metrics.record_handoff_dispatched();
-                        let handoff_iid = receipt.interaction_id.as_str().to_owned();
-                        let stop = Arc::new(AtomicBool::new(false));
-                        self.handoffs.register(
-                            handoff_iid.clone(),
-                            instruction.clone(),
-                            Arc::clone(&stop),
-                            Instant::now(),
-                        );
-                        out_frames.push(handoff_turn_json(
-                            &handoff_iid,
-                            epoch,
-                            bound_sid.as_str(),
-                            &instruction,
-                        ));
-                        spawn_handoff_subscription(
-                            state.context.clone(),
-                            request.workspace_id.clone(),
-                            handoff_iid,
-                            epoch,
-                            self.handoff_tx.clone(),
-                            stop,
-                        );
-                        Some("好的，我已经转交主会话异步处理，完成后马上告诉你。".to_owned())
-                    }
-                    _ => Some("委派提交失败，请稍后再试。".to_owned()),
-                }
-            }
-            TOOL_QUERY_HANDOFF => {
-                let handoff_id = call
-                    .arguments
-                    .get("handoff_id")
-                    .and_then(serde_json::Value::as_str);
-                Some(self.handoffs.format_status_summary(handoff_id))
-            }
-            TOOL_CANCEL_HANDOFF => {
-                let handoff_id = call
-                    .arguments
-                    .get("handoff_id")
-                    .and_then(serde_json::Value::as_str);
-                let interrupted = match state.voice_session_control.as_ref() {
-                    Some(control) => control
-                        .cancel_active_turn(bound_sid.as_str())
-                        .unwrap_or(false),
-                    None => false,
-                };
-                if interrupted {
-                    self.handoffs.mark_cancelled(handoff_id);
-                    metrics.record_handoff_cancelled();
-                    Some("好的，已经帮你停掉刚才那个委派处理了。".to_owned())
-                } else {
-                    Some("当前没有正在执行的主会话委派。".to_owned())
-                }
-            }
-            TOOL_ANSWER_QUESTION => {
-                let answer = call
-                    .arguments
-                    .get("answer")
-                    .and_then(serde_json::Value::as_str)
-                    .map(str::trim)
-                    .filter(|value| !value.is_empty())?;
-                let call_id = call
-                    .arguments
-                    .get("call_id")
-                    .and_then(serde_json::Value::as_str);
-                let Some(control) = state.voice_session_control.as_ref() else {
-                    return Some("当前会话未装配问答通道。".to_owned());
-                };
-                match control.answer_question(bound_sid.as_str(), call_id, answer) {
-                    Ok(settled_call_id) => {
-                        self.handoffs.resume_after_answer(&settled_call_id);
-                        metrics.record_question_answered();
-                        Some("好的，我已经把你的确认转达给主会话了。".to_owned())
-                    }
-                    Err(error) => Some(format!("提交回答失败：{error}")),
-                }
-            }
-            TOOL_COMPACT_CONTEXT => {
-                let summary = call
-                    .arguments
-                    .get("summary")
-                    .and_then(serde_json::Value::as_str)
-                    .map(str::trim)
-                    .filter(|value| !value.is_empty())?;
-                if self.history.compact_with_summary(summary) {
-                    *compacted = true;
-                    metrics.record_front_brain_compaction();
-                    Some("好的，我已经整理好前面的对话要点，继续说吧。".to_owned())
-                } else {
-                    None
-                }
-            }
-            _ => None,
-        }
-    }
-
-    /// 消费一条主会话委派通知（完成 / 提问 / 异常结束）并视情况入安全插话队列。
+    /// 消费一条主会话委派通知（完成 / 失败 / 提问 / 异常结束）并视情况入安全插话队列。
     pub(super) fn handle_handoff_event(&mut self, event: HandoffEvent) {
         match event.signal {
             TurnSignal::Question {
@@ -614,7 +529,7 @@ impl DualBrainSession {
                     call_id.clone(),
                     summary.clone(),
                 ) {
-                    self.announcer.push(SafeAnnouncement::HandoffQuestion {
+                    self.announcer.push(SafeAnnouncement::Question {
                         handoff_id,
                         call_id,
                         summary,
@@ -626,12 +541,30 @@ impl DualBrainSession {
                     .handoffs
                     .mark_completed(&event.interaction_id, response.clone().unwrap_or_default())
                 {
-                    self.announcer.push(SafeAnnouncement::HandoffCompleted {
+                    self.announcer.push(SafeAnnouncement::Completed {
                         handoff_id,
                         instruction,
                         summary: response.unwrap_or_default(),
                     });
                 }
+            }
+            TurnSignal::Failed { reason, .. } => {
+                let effective = reason.unwrap_or_else(|| "执行失败".to_owned());
+                if let Some((handoff_id, instruction)) = self
+                    .handoffs
+                    .mark_failed(&event.interaction_id, effective.clone())
+                {
+                    self.announcer.push(SafeAnnouncement::Failed {
+                        handoff_id,
+                        instruction,
+                        reason: effective,
+                    });
+                }
+            }
+            TurnSignal::Interrupted { .. } => {
+                let _ = self
+                    .handoffs
+                    .mark_cancelled_by_interaction(&event.interaction_id);
             }
             TurnSignal::Closed { .. } => {
                 let _ = self
@@ -677,3 +610,13 @@ impl DualBrainSession {
         .await
     }
 }
+
+impl Drop for DualBrainSession {
+    fn drop(&mut self) {
+        self.cancel_front_only();
+    }
+}
+
+#[cfg(test)]
+#[path = "gateway_voice_dual_brain_p0_tests.rs"]
+mod p0_tests;

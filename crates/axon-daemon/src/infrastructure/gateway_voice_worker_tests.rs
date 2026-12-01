@@ -149,3 +149,50 @@ fn audio_out_keeps_host_epoch_and_sequence() {
         })
     ));
 }
+
+#[tokio::test]
+async fn spawn_worker_inside_tokio_runtime_does_not_panic_on_volc_asr() {
+    use super::super::gateway_voice_provider::VoiceAsrConfig;
+    use super::super::voice_asr_volc::VolcAsrConfig;
+    use super::{VoiceOutSender, spawn_worker};
+
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    drop(listener);
+
+    let runtime = std::sync::Arc::new(VoiceRuntime::new(
+        Vec::new(),
+        Some(VoiceAsrConfig::Volc(VolcAsrConfig::new(
+            format!("ws://127.0.0.1:{port}/asr"),
+            "test-key",
+            "volc.seedasr.sauc.duration",
+            "doubao-seed-asr-2.0",
+            "zh",
+        ))),
+    ));
+    let metrics = std::sync::Arc::new(super::VoiceMetrics::default());
+    let (tx, mut rx) = tokio::sync::mpsc::channel(8);
+    let out = VoiceOutSender::new(tx, std::sync::Arc::clone(&metrics));
+    let worker = spawn_worker(
+        "sess-no-panic",
+        out,
+        std::time::Duration::from_secs(2),
+        metrics,
+        runtime,
+    )
+    .expect("应移交独立线程建连，不得在异步线程同步 block_on 触发 panic");
+
+    let msg = tokio::time::timeout(std::time::Duration::from_secs(3), rx.recv())
+        .await
+        .expect("应及时收到后台建连失败帧")
+        .expect("通道未关闭");
+    match msg {
+        VoiceOut::Text(json) => {
+            let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();
+            assert_eq!(parsed["type"], "error");
+            assert_eq!(parsed["code"], "provider_unavailable");
+        }
+        other => panic!("期望收到 provider_unavailable 错误帧，实际 {other:?}"),
+    }
+    worker.shutdown();
+}

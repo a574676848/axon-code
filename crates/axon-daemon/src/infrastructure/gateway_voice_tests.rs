@@ -8,16 +8,27 @@ use super::{VoiceTimeouts, timeout_stage};
 fn timeout_stage_covers_idle_and_session() {
     let timeouts = VoiceTimeouts::production();
     assert_eq!(
-        timeout_stage(Duration::from_secs(30), None, &timeouts),
+        timeout_stage(Duration::from_secs(30), true, None, &timeouts),
         Some("connect")
     );
     assert_eq!(
-        timeout_stage(Duration::ZERO, Some(Duration::from_secs(120)), &timeouts),
+        timeout_stage(Duration::from_secs(45), false, None, &timeouts),
+        None,
+        "思考/播报阶段禁用 idle 超时，长思考与长播报不得被误杀"
+    );
+    assert_eq!(
+        timeout_stage(
+            Duration::ZERO,
+            true,
+            Some(Duration::from_secs(120)),
+            &timeouts
+        ),
         Some("listening")
     );
     assert_eq!(
         timeout_stage(
             Duration::from_secs(1),
+            true,
             Some(Duration::from_secs(1)),
             &timeouts
         ),
@@ -43,11 +54,16 @@ fn injected_timeouts_are_honoured() {
         drained: Duration::from_millis(30),
     };
     assert_eq!(
-        timeout_stage(Duration::from_millis(50), None, &timeouts),
+        timeout_stage(Duration::from_millis(50), true, None, &timeouts),
         Some("connect")
     );
     assert_eq!(
-        timeout_stage(Duration::ZERO, Some(Duration::from_millis(80)), &timeouts),
+        timeout_stage(
+            Duration::ZERO,
+            true,
+            Some(Duration::from_millis(80)),
+            &timeouts
+        ),
         Some("listening")
     );
 }

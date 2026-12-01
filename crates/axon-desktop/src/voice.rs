@@ -4,7 +4,7 @@
 //! 携带网关凭据，音频也只有宿主能按协议加上 `0x01` 帧头。界面只负责采集、
 //! 合帧与按 100 ms 推给宿主，连接生命周期与协议解析都在这里。
 
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -20,8 +20,8 @@ use crate::gateway;
 pub const VOICE_EVENT: &str = "axon://voice";
 /// 建连超时。
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(8);
-/// 等待服务端首个 `ready` 的超时。
-const READY_TIMEOUT: Duration = Duration::from_secs(10);
+/// 等待服务端进入 `listening` 就绪态的超时。
+const READY_TIMEOUT: Duration = Duration::from_secs(12);
 /// 上行音频帧头：与 PROTOCOL 的 `0x01` 一致。
 const AUDIO_FRAME_KIND: u8 = 0x01;
 /// 下行对话音频帧头：与 PROTOCOL 的 `0x02`（`[0x02][u32be epoch][u32be seq][s16le]`）一致。
@@ -33,8 +33,12 @@ const OUTBOUND_QUEUE_CAPACITY: usize = 32;
 /// 预留给控制命令（stop/cancel/playbackDrained）的槽位数，音频超载时优先保控制。
 const CONTROL_RESERVED_SLOTS: usize = 4;
 
-/// 一路语音会话：出站命令通道、连接任务与当前句序号。
+/// 单调递增的桌面语音会话代次，用于隔离迟到的旧任务事件与槽位清理。
+static NEXT_SESSION_GEN: AtomicU64 = AtomicU64::new(1);
+
+/// 一路语音会话：代次、出站命令通道、连接任务与当前句序号。
 struct VoiceSession {
+    generation: u64,
     tx: mpsc::Sender<Message>,
     task: tauri::async_runtime::JoinHandle<()>,
     utterance_seq: Arc<AtomicU32>,
@@ -44,6 +48,46 @@ struct VoiceSession {
 fn session_slot() -> &'static Mutex<Option<VoiceSession>> {
     static SLOT: OnceLock<Mutex<Option<VoiceSession>>> = OnceLock::new();
     SLOT.get_or_init(|| Mutex::new(None))
+}
+
+fn is_current_session(generation: u64) -> bool {
+    session_slot().lock().ok().is_some_and(|slot| {
+        slot.as_ref()
+            .is_some_and(|session| session.generation == generation)
+    })
+}
+
+fn clear_session_if_current(generation: u64) {
+    let stale = session_slot().lock().ok().and_then(|mut slot| {
+        if slot
+            .as_ref()
+            .is_some_and(|session| session.generation == generation)
+        {
+            slot.take()
+        } else {
+            None
+        }
+    });
+    drop(stale);
+}
+
+fn abort_session_if_current(generation: u64) {
+    let stale = session_slot().lock().ok().and_then(|mut slot| {
+        if slot
+            .as_ref()
+            .is_some_and(|session| session.generation == generation)
+        {
+            slot.take()
+        } else {
+            None
+        }
+    });
+    if let Some(session) = stale {
+        let _ = session
+            .tx
+            .try_send(Message::Text(cancel_frame("client_close").into()));
+        session.task.abort();
+    }
 }
 
 /// 开始一轮语音会话：建连、发送 `start` 并等首个 `ready`。
@@ -92,38 +136,49 @@ pub async fn voice_start(
         model.as_deref(),
         reasoning_effort.as_deref(),
     );
+    let generation = NEXT_SESSION_GEN.fetch_add(1, Ordering::Relaxed);
     let (tx, outbound) = mpsc::channel(OUTBOUND_QUEUE_CAPACITY);
     let (ready_tx, ready_rx) = oneshot::channel::<Result<(), String>>();
     let utterance_seq = Arc::new(AtomicU32::new(1));
-    let task = tauri::async_runtime::spawn(run_session(
-        app,
-        url,
-        start,
-        outbound,
-        ready_tx,
-        Arc::clone(&utterance_seq),
-    ));
+    {
+        // 持锁完成 spawn 与写槽，避免刚派生的任务先于写槽调用 `is_current_session` 而误判失配。
+        let mut slot = session_slot()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let task = tauri::async_runtime::spawn(run_session(
+            app,
+            url,
+            start,
+            outbound,
+            ready_tx,
+            Arc::clone(&utterance_seq),
+            generation,
+        ));
+        *slot = Some(VoiceSession {
+            generation,
+            tx,
+            task,
+            utterance_seq,
+        });
+    }
     match tokio::time::timeout(READY_TIMEOUT, ready_rx).await {
         Ok(Ok(Ok(()))) => {
-            *session_slot()
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(VoiceSession {
-                tx,
-                task,
-                utterance_seq,
-            });
-            Ok(())
+            if is_current_session(generation) {
+                Ok(())
+            } else {
+                Err("语音会话已取消".to_owned())
+            }
         }
         Ok(Ok(Err(message))) => {
-            task.abort();
+            abort_session_if_current(generation);
             Err(message)
         }
         Ok(Err(_)) => {
-            task.abort();
+            abort_session_if_current(generation);
             Err("语音会话在就绪前结束".to_owned())
         }
         Err(_) => {
-            task.abort();
+            abort_session_if_current(generation);
             Err("语音会话就绪超时".to_owned())
         }
     }
@@ -249,7 +304,16 @@ async fn run_session(
     mut outbound: mpsc::Receiver<Message>,
     ready: oneshot::Sender<Result<(), String>>,
     utterance_seq: Arc<AtomicU32>,
+    generation: u64,
 ) {
+    struct SessionSlotGuard(u64);
+    impl Drop for SessionSlotGuard {
+        fn drop(&mut self) {
+            clear_session_if_current(self.0);
+        }
+    }
+
+    let _slot_guard = SessionSlotGuard(generation);
     let mut ready = Some(ready);
     let request = match build_request(&url) {
         Ok(request) => request,
@@ -280,9 +344,18 @@ async fn run_session(
     loop {
         tokio::select! {
             message = outbound.recv() => {
-                let Some(message) = message else { break };
+                let Some(message) = message else {
+                    if ready.is_some() {
+                        fail_ready(&mut ready, "语音控制通道已关闭".to_owned());
+                    }
+                    break;
+                };
                 if sink.send(message).await.is_err() {
-                    emit(&app, &closed_frame("语音连接已断开"));
+                    if ready.is_some() {
+                        fail_ready(&mut ready, "语音连接已断开".to_owned());
+                    } else {
+                        emit_if_current(&app, generation, &closed_frame("语音连接已断开"));
+                    }
                     break;
                 }
             }
@@ -297,10 +370,7 @@ async fn run_session(
                             .and_then(serde_json::Value::as_str)
                             .unwrap_or_default();
                         if kind == "ready" {
-                            if let Some(sender) = ready.take() {
-                                let _ = sender.send(Ok(()));
-                            }
-                            emit(&app, &value);
+                            emit_if_current(&app, generation, &value);
                             continue;
                         }
                         if kind == "error" && ready.is_some() {
@@ -312,6 +382,13 @@ async fn run_session(
                             fail_ready(&mut ready, message);
                             break;
                         }
+                        if kind == "state"
+                            && value.get("state").and_then(serde_json::Value::as_str)
+                                == Some("listening")
+                            && let Some(sender) = ready.take()
+                        {
+                            let _ = sender.send(Ok(()));
+                        }
                         if kind == "final"
                             && let Some(seq) = value
                                 .get("utteranceSeq")
@@ -319,20 +396,29 @@ async fn run_session(
                         {
                             update_utterance(&utterance_seq, seq);
                         }
+                        if kind == "closed" {
+                            if ready.is_some() {
+                                let message = value
+                                    .get("message")
+                                    .and_then(serde_json::Value::as_str)
+                                    .unwrap_or("语音服务在就绪前关闭了连接")
+                                    .to_owned();
+                                fail_ready(&mut ready, message);
+                            } else {
+                                emit_if_current(&app, generation, &value);
+                            }
+                            break;
+                        }
                         if matches!(
                             kind,
                             "state" | "partial" | "final" | "turn" | "stopAudio" | "error"
                         ) {
-                            emit(&app, &value);
-                        }
-                        if kind == "closed" {
-                            emit(&app, &value);
-                            break;
+                            emit_if_current(&app, generation, &value);
                         }
                     }
                     Some(Ok(Message::Binary(bytes))) => {
                         if let Some(frame) = decode_downlink_audio_into(&bytes, &mut b64_buf) {
-                            emit(&app, &frame);
+                            emit_if_current(&app, generation, &frame);
                         }
                     }
                     Some(Ok(Message::Ping(payload))) => {
@@ -340,11 +426,23 @@ async fn run_session(
                     }
                     Some(Ok(Message::Pong(_) | Message::Frame(_))) => {}
                     Some(Ok(Message::Close(_))) | None => {
-                        emit(&app, &closed_frame("语音服务已关闭连接"));
+                        if ready.is_some() {
+                            fail_ready(&mut ready, "语音服务在就绪前关闭了连接".to_owned());
+                        } else {
+                            emit_if_current(&app, generation, &closed_frame("语音服务已关闭连接"));
+                        }
                         break;
                     }
                     Some(Err(error)) => {
-                        emit(&app, &closed_frame(&format!("语音连接中断：{error}")));
+                        if ready.is_some() {
+                            fail_ready(&mut ready, format!("语音连接中断：{error}"));
+                        } else {
+                            emit_if_current(
+                                &app,
+                                generation,
+                                &closed_frame(&format!("语音连接中断：{error}")),
+                            );
+                        }
                         break;
                     }
                 }
@@ -374,9 +472,11 @@ fn describe_handshake(error: &tokio_tungstenite::tungstenite::Error) -> String {
     format!("语音连接失败：{error}")
 }
 
-/// 把一帧事件下发给桌面窗口。
-fn emit(app: &tauri::AppHandle, payload: &serde_json::Value) {
-    let _ = app.emit(VOICE_EVENT, payload);
+/// 仅当该代次仍为当前活跃会话时，把一帧事件下发给桌面窗口。
+fn emit_if_current(app: &tauri::AppHandle, generation: u64, payload: &serde_json::Value) {
+    if is_current_session(generation) {
+        let _ = app.emit(VOICE_EVENT, payload);
+    }
 }
 
 /// 就绪前的失败交给等待方；已经就绪后不再重复通知。
@@ -516,110 +616,5 @@ fn now_nanos() -> u128 {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::{
-        audio_frame, cancel_frame, decode_downlink_audio, playback_drained_frame, start_frame,
-        stop_frame, update_utterance,
-    };
-    use std::sync::Arc;
-    use std::sync::atomic::{AtomicU32, Ordering};
-
-    #[test]
-    fn start_frame_carries_the_frozen_protocol_fields() {
-        let value: serde_json::Value = serde_json::from_str(&start_frame(
-            "workspace-a",
-            "desktop",
-            "01J8Z0000000000000000000AA",
-            "desktop-1",
-            true,
-            false,
-            None,
-            None,
-        ))
-        .expect("首帧应为合法 JSON");
-        assert_eq!(value["type"], "start");
-        assert_eq!(value["protocolVersion"], 1);
-        assert_eq!(value["clientSessionId"], "desktop-1");
-        assert_eq!(value["workspaceId"], "workspace-a");
-        assert_eq!(value["replyDestination"], "desktop");
-        // 目标会话由客户端显式给出：网关缺这一项即拒，因此它永远不会缺席。
-        assert_eq!(value["sessionId"], "01J8Z0000000000000000000AA");
-        assert_eq!(value["mode"], "push_to_talk");
-        assert_eq!(value["lang"], "zh");
-        assert_eq!(value["tts"], true);
-        assert_eq!(value["submit"], false);
-
-        // 对话入口显式声明提交与全双工模式：同一个首帧构造器覆盖两种模式。
-        let dialogue: serde_json::Value = serde_json::from_str(&start_frame(
-            "workspace-a",
-            "desktop",
-            "01J8Z0000000000000000000AB",
-            "desktop-2",
-            true,
-            true,
-            Some("gpt-5.4"),
-            Some("low"),
-        ))
-        .expect("对话模式首帧");
-        assert_eq!(dialogue["sessionId"], "01J8Z0000000000000000000AB");
-        assert_eq!(dialogue["mode"], "full_duplex");
-        assert_eq!(dialogue["submit"], true);
-        assert_eq!(dialogue["model"], "gpt-5.4");
-        assert_eq!(dialogue["reasoningEffort"], "low");
-    }
-
-    #[test]
-    fn stop_frame_carries_the_current_utterance_sequence() {
-        let value: serde_json::Value = serde_json::from_str(&stop_frame(3)).expect("stop 帧");
-        assert_eq!(value["type"], "stop");
-        assert_eq!(value["utteranceSeq"], 3);
-    }
-
-    #[test]
-    fn cancel_and_drained_frames_match_gateway_wire_contract() {
-        let cancel: serde_json::Value =
-            serde_json::from_str(&cancel_frame("user_cancel")).expect("cancel 帧");
-        assert_eq!(cancel["type"], "cancel");
-        assert_eq!(cancel["reason"], "user_cancel");
-
-        let drained: serde_json::Value =
-            serde_json::from_str(&playback_drained_frame(2)).expect("playbackDrained 帧");
-        assert_eq!(drained["type"], "playbackDrained");
-        assert_eq!(drained["epoch"], 2);
-    }
-
-    #[test]
-    fn downlink_audio_frame_decodes_epoch_seq_and_pcm() {
-        let mut raw = vec![0x02];
-        raw.extend_from_slice(&3u32.to_be_bytes());
-        raw.extend_from_slice(&7u32.to_be_bytes());
-        raw.extend_from_slice(&[0x10, 0x20, 0x30, 0x40]);
-        let decoded = decode_downlink_audio(&raw).expect("合法 0x02 音频帧应能解码");
-        assert_eq!(decoded["type"], "audio");
-        assert_eq!(decoded["epoch"], 3);
-        assert_eq!(decoded["seq"], 7);
-        assert_eq!(decoded["pcmBase64"], "ECAwQA==");
-
-        // 非 0x02、空载荷或奇数长度字节一律拒绝。
-        assert!(decode_downlink_audio(&[0x01, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0]).is_none());
-        assert!(decode_downlink_audio(&[0x02, 0, 0, 0, 1, 0, 0, 0, 1]).is_none());
-        assert!(decode_downlink_audio(&[0x02, 0, 0, 0, 1, 0, 0, 0, 1, 0x10]).is_none());
-    }
-
-    #[test]
-    fn audio_frame_prefixes_the_protocol_kind() {
-        let frame = audio_frame(&[1, 2, 3, 4]);
-        assert_eq!(frame[0], 0x01);
-        assert_eq!(&frame[1..], &[1, 2, 3, 4]);
-        assert_eq!(frame.len(), 5);
-    }
-
-    #[test]
-    fn final_sequence_advances_and_saturates() {
-        let current = Arc::new(AtomicU32::new(1));
-        update_utterance(&current, 4);
-        assert_eq!(current.load(Ordering::Relaxed), 5);
-        update_utterance(&current, u64::MAX);
-        assert_eq!(current.load(Ordering::Relaxed), u32::MAX);
-    }
-}
+#[path = "voice_tests.rs"]
+mod tests;

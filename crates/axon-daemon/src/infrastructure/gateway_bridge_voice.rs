@@ -46,7 +46,7 @@ where
         .map_err(|error| GatewayKernelError::Ingress(error.to_string()))?;
         let route = ReplyRoute::new("desktop", reply_destination.trim())
             .map_err(|error| GatewayKernelError::Ingress(error.to_string()))?;
-        let mut record = InteractionRecord::new(
+        let record = InteractionRecord::new(
             session_id.clone(),
             interaction_id.clone(),
             source,
@@ -57,10 +57,10 @@ where
             now_ms,
         )
         .map_err(|error| GatewayKernelError::Ingress(error.to_string()))?;
-        record.status = InteractionStatus::Understood;
-        self.dependencies
+        let _ = self
+            .dependencies
             .store
-            .append_settled_interaction(&record, now_ms)
+            .append(&record)
             .map_err(|error| GatewayKernelError::Ingress(error.to_string()))?;
 
         let user_envelope = WireEventEnvelope {
@@ -216,6 +216,11 @@ where
                 );
             }
         }
+        let _ = self.dependencies.store.settle_dispatch(
+            &iid,
+            axon_session::DispatchTerminalKind::Understood,
+            now_ms,
+        );
         self.dependencies.stream_bridge.publish_interaction_status(
             session_id,
             &iid,
