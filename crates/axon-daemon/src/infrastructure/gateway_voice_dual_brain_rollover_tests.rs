@@ -413,3 +413,93 @@ async fn query_handoff_must_speak_even_after_front_brain_already_spoke() {
         "P0-11: query_handoff 的 MustSpeak 结果即使用户已听到前导文本也不得被吞掉：{texts}"
     );
 }
+
+enum RuntimeFaultMode {
+    EmitInsideTokioRuntime(Vec<&'static str>),
+    PanicInStream,
+}
+
+struct RuntimeFaultFrontBrain {
+    mode: RuntimeFaultMode,
+}
+
+impl VoiceFrontBrain for RuntimeFaultFrontBrain {
+    fn is_available(&self) -> bool {
+        true
+    }
+
+    fn stream_turn(
+        &self,
+        _request: FrontBrainRequest,
+        mut on_delta: Box<dyn FnMut(&str) + Send>,
+    ) -> Result<FrontBrainTurnOutput, String> {
+        match &self.mode {
+            RuntimeFaultMode::EmitInsideTokioRuntime(deltas) => {
+                let rt = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .expect("创建单线程 Tokio runtime");
+                let mut spoken = String::new();
+                rt.block_on(async {
+                    for delta in deltas {
+                        spoken.push_str(delta);
+                        on_delta(delta);
+                    }
+                });
+                Ok(FrontBrainTurnOutput {
+                    spoken_text: spoken,
+                    tool_calls: Vec::new(),
+                    model_used: "front-mini".to_owned(),
+                    ttft_ms: Some(12),
+                })
+            }
+            RuntimeFaultMode::PanicInStream => panic!("模拟前脑线程意外崩溃"),
+        }
+    }
+}
+
+#[tokio::test]
+async fn front_brain_delta_emitted_inside_tokio_runtime_does_not_panic() {
+    let ingress = RecordingIngress::idle();
+    let front_brain = Arc::new(RuntimeFaultFrontBrain {
+        mode: RuntimeFaultMode::EmitInsideTokioRuntime(vec!["先生安好。", "我在。"]),
+    });
+    let spoken = Arc::new(Mutex::new(Vec::new()));
+    let (server, _) = TestServer::start_dual_brain(
+        Arc::clone(&ingress),
+        timeouts(),
+        stub_host_recording_speaks(Arc::clone(&spoken)),
+        Some(front_brain as Arc<dyn VoiceFrontBrain>),
+        None,
+    );
+
+    let mut socket = connect_start(&server, "ws-tokio-cb").await;
+    send_audio(&mut socket).await;
+    drain_turn(&mut socket).await;
+
+    assert_eq!(spoken.lock().unwrap().join(""), "先生安好。我在。");
+    assert_eq!(ingress.front_completed().len(), 1);
+    assert_eq!(ingress.front_completed()[0].1, "先生安好。我在。");
+}
+
+#[tokio::test]
+async fn front_brain_panic_is_caught_and_recovers_with_apology() {
+    let ingress = RecordingIngress::idle();
+    let front_brain = Arc::new(RuntimeFaultFrontBrain {
+        mode: RuntimeFaultMode::PanicInStream,
+    });
+    let (server, _) = TestServer::start_dual_brain(
+        Arc::clone(&ingress),
+        timeouts(),
+        stub_host(),
+        Some(front_brain as Arc<dyn VoiceFrontBrain>),
+        None,
+    );
+
+    let mut socket = connect_start(&server, "ws-panic-recover").await;
+    send_audio(&mut socket).await;
+    drain_turn(&mut socket).await;
+
+    assert_eq!(ingress.front_completed().len(), 1);
+    assert!(ingress.front_completed()[0].1.contains("抱歉"));
+}

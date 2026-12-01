@@ -41,8 +41,6 @@ pub(super) use helpers::{
 };
 use tools::{ToolCallFeedback, execute_tool_call};
 
-/// 前脑流式通道有界容量。
-const FRONT_BRAIN_CHANNEL_CAPACITY: usize = 64;
 /// 主会话委派事件聚合通道容量。
 const HANDOFF_CHANNEL_CAPACITY: usize = 128;
 /// 最近一次 `partial` 之后多久没有新识别就认为用户已不在说话。
@@ -122,15 +120,15 @@ pub(super) struct DualBrainSession {
     last_partial_at: Option<Instant>,
     handoff_seq: u32,
     fallback_recorded: bool,
-    pub(super) front_tx: tokio_mpsc::Sender<FrontBrainEvent>,
-    pub(super) front_rx: tokio_mpsc::Receiver<FrontBrainEvent>,
+    pub(super) front_tx: tokio_mpsc::UnboundedSender<FrontBrainEvent>,
+    pub(super) front_rx: tokio_mpsc::UnboundedReceiver<FrontBrainEvent>,
     pub(super) handoff_tx: tokio_mpsc::Sender<HandoffEvent>,
     pub(super) handoff_rx: tokio_mpsc::Receiver<HandoffEvent>,
 }
 
 impl DualBrainSession {
     pub(super) fn new() -> Self {
-        let (front_tx, front_rx) = tokio_mpsc::channel(FRONT_BRAIN_CHANNEL_CAPACITY);
+        let (front_tx, front_rx) = tokio_mpsc::unbounded_channel();
         let (handoff_tx, handoff_rx) = tokio_mpsc::channel(HANDOFF_CHANNEL_CAPACITY);
         Self {
             bound_session_id: None,
@@ -372,16 +370,24 @@ impl DualBrainSession {
         std::thread::spawn(move || {
             front_request.persona_instructions = voice_runtime.persona_instructions();
             let delta_tx = tx.clone();
-            let result = front_brain.stream_turn(
-                front_request,
-                Box::new(move |delta| {
-                    let _ = delta_tx.blocking_send(FrontBrainEvent::Delta {
-                        epoch,
-                        text: delta.to_owned(),
-                    });
-                }),
-            );
-            let _ = tx.blocking_send(FrontBrainEvent::Finished { epoch, result });
+            let result = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                front_brain.stream_turn(
+                    front_request,
+                    Box::new(move |delta| {
+                        let _ = delta_tx.send(FrontBrainEvent::Delta {
+                            epoch,
+                            text: delta.to_owned(),
+                        });
+                    }),
+                )
+            })) {
+                Ok(outcome) => outcome,
+                Err(_) => {
+                    axon_logger::error("语音前脑线程发生未捕获异常");
+                    Err("语音前脑内部异常".to_owned())
+                }
+            };
+            let _ = tx.send(FrontBrainEvent::Finished { epoch, result });
         });
 
         vec![turn_frame]
@@ -507,7 +513,8 @@ impl DualBrainSession {
                 }
                 spoken
             }
-            Err(_) => {
+            Err(error) => {
+                axon_logger::warning(&format!("语音前脑请求失败：{error}"));
                 metrics.record_error("internal");
                 let apology = "抱歉，刚才语音助手响应失败，请再说一次。".to_owned();
                 state.context.emit_voice_front_delta(
