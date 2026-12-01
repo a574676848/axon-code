@@ -112,6 +112,9 @@ fn get_non_terminal_config_value(config: &AxonConfig, key: &str) -> Option<Confi
         | "remote.gateway.websocket_bind"
         | "remote.gateway.auth_keys"
         | "remote.gateway.legacy_token_enabled" => get_remote_config_value(config, key),
+        "voice.front_model" => Some(ConfigValue::String(
+            config.voice.front_model.clone().unwrap_or_default(),
+        )),
         _ => None,
     }
 }
@@ -189,6 +192,10 @@ fn set_core_config_value(config: &mut AxonConfig, key: &str, raw_value: &str) ->
         }
         "memory.embedding.model" => {
             config.memory.embedding.model = parse_string(raw_value)?;
+        }
+        "voice.front_model" => {
+            let trimmed = raw_value.trim();
+            config.voice.front_model = (!trimmed.is_empty()).then(|| trimmed.to_owned());
         }
         key if key.starts_with("remote.") => set_remote_config_value(config, key, raw_value)?,
         _ => return Err(AxonError::config_invalid("未知配置键")),

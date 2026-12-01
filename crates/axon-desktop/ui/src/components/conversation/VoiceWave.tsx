@@ -202,7 +202,7 @@ export const VoiceWave: React.FC<VoiceWaveProps> = ({ active, size = 'sm', class
       readInk();
       draw();
     });
-  }, [draw, readInk]);
+  }, [active, className, draw, readInk]);
 
   React.useEffect(() => {
     if (reduced) {

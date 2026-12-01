@@ -4,7 +4,9 @@ import {
   applyVoiceProtocolDefaults,
   EMPTY_VOICE_CHANNEL,
   EMPTY_VOICE_MODEL,
+  findOrphanVoiceModels,
   normalizeVoiceSubmission,
+  stripAllOrphanVoiceModels,
   toVoiceChannelInput,
   toVoiceModelInput,
   validateVoiceChannelDraft,
@@ -172,4 +174,50 @@ test('语音前台模型候选项包含跟随默认及失效值保留提示，�
   assert.equal(stale.staleCurrent, true);
   assert.equal(stale.options[stale.options.length - 1].value, 'removed-fast');
   assert.equal(stale.options[stale.options.length - 1].hint, '当前不可用');
+});
+
+test('多孤儿语音产品识别与一次性清理保留有效归属条目', () => {
+  const channels = [{ name: 'volcengine' }];
+  const models = [
+    {
+      name: 'valid-tts',
+      channel: 'volcengine',
+      id: 'seed-tts-2.0',
+      role: 'tts',
+      voice: 'v1',
+      speechRate: 0,
+      priority: 0,
+      weight: 1,
+    },
+    {
+      name: 'orphan-1',
+      channel: 'deleted-a',
+      id: 'id-1',
+      role: 'asr',
+      voice: '',
+      speechRate: 0,
+      priority: 0,
+      weight: 1,
+    },
+    {
+      name: 'orphan-2',
+      channel: 'deleted-b',
+      id: 'id-2',
+      role: 'tts',
+      voice: 'v2',
+      speechRate: 0,
+      priority: 0,
+      weight: 1,
+    },
+  ];
+  const orphans = findOrphanVoiceModels(channels, models);
+  assert.deepEqual(
+    orphans.map((m) => m.name),
+    ['orphan-1', 'orphan-2'],
+  );
+  const cleaned = stripAllOrphanVoiceModels(channels, models);
+  assert.deepEqual(
+    cleaned.map((m) => m.name),
+    ['valid-tts'],
+  );
 });

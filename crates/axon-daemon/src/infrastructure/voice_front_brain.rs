@@ -133,6 +133,8 @@ pub struct FrontBrainHandoffSnapshot {
     pub status: String,
     /// 若正在等待用户口头作答，给出提问 ID 与摘要。
     pub pending_question: Option<FrontBrainPendingQuestion>,
+    /// 已收口委派的结论摘要（完成结果或失败原因）；进行中为空。
+    pub outcome: Option<String>,
 }
 
 /// 前脑单轮流式请求。
@@ -336,6 +338,7 @@ pub fn format_front_brain_handoff_snapshot(
                 .pending_question
                 .as_ref()
                 .map(|question| (question.call_id.as_str(), question.summary.as_str())),
+            outcome: entry.outcome.as_deref(),
         })
         .collect();
     render_voice_front_brain_handoff_snapshot(&items)
@@ -428,6 +431,27 @@ impl FrontBrainHistory {
         false
     }
 
+    /// 最近若干轮对话的单行摘录（含上一窗交接摘要），供委派主会话时带上用户说过的前提与偏好。
+    #[must_use]
+    pub fn recent_context(&self, max_pairs: usize) -> Option<String> {
+        let mut lines = Vec::new();
+        if let Some(summary) = self
+            .checkpoint
+            .as_deref()
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+        {
+            lines.push(format!("- 更早的对话摘要：{summary}"));
+        }
+        let skip = self.pairs.len().saturating_sub(max_pairs);
+        for (user_msg, assistant_msg) in self.pairs.iter().skip(skip) {
+            let user = truncate_chars(user_msg.content.trim(), FALLBACK_SNIPPET_CHARS);
+            let assistant = truncate_chars(assistant_msg.content.trim(), FALLBACK_SNIPPET_CHARS);
+            lines.push(format!("- 用户：{user} | 助手：{assistant}"));
+        }
+        (!lines.is_empty()).then(|| lines.join("\n"))
+    }
+
     /// 导出按时间顺序排列的当前窗口对话消息列表（不含 checkpoint）。
     #[must_use]
     pub fn messages(&self) -> Vec<FrontBrainMessage> {
@@ -507,6 +531,7 @@ mod tests {
                 call_id: "call-9".to_owned(),
                 summary: "是否覆盖旧配置".to_owned(),
             }),
+            outcome: None,
         }];
         let prompt_a = build_front_brain_system_prompt("我是精简干练的技术搭档。");
         let prompt_b = build_front_brain_system_prompt("我是精简干练的技术搭档。");
@@ -575,5 +600,36 @@ mod tests {
                 FRONT_BRAIN_HARD_PAIRS - FRONT_BRAIN_FALLBACK_KEEP_PAIRS
             )
         );
+    }
+
+    #[test]
+    fn recent_context_returns_latest_pairs_and_handoff_context_renders() {
+        let mut history = FrontBrainHistory::new();
+        assert!(history.recent_context(4).is_none());
+        history.push_turn("第一句", "第一答");
+        history.push_turn("第二句", "第二答");
+        history.push_turn("第三句", "第三答");
+        let recent = history.recent_context(2).expect("应输出最近两轮");
+        assert!(!recent.contains("第一句"));
+        assert!(recent.contains("第二句"));
+        assert!(recent.contains("第三答"));
+        let wrapped = axon_prompts::render_voice_handoff_content("去跑单测", &recent);
+        assert!(wrapped.contains("第二句"));
+        assert!(wrapped.contains("去跑单测"));
+    }
+
+    #[test]
+    fn handoff_snapshot_renders_outcome_when_present() {
+        let handoffs = vec![FrontBrainHandoffSnapshot {
+            handoff_id: "handoff-2".to_owned(),
+            interaction_id: "int-2".to_owned(),
+            instruction: "检查日志".to_owned(),
+            status: "completed".to_owned(),
+            pending_question: None,
+            outcome: Some("未发现错误日志".to_owned()),
+        }];
+        let snapshot = format_front_brain_handoff_snapshot(&handoffs).expect("完成快照应包含结论");
+        assert!(snapshot.contains("handoff-2"));
+        assert!(snapshot.contains("未发现错误日志"));
     }
 }

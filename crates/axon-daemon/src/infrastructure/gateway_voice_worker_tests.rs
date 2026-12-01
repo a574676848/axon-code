@@ -175,6 +175,8 @@ async fn spawn_worker_inside_tokio_runtime_does_not_panic_on_volc_asr() {
     let out = VoiceOutSender::new(tx, std::sync::Arc::clone(&metrics));
     let worker = spawn_worker(
         "sess-no-panic",
+        "zh",
+        false,
         out,
         std::time::Duration::from_secs(2),
         metrics,

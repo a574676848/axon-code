@@ -29,6 +29,8 @@ pub(crate) enum ClientFrame {
         reply_destination: String,
         /// 目标会话标识：语音入站与文本入口共用同一条会话。
         session_id: String,
+        /// 识别语言标识（zh / en / auto）。
+        lang: String,
         /// 是否朗读文本轮。
         tts: bool,
         /// 定稿是否提交为一轮对话；听写模式只回文本、不进会话。
@@ -133,6 +135,8 @@ pub(super) struct StartRequest {
     pub(super) reply_destination: String,
     /// 目标会话标识。
     pub(super) session_id: String,
+    /// 识别语言标识（zh / en / auto）。
+    pub(super) lang: String,
     /// 本轮是否朗读。
     pub(super) tts: bool,
     /// 定稿是否提交为一轮对话。
@@ -151,6 +155,7 @@ pub(crate) fn classify(started: bool, text: &str) -> Result<Classified, ()> {
             workspace_id,
             reply_destination,
             session_id,
+            lang,
             tts,
             submit,
             model,
@@ -164,6 +169,7 @@ pub(crate) fn classify(started: bool, text: &str) -> Result<Classified, ()> {
                     workspace_id,
                     reply_destination,
                     session_id,
+                    lang,
                     tts,
                     submit,
                     model,
@@ -210,10 +216,11 @@ pub(crate) fn parse_client_frame(text: &str) -> Result<ClientFrame, ()> {
     match kind.as_str() {
         "start" => {
             let wire: StartWire = serde_json::from_value(value).map_err(|_| ())?;
+            let workspace_id = wire.workspace_id.trim().to_owned();
             if wire.protocol_version != PROTOCOL_VERSION
                 || wire.client_session_id.is_empty()
                 || wire.client_session_id.len() > 64
-                || wire.workspace_id.is_empty()
+                || workspace_id.is_empty()
                 || wire.reply_destination.is_empty()
                 || wire.session_id.trim().is_empty()
                 || !matches!(wire.mode.as_str(), "push_to_talk" | "full_duplex")
@@ -224,9 +231,10 @@ pub(crate) fn parse_client_frame(text: &str) -> Result<ClientFrame, ()> {
             let _ = wire.device_id;
             Ok(ClientFrame::Start {
                 client_session_id: wire.client_session_id,
-                workspace_id: wire.workspace_id,
+                workspace_id,
                 reply_destination: wire.reply_destination,
                 session_id: wire.session_id.trim().to_owned(),
+                lang: wire.lang,
                 tts: wire.tts,
                 submit: wire.submit,
                 model: normalize_optional_field(wire.model),
@@ -417,5 +425,21 @@ mod tests {
             classify(true, r#"{"type":"setTts","enabled":true}"#),
             Ok(Classified::Ignored)
         ));
+    }
+
+    #[test]
+    fn start_trims_workspace_id_and_rejects_whitespace_only() {
+        let padded = start_json().replace("\"workspaceId\":\"w-1\"", "\"workspaceId\":\"  w-1  \"");
+        match parse_client_frame(&padded) {
+            Ok(ClientFrame::Start {
+                workspace_id, lang, ..
+            }) => {
+                assert_eq!(workspace_id, "w-1");
+                assert_eq!(lang, "zh");
+            }
+            other => panic!("期望裁掉首尾空白，得到 {other:?}"),
+        }
+        let blank = start_json().replace("\"workspaceId\":\"w-1\"", "\"workspaceId\":\"   \"");
+        assert_eq!(parse_client_frame(&blank), Err(()));
     }
 }

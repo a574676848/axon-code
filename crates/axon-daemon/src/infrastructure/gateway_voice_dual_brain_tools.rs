@@ -9,6 +9,7 @@ use std::time::Instant;
 
 use super::super::GatewayHttpState;
 use super::super::gateway_voice_frames::StartRequest;
+use super::super::gateway_voice_handoffs::CancelTarget;
 use super::super::gateway_voice_metrics::VoiceMetrics;
 use super::super::gateway_voice_turn::handoff_turn_json;
 use super::super::voice_front_brain::{
@@ -59,12 +60,16 @@ pub(super) async fn execute_tool_call(
                 )));
             }
             dual.handoff_seq = dual.handoff_seq.saturating_add(1);
+            let content = dual.history.recent_context(4).map_or_else(
+                || instruction.clone(),
+                |recent| axon_prompts::render_voice_handoff_content(&instruction, &recent),
+            );
             let envelope = voice_envelope(
                 request,
                 &bound_sid,
                 connection_session_id,
                 dual.handoff_seq,
-                &instruction,
+                &content,
             );
             let context = state.context.clone();
             match tokio::task::spawn_blocking(move || context.submit_external_event(envelope)).await
@@ -116,22 +121,48 @@ pub(super) async fn execute_tool_call(
                 .arguments
                 .get("handoff_id")
                 .and_then(serde_json::Value::as_str);
-            let interrupted = match state.voice_session_control.as_ref() {
-                Some(control) => control
-                    .cancel_active_turn(bound_sid.as_str())
-                    .unwrap_or(false),
-                None => false,
-            };
-            if interrupted {
-                dual.handoffs.mark_cancelled(handoff_id);
-                metrics.record_handoff_cancelled();
-                Some(ToolCallFeedback::FallbackOnly(
-                    "好的，已经帮你停掉刚才那个委派处理了。".to_owned(),
-                ))
-            } else {
-                Some(ToolCallFeedback::MustSpeak(
-                    "当前没有正在执行的主会话委派。".to_owned(),
-                ))
+            match dual.handoffs.cancel_target(handoff_id) {
+                CancelTarget::NotFound(id) => Some(ToolCallFeedback::MustSpeak(format!(
+                    "没有找到编号为 {id} 的主会话委派。"
+                ))),
+                CancelTarget::AlreadyFinished(id) => Some(ToolCallFeedback::MustSpeak(format!(
+                    "委派 {id} 已经结束了，不需要再取消。"
+                ))),
+                CancelTarget::Queued(id) => Some(ToolCallFeedback::MustSpeak(format!(
+                    "委派 {id} 还在排队，主会话正在执行的是更早的委派，我不会为它中止其他委派。"
+                ))),
+                target @ (CancelTarget::Running(_) | CancelTarget::NoActive) => {
+                    let running_id = match target {
+                        CancelTarget::Running(id) => Some(id),
+                        CancelTarget::NoActive => None,
+                        _ => unreachable!(),
+                    };
+                    let interrupted = match state.voice_session_control.as_ref() {
+                        Some(control) => {
+                            let control = Arc::clone(control);
+                            let sid = bound_sid.as_str().to_owned();
+                            tokio::task::spawn_blocking(move || control.cancel_active_turn(&sid))
+                                .await
+                                .ok()
+                                .and_then(Result::ok)
+                                .unwrap_or(false)
+                        }
+                        None => false,
+                    };
+                    if interrupted {
+                        if let Some(id) = running_id.as_deref() {
+                            dual.handoffs.mark_cancelled(Some(id));
+                        }
+                        metrics.record_handoff_cancelled();
+                        Some(ToolCallFeedback::FallbackOnly(
+                            "好的，已经帮你停掉刚才那个委派处理了。".to_owned(),
+                        ))
+                    } else {
+                        Some(ToolCallFeedback::MustSpeak(
+                            "当前没有正在执行的主会话委派。".to_owned(),
+                        ))
+                    }
+                }
             }
         }
         TOOL_ANSWER_QUESTION => {
@@ -144,13 +175,22 @@ pub(super) async fn execute_tool_call(
             let call_id = call
                 .arguments
                 .get("call_id")
-                .and_then(serde_json::Value::as_str);
-            let Some(control) = state.voice_session_control.as_ref() else {
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_owned);
+            let Some(control) = state.voice_session_control.as_ref().map(Arc::clone) else {
                 return Some(ToolCallFeedback::MustSpeak(
                     "当前会话未装配问答通道。".to_owned(),
                 ));
             };
-            match control.answer_question(bound_sid.as_str(), call_id, answer) {
+            let sid = bound_sid.as_str().to_owned();
+            let answer_owned = answer.to_owned();
+            let answered = tokio::task::spawn_blocking(move || {
+                control.answer_question(&sid, call_id.as_deref(), &answer_owned)
+            })
+            .await
+            .map_err(|_| "提交回答线程异常".to_owned())
+            .and_then(|res| res);
+            match answered {
                 Ok(settled_call_id) => {
                     dual.handoffs.resume_after_answer(&settled_call_id);
                     metrics.record_question_answered();

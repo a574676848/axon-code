@@ -150,11 +150,12 @@ pub fn voice_open_microphone_settings() -> Result<(), String> {
     }
 }
 
-/// 查询当前系统的麦克风隐私授权状态。
-#[tauri::command]
-#[must_use]
-pub fn voice_microphone_status() -> MicrophoneAccessDto {
-    probe_microphone_status()
+/// 异步查询当前系统的麦克风隐私授权状态（把 Windows `reg query` 放到阻塞池执行）。
+#[tauri::command(async)]
+pub async fn voice_microphone_status() -> MicrophoneAccessDto {
+    tauri::async_runtime::spawn_blocking(probe_microphone_status)
+        .await
+        .unwrap_or_else(|_| probe_microphone_status())
 }
 
 #[cfg(test)]

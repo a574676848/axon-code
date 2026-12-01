@@ -43,7 +43,7 @@ use provider_transport_rate_limit::{
 };
 #[cfg(test)]
 use provider_transport_request::PROVIDER_HTTP_ZSTD_CONTENT_ENCODING;
-use provider_transport_request::{ProviderHttpRequestBody, build_prewarm_request, build_request};
+use provider_transport_request::{ProviderHttpRequestBody, build_request, prewarm_http_async};
 #[cfg(test)]
 use provider_transport_stream_response::{normalized_sse_event_data, stream_data_marks_completed};
 use provider_transport_stream_response::{
@@ -269,25 +269,6 @@ pub(super) fn observe_websocket_rate_limit(
     payload: &str,
 ) {
     observe_websocket_rate_limit_event(request_plan, payload);
-}
-
-async fn prewarm_http_async(input: ProviderHttpTransportInput) -> AxonResult<()> {
-    let client = shared_http_client()?;
-    let cancel_token = RunCancelToken::default();
-    if !wait_for_rate_token(&input.request_plan, &cancel_token).await {
-        return Ok(());
-    }
-    let outbound = build_prewarm_request(&client, &input.request_plan, input.timeout_ms)
-        .map_err(|_| AxonError::provider_failure("provider HTTP 预热请求构造失败"))?;
-    let response = outbound
-        .send()
-        .await
-        .map_err(|_| AxonError::provider_failure("provider HTTP 预热连接失败"))?;
-    response
-        .bytes()
-        .await
-        .map_err(|_| AxonError::provider_failure("provider HTTP 预热响应读取失败"))?;
-    Ok(())
 }
 
 async fn send_http_async(

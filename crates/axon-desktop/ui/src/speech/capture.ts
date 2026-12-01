@@ -47,8 +47,11 @@ export interface VoiceCapture {
   droppedFrames(): number;
 }
 
-/** 脚本处理器的缓冲区大小；2048 在 48 kHz 下约 42 ms，足够平滑。 */
-const PROCESSOR_BUFFER = 2048;
+/** 处理块大小；512 在 16 kHz 下约 32 ms，兼顾低延迟与主线程开销。 */
+const PROCESSOR_BUFFER = 512;
+
+/** 暂存环形容量（至少可缓冲 4 帧 100 ms 上行音频）。 */
+const STAGING_INITIAL_SAMPLES = VOICE_FRAME_SAMPLES * 4;
 
 /** 电平上报间隔：与视觉刷新率对齐，避免每个处理块都触发一次。 */
 const LEVEL_INTERVAL_MS = 90;
@@ -62,6 +65,8 @@ function describeFailure(failure: unknown): string {
         return '没有找到可用的麦克风';
       case 'NotReadableError':
         return '麦克风被其他应用占用，暂时无法采集';
+      case 'OverconstrainedError':
+        return '当前选中的麦克风不可用或已断开，请在「设置 › 语音」中重新选择';
       case 'SecurityError':
         return '当前环境不允许使用麦克风';
       default:
@@ -86,9 +91,11 @@ export function createVoiceCapture(
   let forwarding = false;
   let sending = false;
   let stopped = true;
+  let startGeneration = 0;
   let reportedDropped = 0;
-  /** 尚未凑满一帧的采样点。 */
-  let pending: number[] = [];
+  /** 尚未凑满一帧的采样点（复用定型浮点缓冲，避免热路径装箱）。 */
+  let staging = new Float32Array(STAGING_INITIAL_SAMPLES);
+  let stagingLen = 0;
   /** 上一次上报电平的时刻。 */
   let lastLevelAt = 0;
 
@@ -111,6 +118,7 @@ export function createVoiceCapture(
           });
         } catch (failure) {
           forwarding = false;
+          if (stopped) break;
           events.onError(describeFailure(failure));
           break;
         }
@@ -129,10 +137,10 @@ export function createVoiceCapture(
   };
 
   const flushFrames = (): void => {
-    while (pending.length >= VOICE_FRAME_SAMPLES) {
-      const chunk = pending.slice(0, VOICE_FRAME_SAMPLES);
-      pending = pending.slice(VOICE_FRAME_SAMPLES);
-      const encoded = encodePcm16(Float32Array.from(chunk));
+    while (stagingLen >= VOICE_FRAME_SAMPLES) {
+      const encoded = encodePcm16(staging.subarray(0, VOICE_FRAME_SAMPLES));
+      staging.copyWithin(0, VOICE_FRAME_SAMPLES, stagingLen);
+      stagingLen -= VOICE_FRAME_SAMPLES;
       enqueue(encoded.buffer as ArrayBuffer);
     }
   };
@@ -155,7 +163,7 @@ export function createVoiceCapture(
       for (const track of stream.getTracks()) track.stop();
       stream = null;
     }
-    pending = [];
+    stagingLen = 0;
     lastLevelAt = 0;
     resetLevel();
   };
@@ -165,13 +173,15 @@ export function createVoiceCapture(
     if (typeof navigator === 'undefined' || navigator.mediaDevices === undefined) {
       throw new Error('当前环境不支持麦克风采集');
     }
+    startGeneration += 1;
+    const generation = startGeneration;
     stopped = false;
     forwarding = false;
-    pending = [];
+    stagingLen = 0;
     queue = new BoundedFrameQueue(MAX_QUEUED_FRAMES);
     reportedDropped = 0;
     try {
-      stream = await navigator.mediaDevices.getUserMedia({
+      const media = await navigator.mediaDevices.getUserMedia({
         audio: {
           channelCount: 1,
           sampleRate: VOICE_SAMPLE_RATE,
@@ -183,22 +193,39 @@ export function createVoiceCapture(
             : {}),
         },
       });
-      context = new AudioContext({ sampleRate: VOICE_SAMPLE_RATE });
-      if (context.state === 'suspended') {
-        await context.resume().catch(() => undefined);
+      if (stopped || startGeneration !== generation) {
+        for (const track of media.getTracks()) track.stop();
+        return;
       }
-      source = context.createMediaStreamSource(stream);
-      processor = context.createScriptProcessor(PROCESSOR_BUFFER, 1, 1);
+      stream = media;
+      const ctx = new AudioContext({ sampleRate: VOICE_SAMPLE_RATE });
+      context = ctx;
+      if (ctx.state === 'suspended') {
+        await ctx.resume().catch(() => undefined);
+      }
+      if (stopped || startGeneration !== generation) {
+        release();
+        return;
+      }
+      source = ctx.createMediaStreamSource(media);
+      processor = ctx.createScriptProcessor(PROCESSOR_BUFFER, 1, 1);
       processor.onaudioprocess = (event) => {
         if (stopped || !forwarding) return;
         const input = event.inputBuffer.getChannelData(0);
         const samples =
-          context !== null && context.sampleRate === VOICE_SAMPLE_RATE
+          ctx.sampleRate === VOICE_SAMPLE_RATE
             ? input
-            : resampleLinear(input, context?.sampleRate ?? VOICE_SAMPLE_RATE, VOICE_SAMPLE_RATE);
-        for (let index = 0; index < samples.length; index += 1) {
-          pending.push(samples[index]);
+            : resampleLinear(input, ctx.sampleRate, VOICE_SAMPLE_RATE);
+        if (stagingLen + samples.length > staging.length) {
+          flushFrames();
+          if (stagingLen + samples.length > staging.length) {
+            const grown = new Float32Array(Math.max(staging.length * 2, stagingLen + samples.length));
+            grown.set(staging.subarray(0, stagingLen));
+            staging = grown;
+          }
         }
+        staging.set(samples, stagingLen);
+        stagingLen += samples.length;
         const now = Date.now();
         if (now - lastLevelAt >= LEVEL_INTERVAL_MS) {
           lastLevelAt = now;
@@ -209,7 +236,7 @@ export function createVoiceCapture(
         flushFrames();
       };
       source.connect(processor);
-      processor.connect(context.destination);
+      processor.connect(ctx.destination);
     } catch (failure) {
       release();
       stopped = true;
@@ -218,6 +245,7 @@ export function createVoiceCapture(
   };
 
   const stop = (): void => {
+    startGeneration += 1;
     stopped = true;
     forwarding = false;
     resetLevel();
@@ -228,11 +256,11 @@ export function createVoiceCapture(
     if (forwarding === enabled) return;
     forwarding = enabled;
     if (enabled) {
-      pending = [];
+      stagingLen = 0;
       queue.clear();
       void drain();
     } else {
-      pending = [];
+      stagingLen = 0;
       queue.clear();
       resetLevel();
     }

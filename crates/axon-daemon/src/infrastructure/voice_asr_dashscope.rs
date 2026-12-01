@@ -262,6 +262,7 @@ impl DashscopeAsrTransport {
                 }
             }
             ServerEvent::TaskFailed(code) => {
+                self.drop_socket();
                 self.pending
                     .push_back(Frame::Control(Control::Error(ErrorMsg {
                         code,
@@ -318,13 +319,19 @@ impl HostTransport for DashscopeAsrTransport {
             }
             Control::UtteranceEnd(end) => {
                 self.pending_stop_seq = Some(end.utterance_seq);
-                self.next_utterance_seq = end.utterance_seq.saturating_add(1);
+                self.next_utterance_seq = self
+                    .next_utterance_seq
+                    .max(end.utterance_seq.saturating_add(1));
                 self.has_uncommitted_audio = false;
                 self.finish_utterance()
             }
             Control::Cancel(cancel) => {
                 self.last_partial.clear();
+                self.pending_stop_seq = None;
                 self.has_uncommitted_audio = false;
+                if cancel.reason == "user_cancel" {
+                    self.pending.clear();
+                }
                 if cancel.reason == "barge" && self.request_open {
                     self.drop_socket();
                 }
@@ -351,6 +358,7 @@ impl HostTransport for DashscopeAsrTransport {
         if !self.request_open {
             self.begin_task()?;
         }
+        self.emitted_final_for_utterance = false;
         self.has_uncommitted_audio = true;
         let Some(socket) = self.socket.as_mut() else {
             return Err(TransportError::Closed);

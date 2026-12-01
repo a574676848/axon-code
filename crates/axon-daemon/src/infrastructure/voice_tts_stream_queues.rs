@@ -119,6 +119,12 @@ impl TtsCmdQueue {
             .filter(|cmd| cmd.is_audio_payload())
             .count();
     }
+
+    pub(super) fn has_speak(&self) -> bool {
+        self.items
+            .iter()
+            .any(|cmd| matches!(cmd, TtsCommand::Speak { .. }))
+    }
 }
 
 pub(super) async fn recv_cmd(
@@ -253,6 +259,16 @@ impl TtsOutQueue {
         guard.closed = true;
         self.cvar.notify_all();
     }
+
+    /// 清空尚未被消费的待下发音频与控制事件（打断时防旧轮残余跨轮泄漏）。
+    pub(super) fn clear_pending(&self) {
+        let mut guard = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard.events.clear();
+        guard.audio_count = 0;
+    }
 }
 
 pub(super) struct StreamEmit {
@@ -261,6 +277,7 @@ pub(super) struct StreamEmit {
     resampler: Resampler24kTo16k,
     scratch_16k: Vec<u8>,
     chunk_acc: Vec<u8>,
+    read_offset: usize,
 }
 
 impl StreamEmit {
@@ -271,6 +288,7 @@ impl StreamEmit {
             resampler: Resampler24kTo16k::new(),
             scratch_16k: Vec::with_capacity(PCM_CHUNK_BYTES * 2),
             chunk_acc: Vec::with_capacity(PCM_CHUNK_BYTES * 2),
+            read_offset: 0,
         }
     }
 
@@ -278,6 +296,7 @@ impl StreamEmit {
         self.resampler.reset();
         self.scratch_16k.clear();
         self.chunk_acc.clear();
+        self.read_offset = 0;
     }
 
     pub(super) fn push_pcm(&mut self, epoch: u32, raw_24k: &[u8], seq: &mut u32) {
@@ -294,6 +313,7 @@ impl StreamEmit {
             *seq = seq.saturating_add(1);
             let pcm = self.chunk_acc.clone();
             self.chunk_acc.clear();
+            self.read_offset = 0;
             self.send_audio(TtsStreamEvent::Audio {
                 epoch,
                 seq: *seq,
@@ -303,15 +323,26 @@ impl StreamEmit {
     }
 
     fn drain_full_chunks(&mut self, epoch: u32, seq: &mut u32) {
-        while self.chunk_acc.len() >= PCM_CHUNK_BYTES {
-            let pcm = self.chunk_acc[..PCM_CHUNK_BYTES].to_vec();
-            self.chunk_acc.drain(..PCM_CHUNK_BYTES);
+        while self.chunk_acc.len().saturating_sub(self.read_offset) >= PCM_CHUNK_BYTES {
+            let end = self.read_offset + PCM_CHUNK_BYTES;
+            let pcm = self.chunk_acc[self.read_offset..end].to_vec();
+            self.read_offset = end;
             *seq = seq.saturating_add(1);
             self.send_audio(TtsStreamEvent::Audio {
                 epoch,
                 seq: *seq,
                 pcm,
             });
+        }
+        if self.read_offset > 0 {
+            let remaining = self.chunk_acc.len() - self.read_offset;
+            if remaining == 0 {
+                self.chunk_acc.clear();
+            } else {
+                self.chunk_acc.copy_within(self.read_offset.., 0);
+                self.chunk_acc.truncate(remaining);
+            }
+            self.read_offset = 0;
         }
     }
 

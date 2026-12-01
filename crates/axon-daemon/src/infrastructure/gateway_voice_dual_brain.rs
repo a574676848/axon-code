@@ -12,7 +12,7 @@
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use axon_domain::DaemonSessionId;
 use axum::extract::ws::WebSocket;
@@ -20,7 +20,9 @@ use tokio::sync::mpsc as tokio_mpsc;
 
 use super::GatewayHttpState;
 use super::gateway_voice_frames::StartRequest;
-use super::gateway_voice_handoffs::{SafeAnnouncement, SafeAnnouncer, VoiceHandoffRegistry};
+use super::gateway_voice_handoffs::{
+    SafeAnnouncement, SafeAnnouncer, VoiceHandoffRegistry, clip_summary,
+};
 use super::gateway_voice_metrics::VoiceMetrics;
 use super::gateway_voice_out_frames::state_json;
 use super::gateway_voice_turn::{TurnPhase, VoiceTurn, submit_rejected_json, turn_json};
@@ -43,6 +45,8 @@ use tools::{ToolCallFeedback, execute_tool_call};
 const FRONT_BRAIN_CHANNEL_CAPACITY: usize = 64;
 /// 主会话委派事件聚合通道容量。
 const HANDOFF_CHANNEL_CAPACITY: usize = 128;
+/// 最近一次 `partial` 之后多久没有新识别就认为用户已不在说话。
+const USER_SPEAKING_STALE: Duration = Duration::from_secs(4);
 
 /// RAII 工作区语音互斥锁：同工作区同一时刻只允许一路活跃语音会话。
 pub(super) struct VoiceWorkspaceGuard {
@@ -114,6 +118,8 @@ pub(super) struct DualBrainSession {
     announcer: SafeAnnouncer,
     active_front: Option<ActiveFrontTurn>,
     user_speaking: bool,
+    /// 最近一次非空 `partial` 的到达时刻：杂音只出 `partial` 不出 `Final` 时，据此让「正在说话」自然过期。
+    last_partial_at: Option<Instant>,
     handoff_seq: u32,
     fallback_recorded: bool,
     pub(super) front_tx: tokio_mpsc::Sender<FrontBrainEvent>,
@@ -133,6 +139,7 @@ impl DualBrainSession {
             announcer: SafeAnnouncer::new(),
             active_front: None,
             user_speaking: false,
+            last_partial_at: None,
             handoff_seq: 0,
             fallback_recorded: false,
             front_tx,
@@ -174,8 +181,25 @@ impl DualBrainSession {
                 .is_some_and(|partial| !partial.trim().is_empty());
             if speaking {
                 self.user_speaking = true;
+                self.last_partial_at = Some(Instant::now());
             }
         }
+    }
+
+    /// 用户此刻是否仍在说话：超过 [`USER_SPEAKING_STALE`] 没有新 `partial` 视为杂音已结束。
+    pub(super) fn user_speaking_now(&self, now: Instant) -> bool {
+        self.user_speaking
+            && self
+                .last_partial_at
+                .is_some_and(|at| now.saturating_duration_since(at) < USER_SPEAKING_STALE)
+    }
+
+    /// 有排队播报、且只因「说话标记尚未过期」而没能开口时，返回该标记过期的时刻，供主循环据此唤醒。
+    pub(super) fn announce_wake_deadline(&self, now: Instant) -> Option<Instant> {
+        if self.announcer.is_empty() || !self.user_speaking_now(now) {
+            return None;
+        }
+        self.last_partial_at.map(|at| at + USER_SPEAKING_STALE)
     }
 
     /// 标记用户当前一句话结束（`Final` / 取消 / 切回聆听）。
@@ -332,10 +356,10 @@ impl DualBrainSession {
             is_announcement,
         });
 
-        let persona_instructions = state.voice_runtime.snapshot().persona_instructions();
-        let front_request = FrontBrainRequest {
+        let voice_runtime = state.voice_runtime.snapshot();
+        let mut front_request = FrontBrainRequest {
             session_id: front_session_id,
-            persona_instructions,
+            persona_instructions: String::new(),
             checkpoint: self.history.checkpoint().map(str::to_owned),
             history: self.history.messages(),
             active_handoffs: self.handoffs.snapshot(),
@@ -346,6 +370,7 @@ impl DualBrainSession {
         let tx = self.front_tx.clone();
         let epoch = assigned.epoch;
         std::thread::spawn(move || {
+            front_request.persona_instructions = voice_runtime.persona_instructions();
             let delta_tx = tx.clone();
             let result = front_brain.stream_turn(
                 front_request,
@@ -505,10 +530,13 @@ impl DualBrainSession {
         })
         .await;
 
-        if !active.is_announcement
-            && !compacted_in_turn
-            && self.history.push_turn(&active.utterance, &final_spoken)
-        {
+        // 播报轮同样写回短期历史：否则前脑刚播完委派结论，紧接着的追问就会失忆。
+        let history_utterance = if active.is_announcement {
+            "（主会话委派进度播报）"
+        } else {
+            active.utterance.as_str()
+        };
+        if !compacted_in_turn && self.history.push_turn(history_utterance, &final_spoken) {
             metrics.record_front_brain_compaction();
         }
 
@@ -532,7 +560,7 @@ impl DualBrainSession {
                     self.announcer.push(SafeAnnouncement::Question {
                         handoff_id,
                         call_id,
-                        summary,
+                        summary: clip_summary(&summary),
                     });
                 }
             }
@@ -544,7 +572,7 @@ impl DualBrainSession {
                     self.announcer.push(SafeAnnouncement::Completed {
                         handoff_id,
                         instruction,
-                        summary: response.unwrap_or_default(),
+                        summary: clip_summary(&response.unwrap_or_default()),
                     });
                 }
             }
@@ -557,7 +585,7 @@ impl DualBrainSession {
                     self.announcer.push(SafeAnnouncement::Failed {
                         handoff_id,
                         instruction,
-                        reason: effective,
+                        reason: clip_summary(&effective),
                     });
                 }
             }
@@ -590,12 +618,21 @@ impl DualBrainSession {
         if !Self::is_available(state) {
             return Vec::new();
         }
-        let Some(announcement) = self.announcer.pop_if_ready(
-            voice.phase(),
-            self.user_speaking,
-            self.active_front.is_some(),
-        ) else {
-            return Vec::new();
+        let announcement = loop {
+            let Some(candidate) = self.announcer.pop_if_ready(
+                voice.phase(),
+                self.user_speaking_now(Instant::now()),
+                self.active_front.is_some(),
+            ) else {
+                return Vec::new();
+            };
+            // 提问在排队期间已被作答（例如在界面卡片上答掉），再口头转述就是过期播报。
+            if let SafeAnnouncement::Question { call_id, .. } = &candidate
+                && !self.handoffs.is_question_pending(call_id)
+            {
+                continue;
+            }
+            break candidate;
         };
         self.start_front_turn_inner(
             socket,

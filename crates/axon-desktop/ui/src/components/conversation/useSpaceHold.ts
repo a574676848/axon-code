@@ -35,18 +35,50 @@ export interface SpaceHold {
 /**
  * 焦点是否占住了空格。
  *
- * 文本框、可编辑区、下拉与按钮都把空格当自己的键：前者要打字，后者按空格即激活。
+ * 文本框、可编辑区、按钮、弹窗与菜单等交互控件都要把空格留给自己或阻止误触发，
  * 这些时候空格不属于语音，长按判定直接让路。
  */
 export function focusOwnsSpace(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;
   if (target.isContentEditable) return true;
   const tag = target.tagName;
-  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || tag === 'BUTTON') {
+  if (
+    tag === 'INPUT' ||
+    tag === 'TEXTAREA' ||
+    tag === 'SELECT' ||
+    tag === 'BUTTON' ||
+    tag === 'A' ||
+    tag === 'SUMMARY'
+  ) {
     return true;
   }
   const role = target.getAttribute('role');
-  return role === 'textbox' || role === 'button' || role === 'combobox' || role === 'listbox';
+  if (
+    role === 'textbox' ||
+    role === 'button' ||
+    role === 'combobox' ||
+    role === 'listbox' ||
+    role === 'dialog' ||
+    role === 'alertdialog' ||
+    role === 'menu' ||
+    role === 'menuitem' ||
+    role === 'menuitemcheckbox' ||
+    role === 'menuitemradio' ||
+    role === 'switch' ||
+    role === 'checkbox' ||
+    role === 'radio' ||
+    role === 'tab' ||
+    role === 'slider' ||
+    role === 'spinbutton' ||
+    role === 'option' ||
+    role === 'link'
+  ) {
+    return true;
+  }
+  return (
+    typeof target.closest === 'function' &&
+    target.closest('[role="dialog"], [role="alertdialog"], [role="menu"]') !== null
+  );
 }
 
 /** 从浏览器事件取出判定所需的字段。 */
@@ -63,21 +95,31 @@ function keyInput(event: KeyboardEvent): SpaceKeyInput {
   };
 }
 
+/** 蓄力进度 UI 更新最小间隔，避免 60/144fps 重绘整棵输入坞。 */
+const PROGRESS_THROTTLE_MS = 32;
+/** 蓄力进度变化最小步长。 */
+const PROGRESS_THROTTLE_DELTA = 0.02;
+
 export function useSpaceHold({ armed, hasDraft, onTrigger }: SpaceHoldOptions): SpaceHold {
   const [progress, setProgress] = React.useState(0);
   /** 按住起点；0 表示当前没有在按。 */
   const startedAt = React.useRef(0);
   const frame = React.useRef<number | null>(null);
+  /** 满 3 秒触发后直到松开空格前继续吞掉 OS repeat，防止页面滚动。 */
+  const suppressUntilKeyUp = React.useRef(false);
+  const lastProgressRef = React.useRef({ at: 0, value: 0 });
   /** 监听器只读最新选项，文字或状态变化不必重新注册。 */
   const options = React.useRef({ armed, hasDraft, onTrigger });
   options.current = { armed, hasDraft, onTrigger };
 
-  const cancel = React.useCallback(() => {
+  const cancel = React.useCallback((clearSuppress = true) => {
     if (frame.current !== null) {
       cancelAnimationFrame(frame.current);
       frame.current = null;
     }
+    if (clearSuppress) suppressUntilKeyUp.current = false;
     startedAt.current = 0;
+    lastProgressRef.current = { at: 0, value: 0 };
     setProgress(0);
   }, []);
 
@@ -89,17 +131,35 @@ export function useSpaceHold({ armed, hasDraft, onTrigger }: SpaceHoldOptions): 
     const tick = () => {
       const start = startedAt.current;
       if (start === 0) return;
-      const elapsed = performance.now() - start;
+      const now = performance.now();
+      const elapsed = now - start;
       if (elapsed >= SPACE_HOLD_MS) {
-        cancel();
+        suppressUntilKeyUp.current = true;
+        cancel(false);
         options.current.onTrigger();
         return;
       }
-      setProgress(spaceHoldProgress(elapsed));
+      const next = spaceHoldProgress(elapsed);
+      const last = lastProgressRef.current;
+      if (
+        Math.abs(next - last.value) >= PROGRESS_THROTTLE_DELTA ||
+        now - last.at >= PROGRESS_THROTTLE_MS
+      ) {
+        lastProgressRef.current = { at: now, value: next };
+        setProgress(next);
+      }
       frame.current = requestAnimationFrame(tick);
     };
 
     const onKeyDown = (event: KeyboardEvent) => {
+      if (suppressUntilKeyUp.current) {
+        if (event.code === 'Space') {
+          event.preventDefault();
+          event.stopImmediatePropagation();
+          return;
+        }
+        suppressUntilKeyUp.current = false;
+      }
       if (startedAt.current !== 0) {
         // 蓄力期间若按了其它键或组合修饰键，立即取消蓄力并放行该按键。
         if (isSpaceHoldCancelledByKey(event)) {
@@ -121,11 +181,17 @@ export function useSpaceHold({ armed, hasDraft, onTrigger }: SpaceHoldOptions): 
       event.preventDefault();
       event.stopImmediatePropagation();
       startedAt.current = performance.now();
+      lastProgressRef.current = { at: startedAt.current, value: 0 };
       frame.current = requestAnimationFrame(tick);
     };
 
     const onKeyUp = (event: KeyboardEvent) => {
-      if (event.code === 'Space' && startedAt.current !== 0) {
+      if (event.code !== 'Space') return;
+      if (suppressUntilKeyUp.current) {
+        suppressUntilKeyUp.current = false;
+        event.preventDefault();
+      }
+      if (startedAt.current !== 0) {
         event.preventDefault();
         cancel();
       }
@@ -141,18 +207,23 @@ export function useSpaceHold({ armed, hasDraft, onTrigger }: SpaceHoldOptions): 
       if (document.hidden) cancel();
     };
 
+    const onBlur = () => {
+      cancel();
+    };
+
     window.addEventListener('keydown', onKeyDown, { capture: true });
     window.addEventListener('keyup', onKeyUp, { capture: true });
     document.addEventListener('focusin', onFocusIn, { capture: true });
-    window.addEventListener('blur', cancel);
+    window.addEventListener('blur', onBlur);
     document.addEventListener('visibilitychange', onVisibility);
     return () => {
       window.removeEventListener('keydown', onKeyDown, { capture: true });
       window.removeEventListener('keyup', onKeyUp, { capture: true });
       document.removeEventListener('focusin', onFocusIn, { capture: true });
-      window.removeEventListener('blur', cancel);
+      window.removeEventListener('blur', onBlur);
       document.removeEventListener('visibilitychange', onVisibility);
       if (frame.current !== null) cancelAnimationFrame(frame.current);
+      suppressUntilKeyUp.current = false;
       startedAt.current = 0;
     };
   }, [cancel]);

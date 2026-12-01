@@ -125,3 +125,28 @@ fn voice_front_interaction_is_unclaimable_until_settled() {
         .expect("交互存在");
     assert_eq!(settled.status, InteractionStatus::Understood);
 }
+
+#[test]
+fn stale_user_speaking_expires_and_answered_question_is_detected() {
+    use std::time::Duration;
+
+    let mut dual = DualBrainSession::new();
+    let _ = dual.bind_session("01J8XQ7K3M4N5P6Q7R8S9T0V1W").unwrap();
+    let t0 = Instant::now();
+    dual.observe_worker_text(r#"{"type":"partial","text":"你好"}"#);
+    assert!(dual.user_speaking_now(t0));
+    assert!(!dual.user_speaking_now(t0 + Duration::from_secs(5)));
+
+    let stop = Arc::new(AtomicBool::new(false));
+    dual.handoffs
+        .register("iid-q".to_owned(), "确认配置".to_owned(), stop, t0);
+    dual.handoffs
+        .mark_waiting_question("iid-q", "call-q1".to_owned(), "是否覆盖".to_owned());
+    assert!(dual.handoffs.is_question_pending("call-q1"));
+    assert!(
+        dual.handoffs
+            .mark_completed("iid-q", "已确认并执行".to_owned())
+            .is_some()
+    );
+    assert!(!dual.handoffs.is_question_pending("call-q1"));
+}

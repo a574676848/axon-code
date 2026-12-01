@@ -5,13 +5,14 @@ use std::{borrow::Cow, io::Cursor, time::Duration};
 use axon_agent_runtime::{
     ProviderStreamingCredentialPlan, ProviderStreamingHttpRequestPlan,
     ProviderStreamingTransportError, ProviderStreamingTransportFailureKind,
-    ProviderStreamingTransportOutcome,
+    ProviderStreamingTransportOutcome, RunCancelToken,
 };
 use axon_config::provider_credential;
+use axon_domain::{AxonError, AxonResult};
 use reqwest::{Client, header::CONTENT_ENCODING};
 use serde_json::Value;
 
-use super::transport_error;
+use super::{ProviderHttpTransportInput, shared_http_client, transport_error, wait_for_rate_token};
 
 const PROVIDER_HTTP_ZSTD_COMPRESSION_LEVEL: i32 = 3;
 const OPENAI_RESPONSES_PREVIOUS_RESPONSE_ID_FIELD: &str = "previous_response_id";
@@ -120,6 +121,32 @@ fn apply_request_headers(
         );
     }
     Ok(outbound)
+}
+
+pub(super) async fn prewarm_http_async(input: ProviderHttpTransportInput) -> AxonResult<()> {
+    let client = shared_http_client()?;
+    let cancel_token = RunCancelToken::default();
+    let timeout = Duration::from_millis(input.timeout_ms.max(1));
+    let allowed = tokio::time::timeout(
+        timeout,
+        wait_for_rate_token(&input.request_plan, &cancel_token),
+    )
+    .await
+    .map_err(|_| AxonError::provider_failure("provider HTTP 预热等待限流超时"))?;
+    if !allowed {
+        return Ok(());
+    }
+    let outbound = build_prewarm_request(&client, &input.request_plan, input.timeout_ms)
+        .map_err(|_| AxonError::provider_failure("provider HTTP 预热请求构造失败"))?;
+    let response = outbound
+        .send()
+        .await
+        .map_err(|_| AxonError::provider_failure("provider HTTP 预热连接失败"))?;
+    response
+        .bytes()
+        .await
+        .map_err(|_| AxonError::provider_failure("provider HTTP 预热响应读取失败"))?;
+    Ok(())
 }
 
 pub(super) fn resolve_auth_credential(

@@ -132,8 +132,9 @@ pub fn install(app: &AppHandle) -> tauri::Result<()> {
     if let Some(window) = app.get_webview_window(MAIN_WINDOW) {
         let handle = window.clone();
         window.on_window_event(move |event| match event {
-            // 关闭按钮收进托盘，只有托盘菜单的「退出」才真正结束进程。
+            // 关闭按钮收进托盘，只有托盘菜单的「退出」才真正结束进程；隐藏前主动停止语音会话。
             WindowEvent::CloseRequested { api, .. } => {
+                crate::voice::stop_active_session();
                 api.prevent_close();
                 let _ = handle.hide();
             }

@@ -106,12 +106,21 @@ pub(super) fn collect_voice_input(
 }
 
 fn collect_voice_front_model(draft: &mut VoiceConfig, config: &AxonConfig) {
-    let text_models: Vec<String> = config
+    let mut text_models: Vec<String> = Vec::new();
+    for model in config
         .models
         .iter()
         .filter(|model| config.model_is_enabled(model) && !model.supports_embedding)
-        .map(|model| model.name.clone())
-        .collect();
+    {
+        let label = if model.name.trim().is_empty() {
+            model.id.trim()
+        } else {
+            model.name.trim()
+        };
+        if !label.is_empty() && !text_models.iter().any(|existing| existing == label) {
+            text_models.push(label.to_owned());
+        }
+    }
     let default_label = if config.agent.default_model.trim().is_empty() {
         "自动回退默认模型".to_owned()
     } else {

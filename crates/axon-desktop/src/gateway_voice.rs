@@ -90,10 +90,10 @@ pub fn get_voice_runtime_status() -> Result<serde_json::Value, String> {
     get_json("/voice/status")
 }
 
-/// 语音 WebSocket 地址：与工作台 HTTP 面同端口，凭据走查询串。
+/// 语音 WebSocket 地址：与工作台 HTTP 面同端口，凭据走握手头 `Authorization: Bearer`。
 ///
 /// 浏览器 WebSocket 不能携带握手头，因此语音上行由宿主建立连接；
-/// 地址解析与凭据读取集中在这里，命令里不另拼一份。
+/// 地址解析集中在这里，命令里不另拼一份。
 pub fn voice_websocket_url() -> Result<String, String> {
     let http_base = endpoint::http_base();
     let ws_base = if let Some(rest) = http_base.strip_prefix("https://") {
@@ -103,10 +103,7 @@ pub fn voice_websocket_url() -> Result<String, String> {
     } else {
         endpoint::websocket_base()
     };
-    let mut url = url::Url::parse(&format!("{ws_base}/api/v1/voice"))
+    let url = url::Url::parse(&format!("{ws_base}/api/v1/voice"))
         .map_err(|error| format!("构造语音连接地址失败：{error}"))?;
-    if let Some(token) = api_token() {
-        url.query_pairs_mut().append_pair("api_token", &token);
-    }
     Ok(url.to_string())
 }

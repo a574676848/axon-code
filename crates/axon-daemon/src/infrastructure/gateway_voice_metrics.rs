@@ -6,8 +6,8 @@
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-/// 直方图桶数：桶 `i` 覆盖 `[2^i, 2^(i+1))` 微秒，24 桶覆盖 1 µs ~ 16.7 s。
-const BUCKETS: usize = 24;
+/// 直方图桶数：桶 `i` 覆盖 `[2^i, 2^(i+1))` 微秒，26 桶覆盖 1 µs ~ 67.1 s。
+const BUCKETS: usize = 26;
 
 /// 固定对数桶延迟直方图。
 ///
@@ -67,14 +67,15 @@ impl LatencyHistogram {
             return 0;
         }
         let target = ((count as f64) * quantile).ceil() as u64;
+        let max_seen = self.max_micros.load(Ordering::Relaxed);
         let mut seen = 0u64;
         for (index, bucket) in self.buckets.iter().enumerate() {
             seen += bucket.load(Ordering::Relaxed);
             if seen >= target {
-                return 1u64 << (index + 1);
+                return (1u64 << (index + 1)).min(max_seen);
             }
         }
-        self.max_micros.load(Ordering::Relaxed)
+        max_seen
     }
 }
 
@@ -133,12 +134,14 @@ impl VoiceMetrics {
     }
 
     pub(crate) fn session_finished(&self) {
-        let _ = self
-            .sessions_active
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |value| {
-                Some(value.saturating_sub(1))
-            });
-        self.queue_depth.store(0, Ordering::Relaxed);
+        let prev =
+            self.sessions_active
+                .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |value| {
+                    Some(value.saturating_sub(1))
+                });
+        if prev.is_ok_and(|before| before <= 1) {
+            self.queue_depth.store(0, Ordering::Relaxed);
+        }
     }
 
     pub(crate) fn set_queue_depth(&self, depth: u64) {
@@ -345,8 +348,8 @@ mod tests {
         assert_eq!(value["count"], 100);
         // 1.5 ms 落桶 10（[1024,2048)），p50 返回桶上界 2048。
         assert_eq!(value["p50Us"], 2_048);
-        // 200 ms 落桶 17（[131072,262144)），p99 累计到该桶，返回上界 262144。
-        assert_eq!(value["p99Us"], 262_144);
+        // 200 ms 落桶 17（[131072,262144)），p99 累计到该桶，再按实测 maxUs 夹紧至 200000。
+        assert_eq!(value["p99Us"], 200_000);
         assert_eq!(value["maxUs"], 200_000);
         let mean = value["meanUs"].as_u64().expect("均值");
         // 98 × 1500 + 2 × 200000 = 547000，均值 5470。
@@ -363,6 +366,33 @@ mod tests {
         assert_eq!(bucket_of(2), 1);
         assert_eq!(bucket_of(1_023), 9);
         assert_eq!(bucket_of(1_024), 10);
-        assert_eq!(bucket_of(u64::MAX), 23, "超出量程落最后一桶");
+        assert_eq!(bucket_of(u64::MAX), 25, "超出量程落最后一桶");
+    }
+
+    #[test]
+    fn quantile_clamps_to_max_and_concurrent_sessions_keep_queue_depth() {
+        let histogram = LatencyHistogram::default();
+        histogram.record(5_000_000);
+        let snap = histogram.snapshot();
+        let max_us = snap["maxUs"].as_u64().unwrap();
+        let p99_us = snap["p99Us"].as_u64().unwrap();
+        assert!(p99_us <= max_us, "p99={p99_us} 不得超过 max={max_us}");
+
+        let metrics = VoiceMetrics::default();
+        metrics.session_started();
+        metrics.session_started();
+        metrics.set_queue_depth(5);
+        metrics.session_finished();
+        assert_eq!(
+            metrics.snapshot()["queueDepth"],
+            5,
+            "仍有活跃会话时结束其中一路不得清零 queueDepth"
+        );
+        metrics.session_finished();
+        assert_eq!(
+            metrics.snapshot()["queueDepth"],
+            0,
+            "最后一路活跃会话结束后才应归零 queueDepth"
+        );
     }
 }

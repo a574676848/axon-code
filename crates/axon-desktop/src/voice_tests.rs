@@ -1,8 +1,8 @@
 //! 桌面端语音会话帧构造与编码单测（从 `voice.rs` 拆出）。
 
 use super::{
-    audio_frame, cancel_frame, decode_downlink_audio, playback_drained_frame, start_frame,
-    stop_frame, update_utterance,
+    audio_frame, build_request_with_token, cancel_frame, decode_downlink_audio,
+    playback_drained_frame, start_frame, stop_frame, tls_connector, update_utterance,
 };
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -104,4 +104,20 @@ fn final_sequence_advances_and_saturates() {
     assert_eq!(current.load(Ordering::Relaxed), 5);
     update_utterance(&current, u64::MAX);
     assert_eq!(current.load(Ordering::Relaxed), u32::MAX);
+}
+
+#[test]
+fn websocket_request_sends_token_in_header_not_url_and_builds_tls_connector() {
+    let url = crate::gateway_voice::voice_websocket_url().expect("语音地址应可构造");
+    assert!(!url.contains("api_token"), "URL 不得包含 api_token：{url}");
+
+    let req = build_request_with_token(&url, Some("secret-token-123")).expect("请求构造成功");
+    assert!(!req.uri().to_string().contains("api_token"));
+    assert_eq!(
+        req.headers()
+            .get("authorization")
+            .and_then(|v| v.to_str().ok()),
+        Some("Bearer secret-token-123")
+    );
+    assert!(tls_connector().is_ok(), "平台 TLS 连接器应可构造");
 }

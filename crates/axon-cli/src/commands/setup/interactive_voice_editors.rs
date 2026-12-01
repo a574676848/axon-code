@@ -19,6 +19,14 @@ use super::{
     setup_interactive_style::{SetupStyle, paint},
 };
 
+fn is_valid_env_name(name: &str) -> bool {
+    let mut chars = name.chars();
+    chars
+        .next()
+        .is_some_and(|ch| ch.is_ascii_alphabetic() || ch == '_')
+        && chars.all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+}
+
 /// 生成目录内不重名的默认名称（如 `volcengine-1`）。
 pub(super) fn next_unique_name(prefix: &str, existing: &[&str]) -> String {
     if !existing.contains(&prefix) {
@@ -170,7 +178,17 @@ pub(super) fn edit_voice_channel(
                     "密钥环境变量名称（仅保存变量名，明文写入 .env）。",
                     default_env,
                 );
-                draft.channels[index].api_key_env = (!value.is_empty()).then_some(value);
+                let trimmed = value.trim();
+                if trimmed.is_empty() {
+                    draft.channels[index].api_key_env = None;
+                } else if is_valid_env_name(trimmed) {
+                    draft.channels[index].api_key_env = Some(trimmed.to_owned());
+                } else {
+                    super::setup_interactive_voice::show_notice_frame(
+                        "环境变量名无效",
+                        "仅允许字母、数字与下划线，且不能以数字开头。",
+                    );
+                }
             }
             "5" => {
                 if let Some(secret) = prompt_optional_secret(

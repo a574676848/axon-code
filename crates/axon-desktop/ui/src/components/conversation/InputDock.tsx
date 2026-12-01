@@ -411,16 +411,24 @@ export const InputDock: React.FC<InputDockProps> = ({
       <div className="w-full max-w-chat relative">
         {/* 收起走面板内部的 110ms 退场，因此这里必须常驻渲染：条件挂载会让退场无从发生。 */}
         <McpServerPanel servers={command.servers} onClose={command.close} />
-        {/* 占座卡：抢占输入坞主展示位 */}
+        {/* 占座卡：抢占输入坞主展示位；语音激活时保留语音舞台以便随时打断或关闭热麦 */}
         {occupiesDock && activeQuestion ? (
-          <ComposerQuestionCard
-            question={activeQuestion}
-            busy={busy}
-            draft={question.draft}
-            onDraftChange={question.setDraft}
-            onSubmit={(answers) => onAnswerQuestion?.(activeQuestion.callId, answers)}
-            onDismiss={question.dismiss}
-          />
+          <>
+            {!compact && <ComposerVoiceLayer voice={voice} />}
+            {!compact && voice.phase !== 'idle' && (
+              <div className="mb-2 overflow-hidden rounded-[18px] bg-surface hairline border-border shadow-dock">
+                <ComposerVoiceBar voice={voice} />
+              </div>
+            )}
+            <ComposerQuestionCard
+              question={activeQuestion}
+              busy={busy}
+              draft={question.draft}
+              onDraftChange={question.setDraft}
+              onSubmit={(answers) => onAnswerQuestion?.(activeQuestion.callId, answers)}
+              onDismiss={question.dismiss}
+            />
+          </>
         ) : (
           <>
             {!compact && <ComposerVoiceLayer voice={voice} />}

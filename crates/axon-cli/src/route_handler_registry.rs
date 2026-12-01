@@ -76,9 +76,10 @@ pub(crate) fn compose(deps: AdapterDeps<'_>) -> Arc<dyn GatewayHttpRouteHandler>
         Arc::new(crate::skills_http_adapter::SkillsHttpAdapter::new(
             runtime_root.to_path_buf(),
         )),
-        Arc::new(crate::documents_http_adapter::DocumentsHttpAdapter::new(
-            runtime_root.to_path_buf(),
-        )),
+        Arc::new(
+            crate::documents_http_adapter::DocumentsHttpAdapter::new(runtime_root.to_path_buf())
+                .with_on_soul_saved(Arc::clone(&deps.on_voice_changed)),
+        ),
         deps.observability,
         // MCP 运行态与目标看板同样要在工作台之前。
         Arc::new(crate::mcp_http_adapter::McpHttpAdapter::new(

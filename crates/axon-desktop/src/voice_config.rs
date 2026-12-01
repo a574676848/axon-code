@@ -276,7 +276,7 @@ fn from_dto(input: VoiceConfigDto, keys: &BTreeMap<String, Option<String>>) -> V
                         .map(|value| value.trim().to_owned())
                         .filter(|value| !value.is_empty()),
                     priority: channel.priority,
-                    weight: channel.weight,
+                    weight: channel.weight.max(1),
                 }
             })
             .collect(),
@@ -291,7 +291,7 @@ fn from_dto(input: VoiceConfigDto, keys: &BTreeMap<String, Option<String>>) -> V
                 voice: model.voice.trim().to_owned(),
                 speech_rate: model.speech_rate,
                 priority: model.priority,
-                weight: model.weight,
+                weight: model.weight.max(1),
             })
             .collect(),
     }

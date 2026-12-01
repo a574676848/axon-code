@@ -23,6 +23,7 @@ const VOICE_ANNOUNCEMENT_QUESTION_TEMPLATE: &str =
     include_str!("../templates/voice/announcement_question.md");
 const VOICE_BACKEND_MODE_HINT_TEMPLATE: &str =
     include_str!("../templates/voice/backend_voice_mode.md");
+const VOICE_HANDOFF_CONTEXT_TEMPLATE: &str = include_str!("../templates/voice/handoff_context.md");
 
 /// 语音提示词模板类型，供审计与快照校验使用。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -47,6 +48,8 @@ pub enum VoiceTemplateKind {
     AnnouncementQuestion,
     /// 后端执行环境上下文中的语音输出模式提示。
     BackendVoiceModeHint,
+    /// 前脑委派主会话时附带的近期语音对话近况。
+    HandoffContext,
 }
 
 /// 渲染尾部主会话委派快照的单条描述输入。
@@ -60,6 +63,8 @@ pub struct VoiceHandoffSnapshotItem<'a> {
     pub instruction: &'a str,
     /// 若正在等待用户口头作答，给出 `(call_id, question_summary)`。
     pub pending_question: Option<(&'a str, &'a str)>,
+    /// 已收口委派的结论摘要（完成结果或失败原因）。
+    pub outcome: Option<&'a str>,
 }
 
 /// 返回语音模板原始文本，供审计与测试检查。
@@ -78,6 +83,7 @@ pub fn voice_template_source(kind: VoiceTemplateKind) -> Cow<'static, str> {
         VoiceTemplateKind::AnnouncementFailed => VOICE_ANNOUNCEMENT_FAILED_TEMPLATE,
         VoiceTemplateKind::AnnouncementQuestion => VOICE_ANNOUNCEMENT_QUESTION_TEMPLATE,
         VoiceTemplateKind::BackendVoiceModeHint => VOICE_BACKEND_MODE_HINT_TEMPLATE,
+        VoiceTemplateKind::HandoffContext => VOICE_HANDOFF_CONTEXT_TEMPLATE,
     })
 }
 
@@ -131,6 +137,9 @@ pub fn render_voice_front_brain_handoff_snapshot(
             );
             if let Some((call_id, summary)) = item.pending_question {
                 line.push_str(&format!("（待作答 callId={call_id} 问题={summary}）"));
+            }
+            if let Some(outcome) = item.outcome.map(str::trim).filter(|text| !text.is_empty()) {
+                line.push_str(&format!("（结论：{outcome}）"));
             }
             line
         })
@@ -241,6 +250,25 @@ pub fn render_voice_mode_environment_hint() -> String {
     normalize_line_endings(VOICE_BACKEND_MODE_HINT_TEMPLATE.trim())
 }
 
+/// 把委派事项与近期语音对话近况拼成交给主会话的正文；近况为空时只交事项本身。
+#[must_use]
+pub fn render_voice_handoff_content(instruction: &str, recent: &str) -> String {
+    let recent = recent.trim();
+    if recent.is_empty() {
+        return instruction.trim().to_owned();
+    }
+    normalize_line_endings(
+        render_template(
+            VOICE_HANDOFF_CONTEXT_TEMPLATE,
+            &[
+                ("instruction", instruction.trim().to_owned()),
+                ("recent", recent.to_owned()),
+            ],
+        )
+        .trim(),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -258,6 +286,7 @@ mod tests {
             VoiceTemplateKind::AnnouncementFailed,
             VoiceTemplateKind::AnnouncementQuestion,
             VoiceTemplateKind::BackendVoiceModeHint,
+            VoiceTemplateKind::HandoffContext,
         ];
         for kind in kinds {
             let source = voice_template_source(kind);
@@ -298,6 +327,7 @@ mod tests {
             status: "waiting_question",
             instruction: "修复构建配置",
             pending_question: Some(("call-9", "是否覆盖旧配置")),
+            outcome: None,
         }])
         .expect("非空委派应渲染快照");
         assert!(snap.contains("<voice-handoff-snapshot>"));

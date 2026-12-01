@@ -94,6 +94,7 @@ export function useComposerVoice({
   const deadRef = React.useRef(false);
   const discardRef = React.useRef(false);
   const closeAfterFinalRef = React.useRef(false);
+  const startingRef = React.useRef(false);
 
   const textRef = React.useRef(text);
   textRef.current = text;
@@ -277,8 +278,14 @@ export function useComposerVoice({
           break;
         }
         case 'partial':
-          setPartial(frame.text ?? '');
-          setPhase('listening');
+          if (
+            phaseRef.current === 'arming' ||
+            phaseRef.current === 'listening' ||
+            phaseRef.current === 'interrupted'
+          ) {
+            setPartial(frame.text ?? '');
+            setPhase('listening');
+          }
           break;
         case 'final': {
           if (discardRef.current) {
@@ -323,7 +330,8 @@ export function useComposerVoice({
           const nextEpoch = typeof frame.epoch === 'number' ? frame.epoch : 0;
           epochRef.current = nextEpoch;
           if (interruptedEpochRef.current === nextEpoch) interruptedEpochRef.current = 0;
-          const utterance = pendingFinal.current;
+          const utterance =
+            pendingFinal.current.trim().length > 0 ? pendingFinal.current : (frame.text ?? '');
           pendingFinal.current = '';
           if (interactionId.length > 0) {
             setPhase('thinking');
@@ -381,6 +389,7 @@ export function useComposerVoice({
           break;
         }
         case 'closed':
+          generationRef.current += 1;
           settle('idle');
           break;
         default:
@@ -544,19 +553,35 @@ export function useComposerVoice({
   );
 
   const startListening = React.useCallback(async () => {
-    if (!available) return;
-    if (!(await access.ensureAccess())) return;
-    const runtime = await readVoiceRuntime();
-    if (runtime !== null && !runtime.available) {
-      setError(VOICE_RUNTIME_MISSING_TEXT);
+    if (!available || startingRef.current || activeRef.current || phaseRef.current !== 'idle') {
       return;
     }
-    const target = await resolveTarget();
-    if (target === null) {
-      setError('当前会话尚未就绪，无法开启语音对话');
-      return;
+    startingRef.current = true;
+    const initialSession = sessionIdRef.current.trim();
+    try {
+      if (!(await access.ensureAccess())) return;
+      const runtime = await readVoiceRuntime();
+      if (runtime !== null && !runtime.available) {
+        setError(VOICE_RUNTIME_MISSING_TEXT);
+        return;
+      }
+      const target = await resolveTarget();
+      if (target === null) {
+        setError('当前会话尚未就绪，无法开启语音对话');
+        return;
+      }
+      const currentSession = sessionIdRef.current.trim();
+      if (
+        initialSession.length > 0 &&
+        currentSession.length > 0 &&
+        currentSession !== initialSession
+      ) {
+        return;
+      }
+      await beginCapture(target.workspaceId, target.replyDestination, target.sessionId);
+    } finally {
+      startingRef.current = false;
     }
-    await beginCapture(target.workspaceId, target.replyDestination, target.sessionId);
   }, [access, available, beginCapture, resolveTarget]);
 
   startRef.current = () => void startListening();

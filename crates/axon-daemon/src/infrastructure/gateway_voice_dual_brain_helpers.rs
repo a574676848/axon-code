@@ -158,9 +158,10 @@ pub(in crate::infrastructure::gateway_http) fn spawn_front_brain_prewarm(
     let Some(front_brain) = state.voice_front_brain.as_ref().map(Arc::clone) else {
         return;
     };
-    let persona = state.voice_runtime.snapshot().persona_instructions();
+    let runtime = state.voice_runtime.snapshot();
     metrics.record_front_brain_prewarm();
     std::thread::spawn(move || {
+        let persona = runtime.persona_instructions();
         front_brain.prewarm(&persona);
     });
 }

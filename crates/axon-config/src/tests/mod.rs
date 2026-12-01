@@ -398,10 +398,55 @@ fn gateway_keys_policy_roundtrips_and_validates() {
     assert!(config.validate().is_ok());
 }
 
+#[test]
+fn voice_front_model_key_roundtrips_clears_and_validates() {
+    let mut config = AxonConfig::default();
+    config.providers.push(crate::ProviderConfig {
+        name: "openai".to_owned(),
+        protocol: crate::PROVIDER_PROTOCOL_OPENAI.to_owned(),
+        base_url: "https://api.example.com/v1".to_owned(),
+        enabled: true,
+        ..crate::ProviderConfig::default()
+    });
+    config.models.push(crate::ModelConfig {
+        name: "smart".to_owned(),
+        id: "gpt-5.4".to_owned(),
+        provider: "openai".to_owned(),
+        ..crate::ModelConfig::default()
+    });
+    config.models.push(crate::ModelConfig {
+        name: "fast-voice".to_owned(),
+        id: "gpt-5.4-mini".to_owned(),
+        provider: "openai".to_owned(),
+        ..crate::ModelConfig::default()
+    });
+    config.agent.default_model = "smart".to_owned();
+    config.agent.fast_model = "fast-voice".to_owned();
+
+    assert_eq!(
+        get_config_value(&config, "voice.front_model"),
+        Some(ConfigValue::String(String::new()))
+    );
+    assert_eq!(
+        set_config_value(&mut config, "voice.front_model", "fast-voice").unwrap(),
+        ConfigValue::String("fast-voice".to_owned())
+    );
+    assert_eq!(config.voice.front_model.as_deref(), Some("fast-voice"));
+
+    assert!(set_config_value(&mut config, "voice.front_model", "missing-model").is_err());
+
+    assert_eq!(
+        set_config_value(&mut config, "voice.front_model", "  ").unwrap(),
+        ConfigValue::String(String::new())
+    );
+    assert_eq!(config.voice.front_model, None);
+}
+
 fn assert_target_config_keys_removed(specs: &[super::ConfigKeySpec]) {
     assert!(specs.iter().all(|spec| spec.key.starts_with("agent.")
         || spec.key.starts_with("remote.")
         || spec.key.starts_with("tui.")
         || spec.key.starts_with("memory.")
-        || spec.key.starts_with("channel_balancer.")));
+        || spec.key.starts_with("channel_balancer.")
+        || spec.key.starts_with("voice.")));
 }

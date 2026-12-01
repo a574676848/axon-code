@@ -35,6 +35,17 @@ where
         utterance: &str,
     ) -> Result<String, GatewayKernelError> {
         let now_ms = self.dependencies.clock.now_ms();
+        // 与文本入口同一道准入：会话必须已登记且归属该工作区，杜绝跨工作区写气泡与孤儿 inbox 行。
+        let admission = self.admission_of(session_id, now_ms)?;
+        if admission
+            .workspace_id
+            .as_deref()
+            .is_some_and(|owner| owner != workspace_id.trim())
+        {
+            return Err(GatewayKernelError::Ingress(
+                "会话不属于该 Workspace".to_owned(),
+            ));
+        }
         let interaction_id = axon_session::new_interaction_id();
         let scope = ScopeRef::workspace(workspace_id.trim().to_owned())
             .map_err(|error| GatewayKernelError::Ingress(error.to_string()))?;
@@ -192,6 +203,30 @@ where
             "status": "understood",
         })
         .to_string();
+        // 与正常轮次一致写入 `turn_metrics`：缺它会让含前脑轮次的会话历史页退回事件日志尾扫。
+        let started_ms = self
+            .dependencies
+            .store
+            .get_interaction(&iid)
+            .ok()
+            .flatten()
+            .map_or(now_ms, |record| record.received_at_ms);
+        let active_ms = now_ms.saturating_sub(started_ms);
+        let metrics_payload = serde_json::json!({
+            "turnId": interaction_id,
+            "toolCalls": 0,
+            "activeMs": active_ms,
+            "providerDurationMs": active_ms,
+            "toolMs": 0,
+            "inputTokens": 0,
+            "outputTokens": 0,
+            "reasoningTokens": 0,
+            "cacheReadTokens": 0,
+            "cacheWriteTokens": 0,
+            "backgroundJobsStarted": 0,
+            "backgroundJobsRunning": 0,
+        })
+        .to_string();
 
         if let Some(host) = self.dependencies.host.as_ref() {
             let persisted = self
@@ -204,6 +239,7 @@ where
                     &[
                         (WIRE_EVENT_TYPE.to_owned(), assistant_payload),
                         (TURN_COMPLETED_EVENT.to_owned(), completed_payload),
+                        ("turn_metrics".to_owned(), metrics_payload),
                     ],
                     now_ms,
                 )

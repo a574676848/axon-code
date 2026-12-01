@@ -89,6 +89,7 @@ pub struct VoiceTtsCatalogEntry {
 /// 缺少识别配置或握手失败时返回 `provider_unavailable`。
 pub(super) fn open(
     runtime: &VoiceRuntime,
+    tts_enabled: bool,
     metrics: Arc<VoiceMetrics>,
 ) -> Result<ProviderSession, &'static str> {
     let config = runtime.asr().ok_or("provider_unavailable")?;
@@ -100,7 +101,11 @@ pub(super) fn open(
             Box::new(DashscopeAsrTransport::open(dashscope).map_err(|_| "provider_unavailable")?)
         }
     };
-    let tts = runtime.tts().cloned().map(TtsStreamHandle::spawn);
+    let tts = if tts_enabled {
+        runtime.tts().cloned().map(TtsStreamHandle::spawn)
+    } else {
+        None
+    };
     let transport: BoxedTransport = Box::new(DuplexVoiceTransport::new(asr, tts, metrics));
     Ok(ProviderSession {
         transport,

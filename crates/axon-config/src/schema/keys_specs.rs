@@ -171,4 +171,14 @@ pub(crate) const CONFIG_KEY_SPECS: &[ConfigKeySpec] = &[
         options: &["true", "false"],
         depends_on: &["remote.gateway.api_token_env"],
     },
+    ConfigKeySpec {
+        key: "voice.front_model",
+        kind: ConfigValueKind::String,
+        editable: true,
+        description: "语音双脑前台模型，留空自动回退 agent.default_model",
+        setup_module: "voice",
+        default_value: "空字符串",
+        options: &[],
+        depends_on: &[],
+    },
 ];

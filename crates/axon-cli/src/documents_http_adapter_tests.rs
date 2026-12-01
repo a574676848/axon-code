@@ -132,3 +132,26 @@ fn method_mismatch_returns_405_method_not_allowed() {
         assert_eq!(payload, json!({ "error": "method_not_allowed" }));
     }
 }
+
+#[test]
+fn put_soul_triggers_callback_while_put_agents_does_not() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let directory = axon_test_support::test_temp_dir();
+    let hits = Arc::new(AtomicUsize::new(0));
+    let counter = Arc::clone(&hits);
+    let adapter = DocumentsHttpAdapter::new(directory.path().to_path_buf()).with_on_soul_saved(
+        Arc::new(move || {
+            counter.fetch_add(1, Ordering::SeqCst);
+        }),
+    );
+
+    let (agents_status, _) = call(&adapter, "PUT", AGENTS_PATH, br#"{"text":"behavior"}"#);
+    assert_eq!(agents_status, 200);
+    assert_eq!(hits.load(Ordering::SeqCst), 0);
+
+    let (soul_status, _) = call(&adapter, "PUT", SOUL_PATH, br#"{"text":"persona"}"#);
+    assert_eq!(soul_status, 200);
+    assert_eq!(hits.load(Ordering::SeqCst), 1);
+}

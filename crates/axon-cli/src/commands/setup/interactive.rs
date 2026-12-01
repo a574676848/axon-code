@@ -113,6 +113,7 @@ pub(crate) fn collect_interactive_setup_input(
     format: OutputFormat,
     config: &AxonConfig,
     env_path: &Path,
+    initial_voice: VoiceInteractiveState,
 ) -> InteractiveSetupInput {
     if command.non_interactive || format == OutputFormat::Json || !io::stdin().is_terminal() {
         return InteractiveSetupInput::default();
@@ -126,7 +127,7 @@ pub(crate) fn collect_interactive_setup_input(
     let mut model = ModelInteractiveInput::default();
     let mut reset_actions = SetupResetInteractiveInput::default();
     let mut config_values = BTreeMap::new();
-    let mut voice = VoiceInteractiveState::default();
+    let mut voice = initial_voice;
     let mut cancelled = false;
 
     loop {

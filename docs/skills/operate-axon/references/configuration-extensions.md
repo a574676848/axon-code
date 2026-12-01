@@ -77,6 +77,12 @@ axon mcp logout <server-id>           # 清除本地 token 与待完成会话
 | `remote.gateway.http_bind` | Gateway HTTP 面监听地址 |
 | `remote.gateway.websocket_bind` | Gateway WebSocket 面监听地址 |
 
+### 语音
+
+| 键 | 作用 |
+|---|---|
+| `voice.front_model` | 语音双脑前台模型，留空自动回退 `agent.default_model` |
+
 ## 图片与外部扩展
 
 - 图片生成、图片编辑或外部投递可能产生费用或副作用，应先取得用户明确意图；联网搜索等外部扩展能力统一通过 MCP 或 Skill 连接器（如 anysearch）处理。

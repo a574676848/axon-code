@@ -89,8 +89,11 @@ export function createLevelPreview(): LevelPreview {
   let analyser: AnalyserNode | null = null;
   let frame = 0;
   let running = false;
+  let generation = 0;
+  let sampleBuf = new Uint8Array(PREVIEW_FFT);
 
   const release = (): void => {
+    generation += 1;
     running = false;
     if (frame !== 0) {
       window.cancelAnimationFrame(frame);
@@ -112,18 +115,21 @@ export function createLevelPreview(): LevelPreview {
   const sample = (): void => {
     if (!running || analyser === null) return;
     frame = window.requestAnimationFrame(sample);
-    const data = new Uint8Array(analyser.fftSize);
-    analyser.getByteTimeDomainData(data as Uint8Array<ArrayBuffer>);
+    if (sampleBuf.length !== analyser.fftSize) {
+      sampleBuf = new Uint8Array(analyser.fftSize);
+    }
+    analyser.getByteTimeDomainData(sampleBuf as Uint8Array<ArrayBuffer>);
     let sum = 0;
-    for (let index = 0; index < data.length; index += 1) {
-      const deviation = (data[index] - 128) / 128;
+    for (let index = 0; index < sampleBuf.length; index += 1) {
+      const deviation = (sampleBuf[index] - 128) / 128;
       sum += deviation * deviation;
     }
-    publishLevel(Math.sqrt(sum / data.length) * 3.4);
+    publishLevel(Math.sqrt(sum / sampleBuf.length) * 3.4);
   };
 
   const start = async (deviceId: string): Promise<void> => {
     release();
+    const myGen = generation;
     if (typeof navigator === 'undefined' || navigator.mediaDevices?.getUserMedia === undefined) {
       throw new Error('当前环境不支持麦克风预览');
     }
@@ -137,11 +143,24 @@ export function createLevelPreview(): LevelPreview {
         ...(deviceId.length > 0 ? { deviceId: { exact: deviceId } } : {}),
       },
     };
-    stream = await navigator.mediaDevices.getUserMedia(constraints);
-    context = new AudioContext();
-    if (context.state === 'suspended') await context.resume().catch(() => undefined);
-    const source = context.createMediaStreamSource(stream);
-    analyser = context.createAnalyser();
+    const media = await navigator.mediaDevices.getUserMedia(constraints);
+    if (generation !== myGen) {
+      for (const track of media.getTracks()) track.stop();
+      return;
+    }
+    stream = media;
+    const ctx = new AudioContext();
+    context = ctx;
+    if (ctx.state === 'suspended') await ctx.resume().catch(() => undefined);
+    if (generation !== myGen) {
+      for (const track of media.getTracks()) track.stop();
+      void ctx.close().catch(() => undefined);
+      if (stream === media) stream = null;
+      if (context === ctx) context = null;
+      return;
+    }
+    const source = ctx.createMediaStreamSource(media);
+    analyser = ctx.createAnalyser();
     analyser.fftSize = PREVIEW_FFT;
     source.connect(analyser);
     running = true;

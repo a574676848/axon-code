@@ -135,11 +135,11 @@ fn normalized_response_request(body_text: &str) -> Option<Value> {
 fn incremental_input(chain: &WebSocketResponseChain, request: &Value) -> Option<Vec<Value>> {
     let current_input = request.get("input")?.as_array()?;
     let previous_input = chain.request.get("input")?.as_array()?;
-    if chain.bootstrap && previous_input.is_empty() {
-        return Some(current_input.clone());
-    }
     if request_properties(request) != request_properties(&chain.request) {
         return None;
+    }
+    if chain.bootstrap && previous_input.is_empty() {
+        return Some(current_input.clone());
     }
     let tail = current_input.strip_prefix(previous_input.as_slice())?;
     consume_response_output(tail, &chain.output).map(<[Value]>::to_vec)
@@ -376,5 +376,41 @@ mod tests {
 
         assert!(wire.get("previous_response_id").is_none());
         assert_eq!(wire["input"].as_array().map(Vec::len), Some(2));
+    }
+
+    #[test]
+    fn bootstrap_chain_invalidates_when_request_properties_change() {
+        let warmup_req = serde_json::json!({
+            "model":"gpt-5.6",
+            "instructions":"old-soul",
+            "input":[],
+            "store":false,
+            "tools":[]
+        })
+        .to_string();
+        let chain = WebSocketResponseChain::bootstrap(
+            normalized_response_request(&warmup_req).unwrap(),
+            CompletedWebSocketResponse {
+                response_id: "resp-warm".to_owned(),
+                output: Vec::new(),
+            },
+        );
+        let changed = serde_json::json!({
+            "model":"gpt-5.6",
+            "instructions":"updated-soul",
+            "input":[{"type":"message","role":"user","content":"hi"}],
+            "store":false,
+            "tools":[]
+        })
+        .to_string();
+        let prepared = prepare_request(&changed, Some(&chain), true);
+        let wire: Value = serde_json::from_str(&prepared.wire_text).unwrap();
+
+        assert!(
+            wire.get("previous_response_id").is_none(),
+            "instructions 变化时即便前链为 bootstrap 也必须作废重传全量"
+        );
+        assert_eq!(wire["instructions"], "updated-soul");
+        assert_eq!(wire["input"].as_array().map(Vec::len), Some(1));
     }
 }

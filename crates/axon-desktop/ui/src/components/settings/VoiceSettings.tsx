@@ -15,7 +15,11 @@ import {
 import { SettingsHeaderAction } from './SettingsHeaderSlot';
 import { VoiceChannelProfileCard } from './VoiceChannelProfileCard';
 import { VoiceInputSettings } from './VoiceInputSettings';
-import { voiceFrontModelOptions } from './voiceOptions';
+import {
+  findOrphanVoiceModels,
+  stripAllOrphanVoiceModels,
+  voiceFrontModelOptions,
+} from './voiceOptions';
 
 /*
  * 设置 › 语音：视觉与交互对齐 `ModelsSettings`（模型设置页）。
@@ -82,6 +86,25 @@ export const VoiceSettings: React.FC<VoiceSettingsProps> = ({ onChanged }) => {
     }
   };
 
+  /** 一次性清理全部悬空产品，避免多个孤儿逐个删除时被整段配置校验拦回。 */
+  const removeAllOrphans = async () => {
+    if (config === null) return;
+    setOrphanBusy(true);
+    setError(null);
+    try {
+      await ipc.applyVoiceConfig({
+        frontModel: config.frontModel ?? null,
+        channels: config.channels,
+        models: stripAllOrphanVoiceModels(config.channels, config.models),
+      });
+      handleChanged();
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : '清理全部悬空语音产品失败');
+    } finally {
+      setOrphanBusy(false);
+    }
+  };
+
   /** 切换双脑前台快答模型（留空自动回退 default_model）。 */
   const handleFrontModelChange = async (next: string) => {
     if (config === null) return;
@@ -122,9 +145,7 @@ export const VoiceSettings: React.FC<VoiceSettingsProps> = ({ onChanged }) => {
   const modelsOf = (channelName: string) =>
     config.models.filter((model) => model.channel === channelName);
 
-  const orphans = config.models.filter(
-    (model) => !config.channels.some((channel) => channel.name === model.channel),
-  );
+  const orphans = findOrphanVoiceModels(config.channels, config.models);
   const frontSelection = voiceFrontModelOptions(
     config.frontModel,
     config.textModels,
@@ -237,7 +258,27 @@ export const VoiceSettings: React.FC<VoiceSettingsProps> = ({ onChanged }) => {
 
       {orphans.length > 0 && (
         <section className="space-y-2">
-          <SectionHeading title="悬空语音产品" description="关联供应商已不存在，可按需移除" />
+          <div className="flex items-center justify-between gap-3">
+            <SectionHeading
+              title="悬空语音产品"
+              description={
+                orphans.length > 1
+                  ? '关联供应商已不存在；存在多项时请点击「清理全部」一次性移除'
+                  : '关联供应商已不存在，可按需移除'
+              }
+            />
+            {orphans.length > 1 && (
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={orphanBusy}
+                onClick={() => void removeAllOrphans()}
+              >
+                <TrashIcon size={13} className="text-danger" />
+                <span className="text-danger">清理全部</span>
+              </Button>
+            )}
+          </div>
           <Panel clip>
             <div className="divide-hairline divide-border-hairline">
               {orphans.map((model, index) => (
@@ -249,15 +290,17 @@ export const VoiceSettings: React.FC<VoiceSettingsProps> = ({ onChanged }) => {
                     {model.name.length > 0 ? model.name : '未命名产品'} · 引用{' '}
                     {model.channel.length > 0 ? model.channel : '空'}
                   </Text>
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    disabled={orphanBusy}
-                    onClick={() => void removeOrphan(model.name, model.channel)}
-                  >
-                    <TrashIcon size={13} className="text-danger" />
-                    <span className="text-danger">移除</span>
-                  </Button>
+                  {orphans.length === 1 && (
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      disabled={orphanBusy}
+                      onClick={() => void removeOrphan(model.name, model.channel)}
+                    >
+                      <TrashIcon size={13} className="text-danger" />
+                      <span className="text-danger">移除</span>
+                    </Button>
+                  )}
                 </div>
               ))}
             </div>

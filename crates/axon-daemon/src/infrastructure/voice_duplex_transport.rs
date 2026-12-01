@@ -92,14 +92,15 @@ impl HostTransport for DuplexVoiceTransport {
         }
         match control {
             Control::Warmup(_) => {
-                self.asr.send_control(control)?;
-                // 预热阶段并行预建 TTS 连接（§4.8 P6），失败降级而不阻断 ASR 建连。
-                if let Some(tts) = self.tts.as_ref()
-                    && let Ok(ms) = tts.warmup(TTS_WARMUP_TIMEOUT)
+                // 预热阶段并行预建 TTS 与 ASR 连接（§4.8 P6），TTS 失败降级而不阻断 ASR。
+                let tts_warmup = self.tts.as_ref().and_then(TtsStreamHandle::start_warmup);
+                let asr_result = self.asr.send_control(control);
+                if let Some(rx) = tts_warmup
+                    && let Ok(Ok(ms)) = rx.recv_timeout(TTS_WARMUP_TIMEOUT)
                 {
                     self.metrics.set_tts_warmup_ms(ms);
                 }
-                Ok(())
+                asr_result
             }
             Control::Speak(speak) => {
                 if let Some(tts) = self.tts.as_ref() {
@@ -177,9 +178,9 @@ impl HostTransport for DuplexVoiceTransport {
                 return Ok(self.map_tts_event(event));
             }
             let asr_wait = if self.tts_active_epoch.is_some() {
-                remaining.min(Duration::from_millis(2))
+                remaining.min(Duration::from_millis(5))
             } else {
-                remaining.min(Duration::from_millis(10))
+                remaining.min(Duration::from_millis(25))
             };
             let t0 = Instant::now();
             match self.asr.recv(asr_wait) {
@@ -194,14 +195,16 @@ impl HostTransport for DuplexVoiceTransport {
                         if left.is_zero() {
                             return Err(TransportError::Timeout);
                         }
-                        if let Some(tts) = self.tts.as_ref() {
+                        if self.tts_active_epoch.is_some()
+                            && let Some(tts) = self.tts.as_ref()
+                        {
                             if let Some(event) =
                                 tts.recv_timeout(left.min(Duration::from_millis(5)))
                             {
                                 return Ok(self.map_tts_event(event));
                             }
                         } else {
-                            std::thread::sleep(left.min(Duration::from_millis(5)));
+                            std::thread::sleep(left.min(Duration::from_millis(25)));
                         }
                     }
                 }

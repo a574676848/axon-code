@@ -8,7 +8,7 @@ mod backends;
 #[path = "voice_tts_stream_queues.rs"]
 mod queues;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
@@ -23,7 +23,12 @@ use tokio::sync::{Notify, watch};
 
 use super::gateway_voice_provider::VoiceTtsConfig;
 
-const TURN_SYNTH_TIMEOUT: Duration = Duration::from_secs(30);
+/// 流式 TTS 空闲无进展超时：每次收到 PCM 分片或新句子均刷新，长回复不会在 30s 被截断。
+const STREAM_IDLE_TIMEOUT: Duration = Duration::from_secs(15);
+/// 单轮合成绝对总时长上限，防止异常流无限占用。
+const MAX_TURN_SYNTH_DURATION: Duration = Duration::from_secs(180);
+/// 慢工具 `cue` 内存缓存条数上限，按 FIFO 淘汰旧项。
+const MAX_CUE_CACHE_ENTRIES: usize = 16;
 
 #[derive(Debug)]
 pub(super) enum TtsStreamEvent {
@@ -80,8 +85,8 @@ impl TtsStreamHandle {
         }
     }
 
-    /// 预热建连，返回建连耗时（ms）；失败不阻断 ASR，返回 `Err(())` 降级。
-    pub(super) fn warmup(&self, timeout: Duration) -> Result<u64, ()> {
+    /// 异步触发预热建连，返回接收建连耗时（ms）的通道；供 `DuplexVoiceTransport` 与 ASR 并行预热。
+    pub(super) fn start_warmup(&self) -> Option<std::sync::mpsc::Receiver<Result<u64, ()>>> {
         let (reply_tx, reply_rx) = std::sync::mpsc::channel();
         let accepted = {
             let mut q = self
@@ -91,9 +96,18 @@ impl TtsStreamHandle {
             q.push_control(TtsCommand::Warmup(reply_tx))
         };
         if !accepted {
-            return Err(());
+            return None;
         }
         self.cmd_notify.notify_one();
+        Some(reply_rx)
+    }
+
+    /// 预热建连，返回建连耗时（ms）；失败不阻断 ASR，返回 `Err(())` 降级。
+    #[cfg(test)]
+    pub(super) fn warmup(&self, timeout: Duration) -> Result<u64, ()> {
+        let Some(reply_rx) = self.start_warmup() else {
+            return Err(());
+        };
         reply_rx.recv_timeout(timeout).unwrap_or(Err(()))
     }
 
@@ -166,6 +180,7 @@ impl TtsStreamHandle {
             q.purge_stale(next_gen);
             let _ = q.push_control(TtsCommand::Cancel);
         }
+        self.out_queue.clear_pending();
         self.cmd_notify.notify_one();
     }
 
@@ -220,11 +235,13 @@ impl Drop for TtsStreamHandle {
 struct WorkerState {
     pool: BackendPool,
     cue_cache: HashMap<String, Vec<u8>>,
+    cue_order: VecDeque<String>,
     cmd_queue: Arc<Mutex<TtsCmdQueue>>,
     cmd_notify: Arc<Notify>,
     signal_rx: watch::Receiver<TtsSignal>,
     emit: StreamEmit,
     stashed: Option<TtsCommand>,
+    aborted_epoch: Option<u32>,
 }
 
 fn run_worker(
@@ -245,11 +262,13 @@ fn run_worker(
     let mut state = WorkerState {
         pool: BackendPool::new(config),
         cue_cache: HashMap::new(),
+        cue_order: VecDeque::new(),
         cmd_queue,
         cmd_notify,
         signal_rx,
         emit: StreamEmit::new(Arc::clone(&out_queue), dropped_out),
         stashed: None,
+        aborted_epoch: None,
     };
     runtime.block_on(async {
         loop {
@@ -273,14 +292,24 @@ fn run_worker(
                 } => {
                     if state.signal_rx.borrow().shutdown
                         || generation != state.signal_rx.borrow().generation
+                        || state.aborted_epoch == Some(epoch)
                     {
                         continue;
                     }
-                    if !run_turn(&mut state, epoch, generation, text).await {
+                    state.aborted_epoch = None;
+                    let (keep_running, early_aborted) =
+                        run_turn(&mut state, epoch, generation, text).await;
+                    if early_aborted {
+                        state.aborted_epoch = Some(epoch);
+                    }
+                    if !keep_running {
                         break;
                     }
                 }
                 TtsCommand::FinishTurn { epoch, generation } => {
+                    if state.aborted_epoch == Some(epoch) {
+                        continue;
+                    }
                     let cur = *state.signal_rx.borrow();
                     if !cur.shutdown && generation == cur.generation {
                         state.emit.send_control(TtsStreamEvent::AudioEnd { epoch });
@@ -311,7 +340,7 @@ async fn run_turn(
     epoch: u32,
     generation: u64,
     first_text: String,
-) -> bool {
+) -> (bool, bool) {
     state.emit.reset();
     let mut session = match state
         .pool
@@ -319,22 +348,25 @@ async fn run_turn(
         .await
     {
         Ok(session) => session,
-        Err("cancelled") => return !state.signal_rx.borrow().shutdown,
+        Err("cancelled") => return (!state.signal_rx.borrow().shutdown, true),
         Err(code) => {
             state.emit.send_control(TtsStreamEvent::Error {
                 code: code.to_owned(),
                 stage: "speaking",
             });
             state.emit.send_control(TtsStreamEvent::AudioEnd { epoch });
-            return !state.signal_rx.borrow().shutdown;
+            return (!state.signal_rx.borrow().shutdown, true);
         }
     };
 
-    let deadline = tokio::time::Instant::now() + TURN_SYNTH_TIMEOUT;
+    let now = tokio::time::Instant::now();
+    let max_deadline = now + MAX_TURN_SYNTH_DURATION;
+    let mut idle_deadline = (now + STREAM_IDLE_TIMEOUT).min(max_deadline);
     let mut text_finished = false;
     let mut seq = 0u32;
     let mut keep_running = !state.signal_rx.borrow().shutdown;
     let mut reusable = false;
+    let mut early_aborted = true;
     let mut cancel_rx = state.signal_rx.clone();
     let mut cmd_signal_rx = state.signal_rx.clone();
 
@@ -347,7 +379,7 @@ async fn run_turn(
         if cur.generation != generation {
             break;
         }
-        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        let remaining = idle_deadline.saturating_duration_since(tokio::time::Instant::now());
         if remaining.is_zero() {
             state.emit.send_control(TtsStreamEvent::AudioEnd { epoch });
             break;
@@ -363,11 +395,15 @@ async fn run_turn(
                 break;
             }
             event = session.next_event() => match event {
-                BackendEvent::Audio(chunk) => state.emit.push_pcm(epoch, &chunk, &mut seq),
+                BackendEvent::Audio(chunk) => {
+                    idle_deadline = (tokio::time::Instant::now() + STREAM_IDLE_TIMEOUT).min(max_deadline);
+                    state.emit.push_pcm(epoch, &chunk, &mut seq);
+                }
                 BackendEvent::Finished => {
                     state.emit.flush_pcm(epoch, &mut seq);
                     state.emit.send_control(TtsStreamEvent::AudioEnd { epoch });
                     reusable = text_finished;
+                    early_aborted = false;
                     break;
                 }
                 BackendEvent::Failed => {
@@ -386,6 +422,7 @@ async fn run_turn(
             },
             cmd = recv_cmd(&state.cmd_queue, &state.cmd_notify, &mut cmd_signal_rx), if !text_finished => match cmd {
                 Some(TtsCommand::Speak { epoch: e, text, generation: g }) if e == epoch && g == generation => {
+                    idle_deadline = (tokio::time::Instant::now() + STREAM_IDLE_TIMEOUT).min(max_deadline);
                     if session.send_text(&text).await.is_err() {
                         state.emit.send_control(TtsStreamEvent::AudioEnd { epoch });
                         break;
@@ -393,6 +430,7 @@ async fn run_turn(
                 }
                 Some(TtsCommand::FinishTurn { epoch: e, generation: g }) if e == epoch && g == generation => {
                     text_finished = true;
+                    idle_deadline = (tokio::time::Instant::now() + STREAM_IDLE_TIMEOUT).min(max_deadline);
                     if session.send_finish().await.is_err() {
                         state.emit.send_control(TtsStreamEvent::AudioEnd { epoch });
                         break;
@@ -417,12 +455,24 @@ async fn run_turn(
     session
         .recycle(&mut state.pool, reusable && keep_running)
         .await;
-    keep_running
+    (keep_running, early_aborted)
 }
 
 async fn handle_cue(state: &mut WorkerState, cue_id: u32, kind: &str, text: &str, generation: u64) {
-    if let Some(cached) = state.cue_cache.get(kind) {
+    let cache_key = format!("{kind}\0{text}");
+    if let Some(cached) = state.cue_cache.get(&cache_key) {
         state.emit.emit_cue_chunks(cue_id, cached);
+        return;
+    }
+    // 队列里已有正式回复等待朗读时跳过冷合成 `cue`，避免阻塞正式回复首包。
+    let has_pending_speak = {
+        let q = state
+            .cmd_queue
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        q.has_speak()
+    };
+    if has_pending_speak {
         return;
     }
     let synthesized = state
@@ -436,7 +486,15 @@ async fn handle_cue(state: &mut WorkerState, cue_id: u32, kind: &str, text: &str
     if let Ok(pcm) = synthesized
         && !pcm.is_empty()
     {
-        state.cue_cache.insert(kind.to_owned(), pcm.clone());
+        if !state.cue_cache.contains_key(&cache_key) {
+            if state.cue_order.len() >= MAX_CUE_CACHE_ENTRIES
+                && let Some(evicted) = state.cue_order.pop_front()
+            {
+                state.cue_cache.remove(&evicted);
+            }
+            state.cue_order.push_back(cache_key.clone());
+        }
+        state.cue_cache.insert(cache_key, pcm.clone());
         let cached = u32::try_from(state.cue_cache.len()).unwrap_or(u32::MAX);
         state
             .emit

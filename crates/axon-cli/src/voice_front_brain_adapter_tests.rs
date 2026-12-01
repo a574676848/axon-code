@@ -59,6 +59,7 @@ fn sample_handoffs_running() -> Vec<FrontBrainHandoffSnapshot> {
         instruction: "修改配置解析并跑单测".to_owned(),
         status: "running".to_owned(),
         pending_question: None,
+        outcome: None,
     }]
 }
 
@@ -72,6 +73,7 @@ fn sample_handoffs_waiting() -> Vec<FrontBrainHandoffSnapshot> {
             call_id: "call-77".to_owned(),
             summary: "是否覆盖旧配置".to_owned(),
         }),
+        outcome: None,
     }]
 }
 
@@ -271,10 +273,21 @@ fn prefix_cache_stays_invariant_across_handoff_snapshots_budget_warnings_and_tur
             &sample_handoffs_waiting(),
             Some("窗口接近预算上限，请调用 compact_context"),
         );
+        let m_same_sess_turn2 = build_model_messages(
+            &static_system,
+            "sess-alpha",
+            None,
+            &history_turn2,
+            "覆盖吧",
+            &sample_handoffs_waiting(),
+            Some("窗口接近预算上限，请调用 compact_context"),
+        );
 
         let (plan_empty, body_empty, wire_empty) = plan_http_body(&balanced, m_empty);
         let (plan_running, body_running, wire_running) = plan_http_body(&balanced, m_running);
         let (plan_waiting, body_waiting, wire_waiting) = plan_http_body(&balanced, m_waiting);
+        let (plan_same_turn2, body_same_turn2, wire_same_turn2) =
+            plan_http_body(&balanced, m_same_sess_turn2);
 
         assert_eq!(
             plan_empty.stable_prefix_hash,
@@ -284,8 +297,13 @@ fn prefix_cache_stays_invariant_across_handoff_snapshots_budget_warnings_and_tur
             plan_empty.stable_prefix_hash,
             plan_waiting.stable_prefix_hash
         );
+        assert_eq!(
+            plan_empty.stable_prefix_hash,
+            plan_same_turn2.stable_prefix_hash
+        );
         assert_eq!(plan_empty.namespace_key, plan_running.namespace_key);
         assert_eq!(plan_empty.namespace_key, plan_waiting.namespace_key);
+        assert_eq!(plan_empty.namespace_key, plan_same_turn2.namespace_key);
 
         if protocol == "openai" {
             assert!(
@@ -302,56 +320,95 @@ fn prefix_cache_stays_invariant_across_handoff_snapshots_budget_warnings_and_tur
             let input_empty = body_empty["input"].as_array().unwrap();
             let input_running = body_running["input"].as_array().unwrap();
             let input_waiting = body_waiting["input"].as_array().unwrap();
+            let input_same_turn2 = body_same_turn2["input"].as_array().unwrap();
+            assert!(input_empty[0].to_string().contains("session_id=sess-alpha"));
             assert!(
-                input_empty
-                    .last()
-                    .unwrap()
+                input_waiting[0]
                     .to_string()
-                    .contains("session_id=sess-alpha")
+                    .contains("session_id=sess-beta")
             );
-            assert_eq!(input_running[0..2], input_waiting[0..2]);
-            let last_three: String = input_waiting[input_waiting.len() - 3..]
+            assert_eq!(input_empty[0..3], input_running[0..3]);
+            assert_eq!(input_empty[0..3], input_same_turn2[0..3]);
+            let last_two: String = input_waiting[input_waiting.len() - 2..]
                 .iter()
                 .map(|v| v.to_string())
                 .collect();
-            assert!(last_three.contains("session_id=sess-beta"));
-            assert!(last_three.contains("voice-handoff-snapshot"));
-            assert!(last_three.contains("payload-budget-gate"));
+            assert!(last_two.contains("voice-handoff-snapshot"));
+            assert!(last_two.contains("payload-budget-gate"));
         } else if protocol == "openai-chatcompletions" {
             let msgs_empty = body_empty["messages"].as_array().unwrap();
             let msgs_waiting = body_waiting["messages"].as_array().unwrap();
+            let msgs_same_turn2 = body_same_turn2["messages"].as_array().unwrap();
             assert_eq!(msgs_empty[0], msgs_waiting[0]);
-            assert_eq!(msgs_empty[1..3], msgs_waiting[1..3]);
-            assert!(
-                msgs_empty
-                    .last()
-                    .unwrap()
-                    .to_string()
-                    .contains("session_id=sess-alpha")
-            );
-            let tail_waiting: String = msgs_waiting[msgs_waiting.len() - 3..]
+            assert!(msgs_empty[1].to_string().contains("session_id=sess-alpha"));
+            assert!(msgs_waiting[1].to_string().contains("session_id=sess-beta"));
+            assert_eq!(msgs_empty[0..4], msgs_same_turn2[0..4]);
+            let tail_waiting: String = msgs_waiting[msgs_waiting.len() - 2..]
                 .iter()
                 .map(|v| v.to_string())
                 .collect();
-            assert!(tail_waiting.contains("session_id=sess-beta"));
+            assert!(tail_waiting.contains("voice-handoff-snapshot"));
+            assert!(tail_waiting.contains("payload-budget-gate"));
         } else {
             let sys_json = serde_json::to_string(&wire_empty.anthropic_system).unwrap();
             assert!(!sys_json.contains("voice-session-context"));
             assert_eq!(wire_empty.anthropic_system, wire_running.anthropic_system);
             assert_eq!(wire_empty.anthropic_system, wire_waiting.anthropic_system);
             assert_eq!(
-                wire_waiting.anthropic_messages[0..3],
-                body_waiting["messages"].as_array().unwrap()[0..3]
+                wire_empty.anthropic_system,
+                wire_same_turn2.anthropic_system
             );
+            assert!(
+                wire_empty.anthropic_messages[0]
+                    .to_string()
+                    .contains("session_id=sess-alpha")
+            );
+            assert!(
+                wire_waiting.anthropic_messages[0]
+                    .to_string()
+                    .contains("session_id=sess-beta")
+            );
+            assert_eq!(
+                wire_empty.anthropic_messages[0],
+                wire_same_turn2.anthropic_messages[0]
+            );
+            let stripped_empty: Vec<_> = wire_empty.anthropic_messages[0..3]
+                .iter()
+                .map(strip_anthropic_cache_control)
+                .collect();
+            let stripped_same_turn2: Vec<_> = wire_same_turn2.anthropic_messages[0..3]
+                .iter()
+                .map(strip_anthropic_cache_control)
+                .collect();
+            assert_eq!(stripped_empty, stripped_same_turn2);
             assert!(
                 wire_waiting
                     .anthropic_messages
                     .last()
                     .unwrap()
                     .to_string()
-                    .contains("session_id=sess-beta")
+                    .contains("payload-budget-gate")
             );
         }
+    }
+}
+
+fn strip_anthropic_cache_control(value: &serde_json::Value) -> serde_json::Value {
+    match value {
+        serde_json::Value::Array(items) => {
+            serde_json::Value::Array(items.iter().map(strip_anthropic_cache_control).collect())
+        }
+        serde_json::Value::Object(map) => {
+            let mut next = serde_json::Map::new();
+            for (k, v) in map {
+                if k == "cache_control" {
+                    continue;
+                }
+                next.insert(k.clone(), strip_anthropic_cache_control(v));
+            }
+            serde_json::Value::Object(next)
+        }
+        other => other.clone(),
     }
 }
 
@@ -569,4 +626,24 @@ fn spoken_answer_guards_multi_question_negation_and_cross_session_lookup() {
     let settled_err =
         resolve_target_question(&store, "sess-current", Some("call-done")).unwrap_err();
     assert!(settled_err.contains("已结束"), "已结算提问不得重复作答");
+}
+
+#[test]
+fn prewarm_failure_does_not_lock_cooldown() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let dead_addr = listener.local_addr().unwrap();
+    drop(listener);
+
+    let tmp = tempfile::tempdir().unwrap();
+    let cfg_path = tmp.path().join("config.toml");
+    let cfg =
+        sample_config_with_protocol("openai-chatcompletions", format!("http://{dead_addr}/v1"));
+    std::fs::write(&cfg_path, toml::to_string(&cfg).unwrap()).unwrap();
+
+    let brain = CliVoiceFrontBrain::new(cfg_path, cfg);
+    brain.prewarm("简练科技助手");
+    assert!(
+        brain.last_prewarm.lock().unwrap().is_none(),
+        "预热失败时不得写入冷却时间窗，以免锁死 25 秒重暖"
+    );
 }

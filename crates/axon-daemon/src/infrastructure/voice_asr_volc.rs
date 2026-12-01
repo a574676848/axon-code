@@ -373,6 +373,7 @@ impl VolcAsrTransport {
         }
         if message_type == MT_SERVER_ERROR {
             let (code, _message) = read_error(bytes, offset, compression);
+            self.retire_socket();
             return Ok(Some(Frame::Control(Control::Error(ErrorMsg {
                 code: format!("asr_{code}"),
                 stage: "listening".to_owned(),
@@ -417,9 +418,6 @@ impl VolcAsrTransport {
             .and_then(serde_json::Value::as_array);
         if !is_last {
             if let Some(items) = utterances {
-                if self.committed_utterances > items.len() {
-                    self.committed_utterances = 0;
-                }
                 for item in items.iter().skip(self.committed_utterances) {
                     if item.get("definite").and_then(serde_json::Value::as_bool) != Some(true) {
                         break;
@@ -545,7 +543,9 @@ impl HostTransport for VolcAsrTransport {
             }
             Control::UtteranceEnd(end) => {
                 self.pending_stop_seq = Some(end.utterance_seq);
-                self.next_utterance_seq = end.utterance_seq.saturating_add(1);
+                self.next_utterance_seq = self
+                    .next_utterance_seq
+                    .max(end.utterance_seq.saturating_add(1));
                 self.has_uncommitted_audio = false;
                 if !self.request_open {
                     return Ok(());
@@ -558,7 +558,11 @@ impl HostTransport for VolcAsrTransport {
             }
             Control::Cancel(cancel) => {
                 self.last_partial.clear();
+                self.pending_stop_seq = None;
                 self.has_uncommitted_audio = false;
+                if cancel.reason == "user_cancel" {
+                    self.pending.clear();
+                }
                 if cancel.reason == "barge" && self.request_open {
                     self.send_audio(&[], true).ok();
                     self.retire_socket();

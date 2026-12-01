@@ -379,3 +379,29 @@ fn cancel_promptly_aborts_stalled_connect_without_waiting_for_timeout() {
         .recv_timeout(Duration::from_secs(2))
         .expect("cancel 与 shutdown 必须立即打断挂起的握手建连");
 }
+
+#[test]
+fn out_queue_clear_pending_drops_audio_and_errors() {
+    use std::sync::atomic::AtomicU64;
+
+    use super::queues::TtsOutQueue;
+
+    let dropped = AtomicU64::new(0);
+    let out = TtsOutQueue::new();
+    out.push_audio(
+        TtsStreamEvent::Audio {
+            epoch: 1,
+            seq: 1,
+            pcm: vec![1, 2],
+        },
+        &dropped,
+    );
+    out.push_control(TtsStreamEvent::Error {
+        code: "provider_error".to_owned(),
+        stage: "speaking",
+    });
+    out.push_control(TtsStreamEvent::CueStatus { cached: 3 });
+
+    out.clear_pending();
+    assert!(out.try_recv().is_none(), "clear_pending 后队列应彻底排空");
+}

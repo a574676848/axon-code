@@ -8,6 +8,7 @@
 //! 写入走 `axon_config` 的原子替换原语，与桌面端文档写入同一策略。
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use axon_daemon::{GatewayHttpResponse, GatewayHttpRouteHandler};
 use serde_json::{Value, json};
@@ -37,6 +38,8 @@ const WRITE_FAILED: &str = "write_failed";
 pub(crate) struct DocumentsHttpAdapter {
     /// Axon 运行时根目录；两份文档都位于其下。
     axon_root: PathBuf,
+    /// `SOUL.md` 写入成功后的热更新回调（如语音前脑重新加载与重预热）。
+    on_soul_saved: Option<Arc<dyn Fn() + Send + Sync>>,
 }
 
 impl DocumentsHttpAdapter {
@@ -44,7 +47,15 @@ impl DocumentsHttpAdapter {
     pub(crate) fn new(axon_root: impl Into<PathBuf>) -> Self {
         Self {
             axon_root: axon_root.into(),
+            on_soul_saved: None,
         }
+    }
+
+    /// 绑定 `SOUL.md` 写入成功后的运行态刷新回调。
+    #[must_use]
+    pub(crate) fn with_on_soul_saved(mut self, callback: Arc<dyn Fn() + Send + Sync>) -> Self {
+        self.on_soul_saved = Some(callback);
+        self
     }
 
     /// 读取一份文档：文件不存在时回空串。
@@ -83,6 +94,11 @@ impl DocumentsHttpAdapter {
         }
         if let Err(response) = write_document_text(&self.axon_root.join(file_name), text) {
             return response;
+        }
+        if file_name == SOUL_FILE
+            && let Some(callback) = &self.on_soul_saved
+        {
+            callback();
         }
         GatewayHttpResponse::json(200, &json!({ "text": text }))
     }

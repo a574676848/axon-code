@@ -23,6 +23,36 @@ use super::voice_front_brain::{FrontBrainHandoffSnapshot, FrontBrainPendingQuest
 const HANDOFF_DEDUP_WINDOW: Duration = Duration::from_secs(15);
 /// 安全播报队列上限：超限时淘汰最早一条，防止长时间静默积压内存。
 const MAX_SAFE_ANNOUNCEMENTS: usize = 16;
+/// 台账容量上限：超限时只淘汰已收口的最早记录，进行中的委派永不被挤掉。
+const MAX_HANDOFF_ENTRIES: usize = 32;
+/// 委派结果、失败原因与提问摘要的保留字数上限，防止超长工具输出撑大台账与播报提示词。
+const MAX_SUMMARY_CHARS: usize = 400;
+
+/// 截断到 [`MAX_SUMMARY_CHARS`] 个字符并以省略号收尾；未超限时原样返回。
+#[must_use]
+pub(super) fn clip_summary(text: &str) -> String {
+    if text.chars().count() <= MAX_SUMMARY_CHARS {
+        return text.to_owned();
+    }
+    let mut clipped: String = text.chars().take(MAX_SUMMARY_CHARS).collect();
+    clipped.push('…');
+    clipped
+}
+
+/// `cancel_handoff` 的目标判定：只有正在占用主会话运行轮的委派才允许真正中止。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum CancelTarget {
+    /// 没有任何进行中的委派。
+    NoActive,
+    /// 指定编号不存在。
+    NotFound(String),
+    /// 指定委派已经收口，不再需要取消。
+    AlreadyFinished(String),
+    /// 指定委派仍在排队，主会话正在跑的是更早的那一条；不能为它中止别人的运行轮。
+    Queued(String),
+    /// 目标就是正在运行的那一条。
+    Running(String),
+}
 
 /// 主会话委派生命周期状态。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -109,6 +139,7 @@ impl VoiceHandoffRegistry {
         self.next_seq = self.next_seq.saturating_add(1);
         let handoff_id = format!("handoff-{}", self.next_seq);
         let normalized_instruction = normalize_instruction(&instruction);
+        self.evict_finished_over_capacity();
         self.entries.push(VoiceHandoffEntry {
             handoff_id: handoff_id.clone(),
             interaction_id,
@@ -119,6 +150,48 @@ impl VoiceHandoffRegistry {
             dispatched_at: now,
         });
         handoff_id
+    }
+
+    /// 容量到顶时淘汰最早的已收口记录；进行中的委派一条都不淘汰。
+    fn evict_finished_over_capacity(&mut self) {
+        while self.entries.len() >= MAX_HANDOFF_ENTRIES {
+            let Some(index) = self
+                .entries
+                .iter()
+                .position(|entry| !entry.status.is_active())
+            else {
+                break;
+            };
+            self.entries.remove(index);
+        }
+    }
+
+    /// 判定 `cancel_handoff` 该不该真正中止主会话运行轮。
+    ///
+    /// 主会话同一时刻只跑一轮，最早的进行中委派就是占着运行轮的那一条；
+    /// 指定了更晚排队的编号时中止运行轮会误杀别人的任务，因此只报告排队事实。
+    #[must_use]
+    pub(super) fn cancel_target(&self, handoff_id: Option<&str>) -> CancelTarget {
+        let head = self.entries.iter().find(|entry| entry.status.is_active());
+        let needle = handoff_id.map(str::trim).filter(|id| !id.is_empty());
+        match (needle, head) {
+            (None, None) => CancelTarget::NoActive,
+            (None, Some(entry)) => CancelTarget::Running(entry.handoff_id.clone()),
+            (Some(id), head) => {
+                let Some(entry) = self.entries.iter().find(|entry| entry.handoff_id == id) else {
+                    return CancelTarget::NotFound(id.to_owned());
+                };
+                if !entry.status.is_active() {
+                    return CancelTarget::AlreadyFinished(id.to_owned());
+                }
+                match head {
+                    Some(running) if running.handoff_id == entry.handoff_id => {
+                        CancelTarget::Running(entry.handoff_id.clone())
+                    }
+                    _ => CancelTarget::Queued(id.to_owned()),
+                }
+            }
+        }
     }
 
     /// 更新指定 `interaction_id` 对应委派为等待提问状态，并返回其 `handoff_id`。
@@ -133,8 +206,22 @@ impl VoiceHandoffRegistry {
             .iter_mut()
             .rev()
             .find(|entry| entry.interaction_id == interaction_id)?;
-        entry.status = VoiceHandoffStatus::WaitingQuestion { call_id, summary };
+        entry.status = VoiceHandoffStatus::WaitingQuestion {
+            call_id,
+            summary: clip_summary(&summary),
+        };
         Some(entry.handoff_id.clone())
+    }
+
+    /// 该提问是否仍在等待作答；已作答、已取消或已收口的提问不应再被口头转述。
+    #[must_use]
+    pub(super) fn is_question_pending(&self, call_id: &str) -> bool {
+        self.entries.iter().any(|entry| {
+            matches!(
+                &entry.status,
+                VoiceHandoffStatus::WaitingQuestion { call_id: cid, .. } if cid == call_id
+            )
+        })
     }
 
     /// 提问作答落地后，将对应的委派切回运行态。
@@ -165,7 +252,7 @@ impl VoiceHandoffRegistry {
         if !entry.status.is_active() {
             return None;
         }
-        entry.status = VoiceHandoffStatus::Completed(summary);
+        entry.status = VoiceHandoffStatus::Completed(clip_summary(&summary));
         Some((entry.handoff_id.clone(), entry.instruction.clone()))
     }
 
@@ -184,7 +271,7 @@ impl VoiceHandoffRegistry {
         if !entry.status.is_active() {
             return None;
         }
-        entry.status = VoiceHandoffStatus::Failed(reason);
+        entry.status = VoiceHandoffStatus::Failed(clip_summary(&reason));
         Some((entry.handoff_id.clone(), entry.instruction.clone()))
     }
 
@@ -270,12 +357,20 @@ impl VoiceHandoffRegistry {
                     }
                     _ => None,
                 };
+                let outcome = match &entry.status {
+                    VoiceHandoffStatus::Completed(result) if !result.trim().is_empty() => {
+                        Some(result.clone())
+                    }
+                    VoiceHandoffStatus::Failed(reason) => Some(reason.clone()),
+                    _ => None,
+                };
                 FrontBrainHandoffSnapshot {
                     handoff_id: entry.handoff_id.clone(),
                     interaction_id: entry.interaction_id.clone(),
                     instruction: entry.instruction.clone(),
                     status: entry.status.label().to_owned(),
                     pending_question,
+                    outcome,
                 }
             })
             .collect()
@@ -356,6 +451,12 @@ impl SafeAnnouncer {
             self.queue.pop_front();
         }
         self.queue.push_back(item);
+    }
+
+    /// 队列里是否没有待播报事件。
+    #[must_use]
+    pub(super) fn is_empty(&self) -> bool {
+        self.queue.is_empty()
     }
 
     /// 判定当前时刻是否安全可播报：仅允许安静 `Listening` 间隙插话。
@@ -475,5 +576,66 @@ mod tests {
                 .pop_if_ready(TurnPhase::Listening, false, false)
                 .is_none()
         );
+    }
+
+    #[test]
+    fn cancel_target_distinguishes_queued_and_running() {
+        let mut registry = VoiceHandoffRegistry::new();
+        let now = Instant::now();
+        let h1 = registry.register(
+            "int-1".to_owned(),
+            "任务一".to_owned(),
+            Arc::new(AtomicBool::new(false)),
+            now,
+        );
+        let h2 = registry.register(
+            "int-2".to_owned(),
+            "任务二".to_owned(),
+            Arc::new(AtomicBool::new(false)),
+            now + Duration::from_secs(20),
+        );
+        assert_eq!(
+            registry.cancel_target(Some(&h1)),
+            CancelTarget::Running(h1.clone())
+        );
+        assert_eq!(
+            registry.cancel_target(Some(&h2)),
+            CancelTarget::Queued(h2.clone())
+        );
+        assert!(
+            registry
+                .mark_completed("int-1", "done".to_owned())
+                .is_some()
+        );
+        assert_eq!(
+            registry.cancel_target(Some(&h1)),
+            CancelTarget::AlreadyFinished(h1)
+        );
+        assert_eq!(registry.cancel_target(Some(&h2)), CancelTarget::Running(h2));
+    }
+
+    #[test]
+    fn registry_evicts_finished_over_limit_and_clips_long_summary() {
+        let mut registry = VoiceHandoffRegistry::new();
+        let base = Instant::now();
+        for idx in 0..=MAX_HANDOFF_ENTRIES + 4 {
+            let iid = format!("int-{idx}");
+            registry.register(
+                iid.clone(),
+                format!("唯一指令-{idx}"),
+                Arc::new(AtomicBool::new(false)),
+                base + Duration::from_secs(idx as u64 * 20),
+            );
+            assert!(
+                registry
+                    .mark_completed(&iid, "字".repeat(MAX_SUMMARY_CHARS + 50))
+                    .is_some()
+            );
+        }
+        assert_eq!(registry.entries.len(), MAX_HANDOFF_ENTRIES);
+        let snap = registry.snapshot();
+        let outcome = snap.last().unwrap().outcome.as_deref().unwrap();
+        assert_eq!(outcome.chars().count(), MAX_SUMMARY_CHARS + 1);
+        assert!(outcome.ends_with('…'));
     }
 }

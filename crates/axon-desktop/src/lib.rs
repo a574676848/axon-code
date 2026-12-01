@@ -407,8 +407,9 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("构建 Axon 桌面工作台失败")
         .run(|app, event| {
-            // 托盘退出与切档退出都走这里：窗口几何在这一刻落盘，供下次启动静默恢复。
+            // 托盘退出与切档退出都走这里：窗口几何在这一刻落盘，并收口活跃语音会话。
             if let tauri::RunEvent::Exit = event {
+                crate::voice::stop_active_session();
                 window_state::flush(app);
             }
         });

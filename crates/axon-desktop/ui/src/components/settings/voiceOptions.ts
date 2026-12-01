@@ -339,3 +339,21 @@ export function normalizeVoiceSubmission(
     }),
   };
 }
+
+/** 找出引用的供应商已不存在的悬空语音产品。 */
+export function findOrphanVoiceModels(
+  channels: readonly Pick<VoiceChannelDto, 'name'>[],
+  models: readonly VoiceModelDto[],
+): VoiceModelDto[] {
+  const names = new Set(channels.map((channel) => channel.name));
+  return models.filter((model) => !names.has(model.channel));
+}
+
+/** 一次性剔除全部悬空语音产品，保留所属供应商仍存在的条目（规避多孤儿逐条删校验死锁）。 */
+export function stripAllOrphanVoiceModels(
+  channels: readonly Pick<VoiceChannelDto, 'name'>[],
+  models: readonly VoiceModelDto[],
+): VoiceModelDto[] {
+  const names = new Set(channels.map((channel) => channel.name));
+  return models.filter((model) => names.has(model.channel));
+}

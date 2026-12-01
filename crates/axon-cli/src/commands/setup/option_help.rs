@@ -5,6 +5,7 @@ pub(super) fn key_detail(key: &str) -> Option<&'static str> {
         .or_else(|| channel_balancer_key_detail(key))
         .or_else(|| memory_key_detail(key))
         .or_else(|| remote_key_detail(key))
+        .or_else(|| voice_key_detail(key))
         .or_else(|| tui_key_detail(key))
 }
 
@@ -66,6 +67,15 @@ fn remote_key_detail(key: &str) -> Option<&'static str> {
     }
 }
 
+fn voice_key_detail(key: &str) -> Option<&'static str> {
+    match key {
+        "voice.front_model" => {
+            Some("语音双脑前台快答模型别名或模型 ID；留空自动回退 agent.default_model。")
+        }
+        _ => None,
+    }
+}
+
 fn tui_key_detail(_key: &str) -> Option<&'static str> {
     None
 }
@@ -75,7 +85,7 @@ pub(super) fn input_hint(key: &str, kind: ConfigValueKind, has_options: bool) ->
         return "输入序号或直接输入可选值；回车保留当前值。";
     }
     match key {
-        "agent.default_model" | "agent.fast_model" => {
+        "agent.default_model" | "agent.fast_model" | "voice.front_model" => {
             "输入模型别名或模型 ID；通常使用 setup 中配置的模型别名。"
         }
         _ => match kind {

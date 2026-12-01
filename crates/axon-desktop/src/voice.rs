@@ -12,6 +12,7 @@ use futures_util::{SinkExt, StreamExt};
 use tauri::Emitter;
 use tokio::sync::{mpsc, oneshot};
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+use tokio_tungstenite::tungstenite::http::HeaderValue;
 use tokio_tungstenite::tungstenite::protocol::Message;
 
 use crate::gateway;
@@ -22,6 +23,8 @@ pub const VOICE_EVENT: &str = "axon://voice";
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(8);
 /// 等待服务端进入 `listening` 就绪态的超时。
 const READY_TIMEOUT: Duration = Duration::from_secs(12);
+/// 主动停话时留给 `client_close` 帧出港的宽限窗口，超时后再兜底中止任务。
+const GRACEFUL_CLOSE_TIMEOUT: Duration = Duration::from_millis(250);
 /// 上行音频帧头：与 PROTOCOL 的 `0x01` 一致。
 const AUDIO_FRAME_KIND: u8 = 0x01;
 /// 下行对话音频帧头：与 PROTOCOL 的 `0x02`（`[0x02][u32be epoch][u32be seq][s16le]`）一致。
@@ -71,6 +74,24 @@ fn clear_session_if_current(generation: u64) {
     drop(stale);
 }
 
+/// 发送 `client_close` 后关闭出站发送端，让连接任务刷完收尾帧并自然退出，超时再兜底中止。
+fn retire_session(session: VoiceSession) {
+    let _ = session
+        .tx
+        .try_send(Message::Text(cancel_frame("client_close").into()));
+    drop(session.tx);
+    let task = session.task;
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(GRACEFUL_CLOSE_TIMEOUT).await;
+        task.abort();
+    });
+}
+
+/// 窗口隐藏或应用退出时主动收线，释放麦克风与后端工作区租约。
+pub fn stop_active_session() {
+    stop_current_session();
+}
+
 fn abort_session_if_current(generation: u64) {
     let stale = session_slot().lock().ok().and_then(|mut slot| {
         if slot
@@ -83,10 +104,7 @@ fn abort_session_if_current(generation: u64) {
         }
     });
     if let Some(session) = stale {
-        let _ = session
-            .tx
-            .try_send(Message::Text(cancel_frame("client_close").into()));
-        session.task.abort();
+        retire_session(session);
     }
 }
 
@@ -258,10 +276,7 @@ fn stop_current_session() {
         .map(|mut slot| slot.take())
         .unwrap_or(None);
     if let Some(session) = previous {
-        let _ = session
-            .tx
-            .try_send(Message::Text(cancel_frame("client_close").into()));
-        session.task.abort();
+        retire_session(session);
     }
 }
 
@@ -322,8 +337,18 @@ async fn run_session(
             return;
         }
     };
-    let connected =
-        tokio::time::timeout(CONNECT_TIMEOUT, tokio_tungstenite::connect_async(request)).await;
+    let connector = match tls_connector() {
+        Ok(connector) => connector,
+        Err(message) => {
+            fail_ready(&mut ready, message);
+            return;
+        }
+    };
+    let connected = tokio::time::timeout(
+        CONNECT_TIMEOUT,
+        tokio_tungstenite::connect_async_tls_with_config(request, None, false, Some(connector)),
+    )
+    .await;
     let (socket, _) = match connected {
         Ok(Ok(pair)) => pair,
         Ok(Err(error)) => {
@@ -452,12 +477,32 @@ async fn run_session(
     let _ = sink.close().await;
 }
 
-/// 组装带查询串凭据的握手请求。
+/// 组装带 `Authorization: Bearer` 握手头的 WebSocket 请求（不再把凭据放进 URL 查询串）。
 fn build_request(
     url: &str,
 ) -> Result<tokio_tungstenite::tungstenite::handshake::client::Request, String> {
-    url.into_client_request()
-        .map_err(|error| format!("构造语音连接请求失败：{error}"))
+    build_request_with_token(url, gateway::api_token().as_deref())
+}
+
+fn build_request_with_token(
+    url: &str,
+    token: Option<&str>,
+) -> Result<tokio_tungstenite::tungstenite::handshake::client::Request, String> {
+    let mut request = url
+        .into_client_request()
+        .map_err(|error| format!("构造语音连接请求失败：{error}"))?;
+    if let Some(token) = token.map(str::trim).filter(|value| !value.is_empty()) {
+        let value = HeaderValue::from_str(&format!("Bearer {token}"))
+            .map_err(|_| "网关凭据含非法字符".to_owned())?;
+        request.headers_mut().insert("authorization", value);
+    }
+    Ok(request)
+}
+
+/// 平台根证书的连接器：与会话事件流和 HTTP 客户端共用同一套系统信任来源。
+fn tls_connector() -> Result<tokio_tungstenite::Connector, String> {
+    let config = crate::connection::tls::platform_client_config()?;
+    Ok(tokio_tungstenite::Connector::Rustls(config))
 }
 
 /// 把握手期错误翻译成可读结论；401/404 属于配置与版本问题，重试无益。

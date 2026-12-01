@@ -122,6 +122,13 @@ impl EnvironmentContext {
             format_line("origin_channel", self.origin_channel.as_deref()),
             footer,
         );
+        if self.voice_mode {
+            append_complete_line(
+                &mut lines,
+                Some(axon_prompts::render_voice_mode_environment_hint()),
+                footer,
+            );
+        }
         append_complete_line(
             &mut lines,
             format_line("session_destination", self.session_destination.as_deref()),
@@ -167,13 +174,6 @@ impl EnvironmentContext {
             format_line("terminal", self.terminal.as_deref()),
             footer,
         );
-        if self.voice_mode {
-            append_complete_line(
-                &mut lines,
-                Some(axon_prompts::render_voice_mode_environment_hint()),
-                footer,
-            );
-        }
         lines.push(footer.to_owned());
 
         lines.join("\n")
@@ -602,5 +602,18 @@ mod tests {
         ctx.voice_mode = true;
         let rendered = ctx.render();
         assert!(rendered.contains("voice_mode: true"));
+    }
+
+    #[test]
+    fn voice_mode_survives_oversized_delegatable_models_and_paths() {
+        let mut ctx = context();
+        ctx.voice_mode = true;
+        ctx.delegatable_models = (0..120)
+            .map(|index| format!("very-long-model-identifier-for-budget-pressure-{index:03}"))
+            .collect();
+        ctx.shell = Some(format!("C:\\{}\\pwsh.exe", "segment\\".repeat(80)));
+        let rendered = ctx.render();
+        assert!(rendered.len() <= 4_096);
+        assert!(rendered.contains(&axon_prompts::render_voice_mode_environment_hint()));
     }
 }

@@ -139,8 +139,9 @@ async fn serve_session(
     // 120 s 上限只约束单轮连续收音阶段，多轮连续对话切回 listening 时清零重计。
     let mut listening_started: Option<Instant> = None;
     let mut worker: Option<Arc<VoiceWorker>> = None;
+    let mut worker_error_sent = false;
     let (out_tx, mut out_rx) = tokio_mpsc::channel::<VoiceOut>(VOICE_OUT_CAPACITY);
-    let out_sender = VoiceOutSender::new(out_tx, Arc::clone(metrics));
+    let mut out_sender = Some(VoiceOutSender::new(out_tx, Arc::clone(metrics)));
     let (turn_tx, mut turn_rx) = tokio_mpsc::channel::<TurnSignal>(TURN_SIGNAL_CAPACITY);
     let mut downlink_buf = Vec::with_capacity(9 + 6_400);
     let mut voice = VoiceTurn::new(timeouts.drained);
@@ -155,7 +156,9 @@ async fn serve_session(
         let idle = now.saturating_duration_since(last_activity);
         let idle_applies =
             !started || (voice.phase() == TurnPhase::Listening && voice.drain_deadline().is_none());
-        let listening = listening_started.map(|s| now.saturating_duration_since(s));
+        let listening = listening_started
+            .filter(|_| voice.phase() == TurnPhase::Listening)
+            .map(|s| now.saturating_duration_since(s));
         if let Some(stage) = timeout_stage(idle, idle_applies, listening, timeouts) {
             send_json(&mut socket, error_json("session_idle", stage)).await;
             close(&mut socket).await;
@@ -202,6 +205,9 @@ async fn serve_session(
         if let Some(deadline) = voice.cue_deadline() {
             wait = wait.min(deadline.saturating_duration_since(now));
         }
+        if let Some(deadline) = dual.announce_wake_deadline(now) {
+            wait = wait.min(deadline.saturating_duration_since(now));
+        }
         if let Some(handle) = worker.as_ref()
             && handle
                 .overload_for()
@@ -246,7 +252,9 @@ async fn serve_session(
                         handle.cue_speak(cue.cue_id, 1, cue.kind, cue.text);
                         continue;
                     }
-                    let listening = listening_started.map(|s| now.saturating_duration_since(s));
+                    let listening = listening_started
+                        .filter(|_| voice.phase() == TurnPhase::Listening)
+                        .map(|s| now.saturating_duration_since(s));
                     let idle_applies = !started
                         || (voice.phase() == TurnPhase::Listening && voice.drain_deadline().is_none());
                     if let Some(stage) = timeout_stage(
@@ -258,6 +266,13 @@ async fn serve_session(
                         send_json(&mut socket, error_json("session_idle", stage)).await;
                         close(&mut socket).await;
                         break;
+                    }
+                    // 说话标记自然过期后补一次安全插话：杂音 partial 不再把排队播报永久锁死。
+                    for frame in dual
+                        .maybe_announce_next(&mut socket, state, &mut voice, metrics, request.as_ref())
+                        .await
+                    {
+                        send_json(&mut socket, frame).await;
                     }
                     continue;
                 };
@@ -287,11 +302,19 @@ async fn serve_session(
                                 voice.set_read_aloud(request_wire.tts);
                                 connection_session_id = new_session_id();
                                 let session_id = connection_session_id.clone();
+                                let worker_lang = request_wire.lang.clone();
+                                let worker_tts = request_wire.tts;
                                 request = Some(request_wire);
                                 spawn_front_brain_prewarm(state, metrics);
+                                let Some(sender) = out_sender.take() else {
+                                    reject(&mut socket, "protocol_sequence").await;
+                                    break;
+                                };
                                 match state.spawn_voice_worker(
                                     &session_id,
-                                    out_sender.clone(),
+                                    &worker_lang,
+                                    worker_tts,
+                                    sender,
                                     timeouts.warmup,
                                     Arc::clone(metrics),
                                 ) {
@@ -418,10 +441,30 @@ async fn serve_session(
                     }
                 }
             }
-            Some(out) = out_rx.recv() => {
+            out = out_rx.recv(), if worker.is_some() => {
+                let Some(out) = out else {
+                    if !worker_error_sent {
+                        metrics.record_error("worker_crashed");
+                        send_json(&mut socket, error_json("worker_crashed", "worker")).await;
+                    }
+                    close(&mut socket).await;
+                    break;
+                };
                 last_activity = Instant::now();
                 match out {
                     VoiceOut::Text(text) => {
+                        if serde_json::from_str::<serde_json::Value>(&text)
+                            .ok()
+                            .and_then(|value| {
+                                value
+                                    .get("type")
+                                    .and_then(serde_json::Value::as_str)
+                                    .map(|kind| kind == "error")
+                            })
+                            .unwrap_or(false)
+                        {
+                            worker_error_sent = true;
+                        }
                         dual.observe_worker_text(&text);
                         send_json(&mut socket, text).await;
                     }
@@ -508,7 +551,9 @@ async fn serve_session(
                     }
                     VoiceOut::CueAudio { cue_id, seq, pcm } => {
                         if voice.accepts_audio(cue_id) {
-                            metrics.record_cue_emitted();
+                            if seq == 1 {
+                                metrics.record_cue_emitted();
+                            }
                             encode_audio_frame_into(
                                 &mut downlink_buf,
                                 cue_id,
@@ -549,6 +594,14 @@ async fn serve_session(
                 if phase_before != TurnPhase::Speaking && voice.phase() == TurnPhase::Speaking {
                     send_json(&mut socket, state_json(TurnPhase::Speaking.as_str())).await;
                 }
+                if voice.phase() == TurnPhase::Listening {
+                    for frame in dual
+                        .maybe_announce_next(&mut socket, state, &mut voice, metrics, request.as_ref())
+                        .await
+                    {
+                        send_json(&mut socket, frame).await;
+                    }
+                }
             }
             Some(handoff_event) = dual.handoff_rx.recv() => {
                 last_activity = Instant::now();
@@ -580,6 +633,15 @@ async fn serve_session(
                 }
                 if phase_before != TurnPhase::Speaking && voice.phase() == TurnPhase::Speaking {
                     send_json(&mut socket, state_json(TurnPhase::Speaking.as_str())).await;
+                }
+                // 回合在无朗读（关闭朗读或空回复）时直接回到聆听，这里是唯一的空闲返回点，必须补一次插话。
+                if voice.phase() == TurnPhase::Listening {
+                    for frame in dual
+                        .maybe_announce_next(&mut socket, state, &mut voice, metrics, request.as_ref())
+                        .await
+                    {
+                        send_json(&mut socket, frame).await;
+                    }
                 }
             }
             else => break,

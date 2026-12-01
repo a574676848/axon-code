@@ -9,6 +9,7 @@ import {
   spaceHoldProgress,
   shouldShowHoldProgress,
 } from '../src/speech/spaceHold.ts';
+import { focusOwnsSpace } from '../src/components/conversation/useSpaceHold.ts';
 
 const key = (over = {}) => ({
   code: 'Space',
@@ -81,4 +82,35 @@ test('进度只在按住后且未到点之间显示', () => {
   assert.equal(shouldShowHoldProgress(0), false);
   assert.equal(shouldShowHoldProgress(600), true);
   assert.equal(shouldShowHoldProgress(SPACE_HOLD_MS), false);
+});
+
+test('弹窗、菜单、开关与链接等交互角色占住空格时不唤醒长按', () => {
+  const prev = globalThis.HTMLElement;
+  class FakeElement {
+    constructor(tagName, { role = null, isContentEditable = false, inDialog = false } = {}) {
+      this.tagName = tagName;
+      this.isContentEditable = isContentEditable;
+      this._role = role;
+      this._inDialog = inDialog;
+    }
+    getAttribute(name) {
+      return name === 'role' ? this._role : null;
+    }
+    closest() {
+      return this._inDialog ? this : null;
+    }
+  }
+  globalThis.HTMLElement = FakeElement;
+  try {
+    assert.equal(focusOwnsSpace(new FakeElement('DIV')), false);
+    assert.equal(focusOwnsSpace(new FakeElement('A')), true);
+    assert.equal(focusOwnsSpace(new FakeElement('SUMMARY')), true);
+    assert.equal(focusOwnsSpace(new FakeElement('DIV', { role: 'switch' })), true);
+    assert.equal(focusOwnsSpace(new FakeElement('DIV', { role: 'checkbox' })), true);
+    assert.equal(focusOwnsSpace(new FakeElement('DIV', { role: 'tab' })), true);
+    assert.equal(focusOwnsSpace(new FakeElement('DIV', { role: 'menuitem' })), true);
+    assert.equal(focusOwnsSpace(new FakeElement('DIV', { inDialog: true })), true);
+  } finally {
+    globalThis.HTMLElement = prev;
+  }
 });

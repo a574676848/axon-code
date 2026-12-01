@@ -151,6 +151,7 @@ pub(super) struct CommandQueue {
 #[derive(Debug, Default)]
 struct QueueState {
     commands: VecDeque<Command>,
+    audio_count: usize,
     /// 首次丢帧的时刻；持续丢帧期间保持，恢复后清空。
     overload_since: Option<Instant>,
     /// 最近一次丢帧时刻。
@@ -178,25 +179,19 @@ impl CommandQueue {
         let mut state = self.guard();
         let mut dropped = PushOutcome::Queued;
         // 容量只约束音频帧：控制命令必须能进来，绝不因为音频挤占而被丢弃。
-        loop {
-            let queued_audio = state
-                .commands
-                .iter()
-                .filter(|command| matches!(command, Command::Audio(_)))
-                .count();
-            if queued_audio < self.capacity {
-                break;
-            }
+        while state.audio_count >= self.capacity {
             let Some(index) = state
                 .commands
                 .iter()
                 .position(|command| matches!(command, Command::Audio(_)))
             else {
+                state.audio_count = 0;
                 break;
             };
             let Some(Command::Audio(oldest)) = state.commands.remove(index) else {
                 continue;
             };
+            state.audio_count = state.audio_count.saturating_sub(1);
             self.dropped_frames.fetch_add(1, Ordering::Relaxed);
             self.dropped_bytes
                 .fetch_add(oldest.len() as u64, Ordering::Relaxed);
@@ -207,6 +202,7 @@ impl CommandQueue {
                 bytes: oldest.len() as u64,
             };
         }
+        state.audio_count += 1;
         state.commands.push_back(Command::Audio(bytes));
         dropped
     }
@@ -221,7 +217,9 @@ impl CommandQueue {
     /// 注意：排空不等于恢复。持续超限时每轮都会排空，若在这里清计时，
     /// 「连续 10 s 超限才断连」永远不可达，因此恢复判定按丢帧间隔做。
     pub(super) fn drain(&self) -> Vec<Command> {
-        self.guard().commands.drain(..).collect()
+        let mut state = self.guard();
+        state.audio_count = 0;
+        state.commands.drain(..).collect()
     }
 
     pub(super) fn depth(&self) -> u64 {
@@ -345,6 +343,8 @@ impl VoiceWorker {
 /// 拉起工作线程；返回可推音频与收线的句柄。
 pub(super) fn spawn_worker(
     session_id: &str,
+    lang: &str,
+    tts_enabled: bool,
     out: VoiceOutSender,
     warmup: Duration,
     metrics: Arc<VoiceMetrics>,
@@ -354,8 +354,12 @@ pub(super) fn spawn_worker(
         return Err((error_json("provider_unavailable", "arming"), false));
     }
     Ok(spawn_worker_from_source(
-        WorkerSessionSource::OpenFromRuntime(runtime),
+        WorkerSessionSource::OpenFromRuntime {
+            runtime,
+            tts_enabled,
+        },
         session_id.to_owned(),
+        lang.to_owned(),
         out,
         warmup,
         metrics,
@@ -381,6 +385,7 @@ pub(super) fn spawn_worker_with(
     spawn_worker_from_source(
         WorkerSessionSource::Ready(session),
         session_id,
+        "zh".to_owned(),
         out,
         warmup,
         metrics,
@@ -390,6 +395,7 @@ pub(super) fn spawn_worker_with(
 fn spawn_worker_from_source(
     source: WorkerSessionSource,
     session_id: String,
+    lang: String,
     out: VoiceOutSender,
     warmup: Duration,
     metrics: Arc<VoiceMetrics>,
@@ -398,7 +404,11 @@ fn spawn_worker_from_source(
     let worker = Arc::new(VoiceWorker::new(Arc::clone(&queue), Arc::clone(&metrics)));
     std::thread::spawn(move || {
         run_worker(
-            WorkerConfig { source, session_id },
+            WorkerConfig {
+                source,
+                session_id,
+                lang,
+            },
             queue,
             out,
             warmup,
@@ -413,6 +423,8 @@ impl super::GatewayHttpState {
     pub(super) fn spawn_voice_worker(
         &self,
         session_id: &str,
+        lang: &str,
+        tts_enabled: bool,
         out: VoiceOutSender,
         warmup: Duration,
         metrics: Arc<VoiceMetrics>,
@@ -434,19 +446,23 @@ impl super::GatewayHttpState {
             ));
         }
         let runtime = self.voice_runtime.snapshot();
-        spawn_worker(session_id, out, warmup, metrics, runtime)
+        spawn_worker(session_id, lang, tts_enabled, out, warmup, metrics, runtime)
     }
 }
 
 enum WorkerSessionSource {
     #[cfg(test)]
     Ready(ProviderSession),
-    OpenFromRuntime(Arc<VoiceRuntime>),
+    OpenFromRuntime {
+        runtime: Arc<VoiceRuntime>,
+        tts_enabled: bool,
+    },
 }
 
 struct WorkerConfig {
     source: WorkerSessionSource,
     session_id: String,
+    lang: String,
 }
 
 fn run_worker(
@@ -456,12 +472,18 @@ fn run_worker(
     warmup: Duration,
     metrics: Arc<VoiceMetrics>,
 ) {
-    let WorkerConfig { source, session_id } = config;
+    let WorkerConfig {
+        source,
+        session_id,
+        lang,
+    } = config;
     let session = match source {
         #[cfg(test)]
         WorkerSessionSource::Ready(session) => session,
-        WorkerSessionSource::OpenFromRuntime(runtime) => match open(&runtime, Arc::clone(&metrics))
-        {
+        WorkerSessionSource::OpenFromRuntime {
+            runtime,
+            tts_enabled,
+        } => match open(&runtime, tts_enabled, Arc::clone(&metrics)) {
             Ok(session) => session,
             Err(code) => {
                 metrics.record_error(code);
@@ -495,7 +517,10 @@ fn run_worker(
             return;
         }
     }
-    if bridge.start(&session_id, "full_duplex", "zh", &[]).is_err() {
+    if bridge
+        .start(&session_id, "full_duplex", &lang, &[])
+        .is_err()
+    {
         metrics.record_error("protocol_sequence");
         out.send_control(VoiceOut::Text(error_json("protocol_sequence", "arming")));
         bridge.shutdown();
@@ -546,9 +571,13 @@ fn run_worker(
                     return;
                 }
             };
-            if outcome.is_err() {
-                metrics.record_error("protocol_sequence");
-                out.send_control(VoiceOut::Text(error_json("protocol_sequence", "listening")));
+            if let Err(error) = outcome {
+                let code = match error {
+                    BridgeError::Transport(_) => "provider_unavailable",
+                    _ => "protocol_sequence",
+                };
+                metrics.record_error(code);
+                out.send_control(VoiceOut::Text(error_json(code, "listening")));
                 bridge.shutdown();
                 return;
             }

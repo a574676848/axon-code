@@ -96,10 +96,16 @@ pub(crate) fn run_setup(
         }
     };
     let mut generated_gateway_token: Option<(String, String)> = None;
+    let mut carried_voice = setup_interactive_voice::VoiceInteractiveState::default();
 
     let (plan_result, cfg_bytes_opt, env_bytes_opt, interactive) = loop {
-        let interactive_input =
-            collect_interactive_setup_input(command, out_format, &current_loaded.config, &env_path);
+        let interactive_input = collect_interactive_setup_input(
+            command,
+            out_format,
+            &current_loaded.config,
+            &env_path,
+            carried_voice.clone(),
+        );
         let interactive = interactive_input.interactive;
 
         if interactive_input.cancelled {
@@ -139,6 +145,7 @@ pub(crate) fn run_setup(
                 if let Err(error) = draft.validate() {
                     let message = axon_config::voice::describe_voice_error(&error);
                     if interactive {
+                        carried_voice = interactive_input.voice;
                         setup_interactive_voice::show_notice_frame("语音配置校验未通过", &message);
                         continue;
                     }
@@ -158,6 +165,20 @@ pub(crate) fn run_setup(
                 interactive_input
                     .voice
                     .summarize_changes(&current_loaded.config.voice),
+            );
+        }
+        if let Err(error) = plan_result.candidate_config.validate() {
+            let message = axon_config::voice::describe_voice_error(&error);
+            if interactive {
+                carried_voice = interactive_input.voice;
+                setup_interactive_voice::show_notice_frame("配置校验未通过", &message);
+                continue;
+            }
+            transaction.cleanup();
+            return format_error_result(
+                out_format,
+                &format!("配置校验失败：{message}"),
+                Vec::new(),
             );
         }
         let gateway_token_env = plan_result
@@ -217,6 +238,7 @@ pub(crate) fn run_setup(
                 env_bytes_opt.is_some(),
             )
         {
+            carried_voice = interactive_input.voice;
             continue;
         }
 

@@ -124,7 +124,7 @@ impl VoiceFrontBrain for CliVoiceFrontBrain {
             transport_input.prompt_cache_plan.stable_prefix_hash
         );
         {
-            let mut guard = self
+            let guard = self
                 .last_prewarm
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -134,7 +134,6 @@ impl VoiceFrontBrain for CliVoiceFrontBrain {
             {
                 return;
             }
-            *guard = Some((prewarm_key, Instant::now()));
         }
 
         let request_input = ProviderStreamingHttpRequestInput {
@@ -172,12 +171,19 @@ impl VoiceFrontBrain for CliVoiceFrontBrain {
             enable_request_compression: transport_input.enable_request_compression,
             timeout: FRONT_BRAIN_PREWARM_TIMEOUT,
         }) {
-            Ok(effective) => axon_logger::debug(&format!(
-                "voice_front_brain_prewarm ok provider={} model={} transport={effective:?} elapsed_ms={}",
-                balanced.provider.name,
-                balanced.model.id,
-                started_at.elapsed().as_millis()
-            )),
+            Ok(effective) => {
+                *self
+                    .last_prewarm
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) =
+                    Some((prewarm_key, Instant::now()));
+                axon_logger::debug(&format!(
+                    "voice_front_brain_prewarm ok provider={} model={} transport={effective:?} elapsed_ms={}",
+                    balanced.provider.name,
+                    balanced.model.id,
+                    started_at.elapsed().as_millis()
+                ));
+            }
             Err(error) => axon_logger::debug(&format!(
                 "voice_front_brain_prewarm skipped_or_failed provider={} model={} error={error:?}",
                 balanced.provider.name, balanced.model.id
@@ -424,10 +430,10 @@ pub(crate) fn front_brain_reasoning_effort(
 
 /// 按前缀缓存友好顺序组装前脑模型消息：
 /// 1. 纯静态 `system`（人格 + 固定规则）；
-/// 2. 可选 `ConversationCheckpoint`（换窗后的窗口接续摘要）；
-/// 3. 当前窗口单调追加的对话历史；
-/// 4. 本轮用户语音输入；
-/// 5. 尾部 `cache_excluded` 当前绑定会话上下文（不进 `system` 或历史前方）；
+/// 2. 当前绑定会话上下文（紧跟 `system`，不进 `system` 且同会话多轮前缀单调不变，供 Responses WS `strip_prefix` 增量续链）；
+/// 3. 可选 `ConversationCheckpoint`（换窗后的窗口接续摘要）；
+/// 4. 当前窗口单调追加的对话历史；
+/// 5. 本轮用户语音输入；
 /// 6. 尾部 `cache_excluded` 动态主会话异步委派快照；
 /// 7. 尾部 `cache_excluded` 窗口预算预警注记。
 pub(crate) fn build_model_messages(
@@ -441,6 +447,9 @@ pub(crate) fn build_model_messages(
 ) -> Vec<AgentModelMessage> {
     let mut messages = Vec::with_capacity(history.len() + 6);
     messages.push(AgentModelMessage::context("system", static_system_prompt));
+    if let Some(session_ctx) = format_front_brain_session_context(session_id) {
+        messages.push(AgentModelMessage::injected_context("user", session_ctx));
+    }
     if let Some(summary) = checkpoint.map(str::trim).filter(|value| !value.is_empty()) {
         messages.push(AgentModelMessage::conversation_checkpoint(summary));
     }
@@ -470,9 +479,6 @@ pub(crate) fn build_model_messages(
         }
     }
     messages.push(AgentModelMessage::text("user", user_utterance));
-    if let Some(session_ctx) = format_front_brain_session_context(session_id) {
-        messages.push(AgentModelMessage::injected_context("user", session_ctx));
-    }
     if let Some(snapshot) = format_front_brain_handoff_snapshot(active_handoffs) {
         messages.push(AgentModelMessage::injected_context("user", snapshot));
     }
