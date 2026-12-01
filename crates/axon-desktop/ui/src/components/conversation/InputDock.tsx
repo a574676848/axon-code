@@ -167,6 +167,7 @@ export const InputDock: React.FC<InputDockProps> = ({
   /** 连续语音对话控制器：Space 长按 3 秒或点麦克风唤醒，紧凑子代理条不接。 */
   const voice = useComposerVoice({
     enabled: !compact && enabled,
+    capabilityPending: !compact && voiceTarget?.capabilityPending === true,
     workspaceId,
     replyDestination,
     sessionId,

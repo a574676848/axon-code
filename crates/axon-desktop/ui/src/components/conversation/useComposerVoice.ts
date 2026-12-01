@@ -15,6 +15,7 @@ import {
   joinDraft,
   phaseFromServerState,
   resolveVoiceTurnSessionId,
+  shouldCloseVoiceOnAvailabilityChange,
   shouldCloseVoiceOnSessionChange,
   type VoicePhase,
   type VoiceServerFrame,
@@ -60,6 +61,7 @@ const MAX_RECORDING_MS = 120_000;
 
 export function useComposerVoice({
   enabled,
+  capabilityPending = false,
   workspaceId,
   replyDestination,
   sessionId,
@@ -620,9 +622,19 @@ export function useComposerVoice({
   };
 
   React.useEffect(() => {
-    if (available || !active) return;
+    if (
+      !shouldCloseVoiceOnAvailabilityChange({
+        active,
+        available,
+        capabilityPending,
+        boundSessionId: boundSessionIdRef.current,
+        currentSessionId: sessionId,
+      })
+    ) {
+      return;
+    }
     closeToIdle();
-  }, [active, available, closeToIdle]);
+  }, [active, available, capabilityPending, closeToIdle, sessionId]);
 
   React.useEffect(() => {
     const bound = boundSessionIdRef.current;

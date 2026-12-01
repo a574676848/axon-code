@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   describeVoiceError,
   resolveVoiceTurnSessionId,
+  shouldCloseVoiceOnAvailabilityChange,
   shouldCloseVoiceOnSessionChange,
 } from '../src/speech/voiceProtocol.ts';
 
@@ -57,6 +58,49 @@ test('shouldCloseVoiceOnSessionChange closes on switch while sparing newly mater
       boundConfirmed: true,
       currentSessionId: 'sess-a',
       currentWorkspaceId: 'ws-2',
+    }),
+    true,
+  );
+});
+
+test('shouldCloseVoiceOnAvailabilityChange spares newly created session while capability loads', () => {
+  assert.equal(
+    shouldCloseVoiceOnAvailabilityChange({
+      active: true,
+      available: false,
+      capabilityPending: true,
+      boundSessionId: 'sess-new',
+      currentSessionId: 'sess-new',
+    }),
+    false,
+  );
+  assert.equal(
+    shouldCloseVoiceOnAvailabilityChange({
+      active: true,
+      available: false,
+      capabilityPending: true,
+      boundSessionId: 'sess-new',
+      currentSessionId: '',
+    }),
+    false,
+  );
+  assert.equal(
+    shouldCloseVoiceOnAvailabilityChange({
+      active: true,
+      available: false,
+      capabilityPending: false,
+      boundSessionId: 'sess-new',
+      currentSessionId: 'sess-new',
+    }),
+    true,
+  );
+  assert.equal(
+    shouldCloseVoiceOnAvailabilityChange({
+      active: true,
+      available: false,
+      capabilityPending: true,
+      boundSessionId: 'sess-new',
+      currentSessionId: 'sess-other',
     }),
     true,
   );

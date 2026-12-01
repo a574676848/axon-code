@@ -14,6 +14,8 @@ export type { ComposerPermissionPrompt, VoiceMode } from './useVoicePermission';
 export interface ComposerVoiceOptions {
   /** 输入坞是否可提交；不可提交时语音也不可用。 */
   enabled: boolean;
+  /** 新建会话后能力事实尚在装载中；此过渡窗口内不因 `enabled` 短暂为假而误杀已起手的语音。 */
+  capabilityPending?: boolean;
   /** 当前工作区；缺失时不能建立语音会话。 */
   workspaceId: string | null;
   /** 当前会话的回复目的地；首屏为空时交给 `ensureSession`。 */

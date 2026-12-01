@@ -165,3 +165,25 @@ export function shouldCloseVoiceOnSessionChange(input: {
   if (current.length > 0 && current !== bound) return true;
   return input.boundConfirmed && current.length === 0;
 }
+
+/**
+ * 判断输入坞可用性短暂降为不可用时，是否应立即中止已起手的语音会话。
+ *
+ * 首屏/草稿刚物化出新会话的那一帧，历史能力事实尚未返回（`capabilityPending` 为真），
+ * 不得误关本轮刚刚绑定的语音连接；只读、未登记、切换其它会话或紧凑子视图仍立刻收麦。
+ */
+export function shouldCloseVoiceOnAvailabilityChange(input: {
+  active: boolean;
+  available: boolean;
+  capabilityPending: boolean;
+  boundSessionId: string | null;
+  currentSessionId: string;
+}): boolean {
+  if (!input.active || input.available) return false;
+  const bound = (input.boundSessionId ?? '').trim();
+  const current = input.currentSessionId.trim();
+  if (input.capabilityPending && bound.length > 0 && (current.length === 0 || current === bound)) {
+    return false;
+  }
+  return true;
+}

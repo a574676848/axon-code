@@ -32,6 +32,8 @@ export interface InputDockProps {
     ensureSession?: () => Promise<VoiceEntry | null>;
     /** 连续语音对话模式：网关分配 Interaction 后接管并订阅该轮增量（携带绑定会话标识）。 */
     onTurn?: (interactionId: string, utterance: string, sessionId?: string) => void;
+    /** 新建会话后能力事实仍在加载中（尚未确定只读或未登记）。 */
+    capabilityPending?: boolean;
   };
   /** 是否可提交。 */
   enabled: boolean;
