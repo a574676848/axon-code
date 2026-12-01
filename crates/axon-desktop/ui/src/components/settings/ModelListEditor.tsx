@@ -192,18 +192,17 @@ export const ModelListEditor: React.FC<ModelListEditorProps> = ({
                 />
 
                 <ToggleField
-                  label="关闭思考写法"
-                  description="DeepSeek 与火山方舟关闭思考要下发 thinking 字段，其余供应商保持按协议默认"
+                  label="关闭思考"
+                  description="只有 DeepSeek 和豆包要改，其余保持默认"
                   control={
                     <Select
-                      label={`模型 ${model.name} 关闭思考写法`}
+                      label={`模型 ${model.name} 关闭思考`}
                       value={model.thinking_off_wire}
                       disabled={disabled}
-                      className="w-[220px] shrink-0"
+                      className="w-[150px] shrink-0"
                       options={THINKING_OFF_WIRE_OPTIONS.map((option) => ({
                         value: option.value,
                         label: option.label,
-                        hint: option.hint,
                       }))}
                       onChange={(next) =>
                         patch(index, { thinking_off_wire: normalizeThinkingOffWire(next) })

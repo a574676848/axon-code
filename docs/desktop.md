@@ -145,6 +145,7 @@ axon-desktop --self-check
    - API 密钥安全掩码管理，明文密钥隔离保存在环境变量中，前端绝不持有或持久化明文凭据。
    - 支持一键在线探查上游可用模型列表。
    - 模型行提供「回传推理内容」开关：思考模式网关要求历史助手消息逐条携带推理内容时开启，缺失时补空串，仅对 OpenAI Chat Completions 生效。
+   - 模型行提供「关闭思考」下拉，只有两个选项：默认、DeepSeek、豆包。只有这两家的模型需要改，其余保持默认；对应 `config.toml` 的 `thinking_off_wire`。
 4. **扩展中心 (MCP & Skills)**：
    - 可视化查看已加载的 Model Context Protocol (MCP) 服务器列表、工具定义与启停状态。
    - 查看与探查用户级与工作区级 Skill 技能清单及其 `SKILL.md` 规范。

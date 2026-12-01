@@ -22,7 +22,7 @@ axon config path|env-path|validate|show|edit|set|get ...
 axon providers add|remove|test <NAME>       # add: --name --protocol --base-url --api-key-env [--wire-transport --websocket-url]
 axon models [--provider <name>] [--format text|json]
 axon auth status [--provider <name>]
-axon setup ...                    # 交互向导；模型级关闭思考写法：--thinking-off-wire protocol-default|thinking-type / --clear-thinking-off-wire
+axon setup ...                    # 交互向导；关闭思考：--thinking-off-wire protocol-default|thinking-type（DeepSeek、豆包用 thinking-type）/ --clear-thinking-off-wire
 axon setup voice [--front-model <model|none>] [--channel <name> [--rename-channel <new>] [--channel-enabled true|false] [--protocol volcengine-ark-multimodal|dashscope] [--base-url <url>] [--api-key-env <env>] [--api-key <secret>|--clear-api-key] [--channel-priority <n>] [--channel-weight <n>]] [--remove-channel <name>] [--model <name> [--id <id>] [--role asr|tts] [--speaker <voice>] [--rate <-50..100>] [--model-priority <n>] [--model-weight <n>]] [--remove-model <name>] [--reset] [--format text|json]    # 读写独立 [voice] 段与 .env 密钥（含前脑模型 [voice].front_model 与火山/百炼双向流式 ASR / TTS）
 axon skills [--summary]
 axon mcp list [--limit <n>] | get <SERVER_ID> | add --url <url> [--bearer-token-env-var <ENV>] [--working-dir <dir>] | remove <SERVER_ID> | login [--browser] [--scope <scope>] [--client-id <id>] [--resource <uri>] <SERVER_ID> | logout <SERVER_ID>

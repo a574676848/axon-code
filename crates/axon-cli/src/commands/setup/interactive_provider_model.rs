@@ -244,6 +244,9 @@ pub(super) fn edit_model_input(
                 |model| model.thinking_off_wire.as_str().to_owned(),
             )
         });
+        let thinking_off_wire_label = ThinkingOffWire::from_code(&thinking_off_wire)
+            .unwrap_or_default()
+            .label();
         let frame = ModelFrame {
             id: &model_id,
             name: &model_name,
@@ -254,7 +257,7 @@ pub(super) fn edit_model_input(
             supports_vision,
             supports_embedding,
             embedding_dimension,
-            thinking_off_wire: &thinking_off_wire,
+            thinking_off_wire: thinking_off_wire_label,
         };
         let choices = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "C"]
             .into_iter()
@@ -351,7 +354,7 @@ fn render_model_frame(frame: &ModelFrame<'_>, prompt: &str, focus: usize, select
             format!("[7] 是否支持视觉      {}", frame.supports_vision),
             format!("[8] 是否为 Embedding  {}", frame.supports_embedding),
             format!("[9] Embedding 维度    {}", frame.embedding_dimension),
-            format!("[10] 关闭思考写法     {}", frame.thinking_off_wire),
+            format!("[10] 关闭思考         {}", frame.thinking_off_wire),
             "[C] 清除可选项".to_owned(),
         ],
         focus,
@@ -537,23 +540,34 @@ fn set_embedding_dimension(input: &mut ModelInteractiveInput, value: usize) {
 }
 
 fn set_thinking_off_wire(input: &mut ModelInteractiveInput, value: &str) {
-    if let Some(thinking_off_wire) = prompt_optional_choice(
-        "关闭思考写法",
-        "DeepSeek 与火山方舟关闭思考要下发 thinking 字段，选 thinking_type；其余供应商保持按协议默认。",
-        ThinkingOffWire::VALUES,
-        Some(value),
-    ) {
-        input.thinking_off_wire = Some(thinking_off_wire);
-        input.clear_thinking_off_wire = false;
-        input.configure_model = true;
-    }
+    const DEFAULT_CHOICE: &str = "默认";
+    const VENDOR_CHOICE: &str = "DeepSeek、豆包";
+    let current = if ThinkingOffWire::from_code(value) == Some(ThinkingOffWire::ThinkingType) {
+        VENDOR_CHOICE
+    } else {
+        DEFAULT_CHOICE
+    };
+    let picked = prompt_choice(
+        "关闭思考",
+        "只有 DeepSeek 和豆包要改，其余保持默认。",
+        &[DEFAULT_CHOICE, VENDOR_CHOICE],
+        current,
+    );
+    let next = if picked == VENDOR_CHOICE {
+        ThinkingOffWire::ThinkingType
+    } else {
+        ThinkingOffWire::ProtocolDefault
+    };
+    input.thinking_off_wire = Some(next.as_str().to_owned());
+    input.clear_thinking_off_wire = false;
+    input.configure_model = true;
 }
 
 fn clear_model_field(input: &mut ModelInteractiveInput) {
     match prompt_choice(
         "清除模型字段",
         "选择要恢复默认值的可选项。",
-        &["推理强度", "最大输出 Token", "关闭思考写法"],
+        &["推理强度", "最大输出 Token", "关闭思考"],
         "推理强度",
     )
     .as_str()
@@ -566,7 +580,7 @@ fn clear_model_field(input: &mut ModelInteractiveInput) {
             input.max_output_tokens = None;
             input.clear_max_output_tokens = true;
         }
-        "关闭思考写法" => {
+        "关闭思考" => {
             input.thinking_off_wire = None;
             input.clear_thinking_off_wire = true;
             input.configure_model = true;

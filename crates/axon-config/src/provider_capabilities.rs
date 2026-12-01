@@ -43,12 +43,12 @@ impl ThinkingOffWire {
         }
     }
 
-    /// 终端（CLI 参数说明与 setup TUI 页）使用的中文名。
+    /// 界面与向导使用的口语名称：只说「什么时候要改」，不铺接口细节。
     #[must_use]
     pub const fn label(self) -> &'static str {
         match self {
-            Self::ProtocolDefault => "按协议默认",
-            Self::ThinkingType => "下发 thinking 关闭字段",
+            Self::ProtocolDefault => "默认",
+            Self::ThinkingType => "DeepSeek、豆包",
         }
     }
 }

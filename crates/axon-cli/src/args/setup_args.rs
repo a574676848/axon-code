@@ -45,12 +45,12 @@ impl SetupWireTransport {
     }
 }
 
-/// 关闭思考时向 Provider 下发的线上写法。
+/// 关闭思考的方式。
 #[derive(Debug, Clone, Copy, ValueEnum, PartialEq, Eq)]
 pub enum SetupThinkingOffWire {
-    /// 按协议默认：OpenAI 协议下发 none，Anthropic 协议不下发。
+    /// 默认方式，大多数模型用这个。
     ProtocolDefault,
-    /// 下发 thinking 关闭字段：DeepSeek 与火山方舟在 Chat Completions 与 Anthropic 端点上使用。
+    /// DeepSeek 和豆包专用：关闭思考要额外发一个开关。
     ThinkingType,
 }
 
@@ -94,10 +94,10 @@ pub struct SetupCommand {
     /// 模型显示名称；省略时使用模型 ID。
     #[arg(long)]
     pub model_name: Option<String>,
-    /// 关闭思考时的线上写法；DeepSeek 与火山方舟填 thinking-type。
+    /// 关闭思考的方式；只有 DeepSeek 和豆包需要改，其余不用填。
     #[arg(long, value_enum)]
     pub thinking_off_wire: Option<SetupThinkingOffWire>,
-    /// 清除模型的关闭思考写法，回到按协议默认。
+    /// 改回默认方式。
     #[arg(long, conflicts_with = "thinking_off_wire")]
     pub clear_thinking_off_wire: bool,
     /// 主 Axon 的推理强度；留空使用模型默认值。

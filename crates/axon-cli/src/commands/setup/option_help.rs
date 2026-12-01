@@ -138,12 +138,8 @@ pub(super) fn option_detail(context: &str, value: &str) -> Option<&'static str> 
         ("推理强度" | "agent.reasoning_effort", "max") => {
             Some("Anthropic 最大推理预算，仅在模型支持时使用")
         }
-        ("关闭思考写法", "protocol_default") => {
-            Some("按协议默认：OpenAI 协议下发 none，Anthropic 协议不下发思考参数")
-        }
-        ("关闭思考写法", "thinking_type") => {
-            Some("下发 thinking.type=disabled：DeepSeek 与火山方舟关闭思考的写法")
-        }
+        ("关闭思考", "默认") => Some("大多数模型用这个"),
+        ("关闭思考", "DeepSeek、豆包") => Some("这两家关闭思考要单独选"),
         _ => None,
     }
 }
