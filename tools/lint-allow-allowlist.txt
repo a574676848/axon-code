@@ -5,4 +5,3 @@
 # 新增条目必须写明无法在本轮消除的原因，脚本会拒绝没有理由的登记。
 #
 # 校验：python tools/check_no_lint_allows.py
-
