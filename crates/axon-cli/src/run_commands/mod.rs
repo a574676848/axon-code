@@ -230,7 +230,11 @@ pub(crate) fn run_cli_daemon_interaction(
                 Ok(prepared) => prepared,
                 Err(error) => return cli_error(error),
             };
-        prepared.interaction
+        let mut interaction = prepared.interaction;
+        // `--model` 与 `--reasoning-effort` 必须随 Interaction 下发：服务端只认记录上的
+        // 这两个字段，漏掉等于把命令行显式选择静默丢掉。
+        apply_explicit_turn_selection(&mut interaction, command);
+        interaction
     };
     run_daemon_interaction(
         interaction,
@@ -245,6 +249,32 @@ pub(crate) fn run_cli_daemon_interaction(
 }
 
 use run_thread_store::{mirror_session_started, prepare_run_session};
+
+/// 把本轮的显式模型与思考强度写进 Interaction。
+///
+/// 服务端只读 Interaction 上的 `model` / `reasoning_effort`，因此 CLI 参数必须在这里
+/// 落地；空白值按未指定处理，不覆盖已有字段。
+fn apply_explicit_turn_selection(
+    interaction: &mut axon_domain::InteractionRecord,
+    command: &RunCommand,
+) {
+    if let Some(model) = command
+        .model
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        interaction.model = Some(model.to_owned());
+    }
+    if let Some(effort) = command
+        .reasoning_effort
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        interaction.reasoning_effort = Some(effort.to_owned());
+    }
+}
 
 pub(crate) fn run_planned_invocation(cli: &AxonCli) -> CliRunResult {
     match plan_invocation(cli) {
