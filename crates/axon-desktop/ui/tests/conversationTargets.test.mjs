@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { targetOfSession } from '../src/conversation/targets.ts';
 import { sessionFactsOf } from '../src/conversation/sessionFacts.ts';
-import { sessionWriteGate } from '../src/sessionOpening.ts';
+import { sessionWriteGate, voiceCapabilityPending } from '../src/sessionOpening.ts';
 
 const lane = {
   workspaceId: 'ws-1',
@@ -88,4 +88,15 @@ test('写入口只认能力事实：未就绪不放开，只读与作答各按�
   assert.equal(primary.readOnly, false);
   assert.equal(primary.answerable, true);
   assert.equal(primary.canInterrupt, false);
+});
+
+test('语音能力事实：刚物化的待登记会话读到未登记仍算在途，已登记会话与只读会话不算', () => {
+  const unregistered = sessionWriteGate({ draft: false }, null, true);
+  assert.equal(voiceCapabilityPending(unregistered, true, true), true);
+  assert.equal(voiceCapabilityPending(unregistered, false, true), false);
+  const loading = sessionWriteGate({ draft: false }, null, false);
+  assert.equal(voiceCapabilityPending(loading, false, true), true);
+  assert.equal(voiceCapabilityPending(loading, false, false), false);
+  const fresh = sessionWriteGate({ draft: true }, null, false);
+  assert.equal(voiceCapabilityPending(fresh, false, true), false);
 });

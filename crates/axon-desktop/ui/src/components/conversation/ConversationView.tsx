@@ -8,7 +8,7 @@ import { useConversationObservations } from '../../conversation/useConversationO
 import { coverFace, showsHero, type StageFrame } from '../../conversation/stage';
 import { ConversationHeader } from './ConversationHeader';
 import { SessionOriginBar } from './SessionOriginBar';
-import { CAPABILITY_PENDING_PLACEHOLDER, READ_ONLY_PLACEHOLDER, UNREGISTERED_SESSION_PLACEHOLDER, sessionWriteGate, type SessionOriginBarState } from '../../sessionOpening';
+import { CAPABILITY_PENDING_PLACEHOLDER, READ_ONLY_PLACEHOLDER, UNREGISTERED_SESSION_PLACEHOLDER, sessionWriteGate, voiceCapabilityPending, type SessionOriginBarState } from '../../sessionOpening';
 import { ConversationHeaderActions } from './ConversationHeaderActions';
 import { useRuntimeFactsReport } from './useRuntimeFactsReport';
 import { goalSessionSelection } from '../../sessionOpening';
@@ -564,11 +564,11 @@ export const ConversationView: React.FC<ConversationViewProps> = ({
                     setFollowToken((value) => value + 1);
                     void conversation.attachVoiceTurn(interactionId, utterance, targetSessionId);
                   },
-                  capabilityPending:
-                    !gate.ready &&
-                    !gate.readOnly &&
-                    !gate.unregistered &&
-                    (workspace !== null || selection !== null),
+                  capabilityPending: voiceCapabilityPending(
+                    gate,
+                    selection?.pending === true,
+                    workspace !== null || selection !== null,
+                  ),
                 }}
                 enabled={gate.ready && !gate.readOnly && (workspace !== null || selection !== null)}
                 readOnly={gate.readOnly}

@@ -54,6 +54,21 @@ export function sessionWriteGate(
   };
 }
 
+/**
+ * 语音入口是否应把「输入坞暂不可用」视为能力事实尚在途中。
+ *
+ * 语音起手时刚物化的会话（`pending`）要等语音会话登记之后才会出现在服务端，
+ * 这一刻读到的「会话还没有登记」不是真的未登记，不得据此中止刚绑定的语音连接。
+ * 已登记过的会话读到未登记、以及只读会话，仍按真实不可用处理。
+ */
+export function voiceCapabilityPending(
+  gate: SessionWriteGate,
+  selectionPending: boolean,
+  hasTarget: boolean,
+): boolean {
+  return !gate.ready && !gate.readOnly && (!gate.unregistered || selectionPending) && hasTarget;
+}
+
 /** 目标执行会话的选择。 */
 export function goalSessionSelection(
   target: {
