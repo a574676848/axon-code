@@ -419,9 +419,7 @@ async fn run_session(
                             fail_ready(&mut ready, message);
                             break;
                         }
-                        if kind == "state"
-                            && value.get("state").and_then(serde_json::Value::as_str)
-                                == Some("listening")
+                        if is_listening_state_frame(&value)
                             && let Some(sender) = ready.take()
                         {
                             let _ = sender.send(Ok(()));

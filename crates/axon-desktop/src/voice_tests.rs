@@ -2,7 +2,8 @@
 
 use super::{
     audio_frame, build_request_with_token, cancel_frame, decode_downlink_audio,
-    playback_drained_frame, start_frame, stop_frame, tls_connector, update_utterance,
+    is_listening_state_frame, playback_drained_frame, start_frame, stop_frame, tls_connector,
+    update_utterance,
 };
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -120,4 +121,20 @@ fn websocket_request_sends_token_in_header_not_url_and_builds_tls_connector() {
         Some("Bearer secret-token-123")
     );
     assert!(tls_connector().is_ok(), "平台 TLS 连接器应可构造");
+}
+
+#[test]
+fn listening_state_frame_matches_phase_and_legacy_state_field() {
+    assert!(is_listening_state_frame(
+        &serde_json::json!({ "type": "state", "phase": "listening" })
+    ));
+    assert!(is_listening_state_frame(
+        &serde_json::json!({ "type": "state", "state": "listening" })
+    ));
+    assert!(!is_listening_state_frame(
+        &serde_json::json!({ "type": "state", "phase": "thinking" })
+    ));
+    assert!(!is_listening_state_frame(
+        &serde_json::json!({ "type": "ready", "phase": "listening" })
+    ));
 }

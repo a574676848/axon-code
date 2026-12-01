@@ -148,6 +148,16 @@ pub(super) fn closed_frame(reason: &str) -> serde_json::Value {
     serde_json::json!({ "type": "closed", "reason": reason })
 }
 
+/// 判定服务端下行 JSON 帧是否为 `listening` 就绪状态帧（兼容 `phase` 与历史 `state` 字段）。
+pub(super) fn is_listening_state_frame(value: &serde_json::Value) -> bool {
+    value.get("type").and_then(serde_json::Value::as_str) == Some("state")
+        && value
+            .get("phase")
+            .or_else(|| value.get("state"))
+            .and_then(serde_json::Value::as_str)
+            == Some("listening")
+}
+
 /// 单调纳秒时间戳，用作客户端会话标识。
 pub(super) fn now_nanos() -> u128 {
     SystemTime::now()
