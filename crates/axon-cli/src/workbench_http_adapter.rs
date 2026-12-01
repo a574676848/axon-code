@@ -201,7 +201,6 @@ impl WorkbenchHttpAdapter {
     }
 
     /// 注入答案入口应用服务。
-    #[allow(dead_code)]
     #[must_use]
     pub fn with_answer_service(
         mut self,

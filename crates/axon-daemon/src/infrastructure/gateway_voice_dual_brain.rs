@@ -39,7 +39,31 @@ pub(super) use helpers::{
     apply_turn_complete_plan, new_session_id, reject_reason, send_speaks,
     spawn_front_brain_prewarm, voice_envelope,
 };
-use tools::{ToolCallFeedback, execute_tool_call};
+use tools::{ToolCallContext, ToolCallFeedback, execute_tool_call};
+
+/// 前脑回合启动所需的借用集合与本次入参：socket 与 voice 分属不同字段，可同时可变借用。
+struct FrontTurnInput<'a> {
+    socket: &'a mut WebSocket,
+    state: &'a Arc<GatewayHttpState>,
+    voice: &'a mut VoiceTurn,
+    metrics: &'a Arc<VoiceMetrics>,
+    request: &'a StartRequest,
+    prompt_text: String,
+    timeline_user_text: String,
+    is_announcement: bool,
+}
+
+/// 前脑回合收尾所需的借用集合与本次结果。
+struct FrontTurnOutcome<'a> {
+    active: ActiveFrontTurn,
+    result: Result<FrontBrainTurnOutput, String>,
+    state: &'a Arc<GatewayHttpState>,
+    voice: &'a mut VoiceTurn,
+    worker: Option<&'a Arc<VoiceWorker>>,
+    metrics: &'a Arc<VoiceMetrics>,
+    request: Option<&'a StartRequest>,
+    connection_session_id: &'a str,
+}
 
 /// 主会话委派事件聚合通道容量。
 const HANDOFF_CHANNEL_CAPACITY: usize = 128;
@@ -264,31 +288,30 @@ impl DualBrainSession {
                 state_json(TurnPhase::Listening.as_str()),
             ];
         }
-        self.start_front_turn_inner(
+        self.start_front_turn_inner(FrontTurnInput {
             socket,
             state,
             voice,
             metrics,
             request,
-            content.to_owned(),
-            content.to_owned(),
-            false,
-        )
+            prompt_text: content.to_owned(),
+            timeline_user_text: content.to_owned(),
+            is_announcement: false,
+        })
         .await
     }
 
-    #[allow(clippy::too_many_arguments)]
-    async fn start_front_turn_inner(
-        &mut self,
-        socket: &mut WebSocket,
-        state: &Arc<GatewayHttpState>,
-        voice: &mut VoiceTurn,
-        metrics: &Arc<VoiceMetrics>,
-        request: &StartRequest,
-        prompt_text: String,
-        timeline_user_text: String,
-        is_announcement: bool,
-    ) -> Vec<String> {
+    async fn start_front_turn_inner(&mut self, input: FrontTurnInput<'_>) -> Vec<String> {
+        let FrontTurnInput {
+            socket,
+            state,
+            voice,
+            metrics,
+            request,
+            prompt_text,
+            timeline_user_text,
+            is_announcement,
+        } = input;
         if self.active_front.is_some() {
             self.cancel_front_and_settle(state);
         }
@@ -433,7 +456,7 @@ impl DualBrainSession {
                 if active.cancel.load(Ordering::Acquire) {
                     return Vec::new();
                 }
-                self.finish_front_turn(
+                self.finish_front_turn(FrontTurnOutcome {
                     active,
                     result,
                     state,
@@ -442,24 +465,23 @@ impl DualBrainSession {
                     metrics,
                     request,
                     connection_session_id,
-                )
+                })
                 .await
             }
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
-    async fn finish_front_turn(
-        &mut self,
-        active: ActiveFrontTurn,
-        result: Result<FrontBrainTurnOutput, String>,
-        state: &Arc<GatewayHttpState>,
-        voice: &mut VoiceTurn,
-        worker: Option<&Arc<VoiceWorker>>,
-        metrics: &Arc<VoiceMetrics>,
-        request: Option<&StartRequest>,
-        connection_session_id: &str,
-    ) -> Vec<String> {
+    async fn finish_front_turn(&mut self, outcome: FrontTurnOutcome<'_>) -> Vec<String> {
+        let FrontTurnOutcome {
+            active,
+            result,
+            state,
+            voice,
+            worker,
+            metrics,
+            request,
+            connection_session_id,
+        } = outcome;
         let mut extra_frames = Vec::new();
         let mut compacted_in_turn = false;
         let final_spoken = match result {
@@ -470,17 +492,17 @@ impl DualBrainSession {
                 let mut fallbacks = Vec::new();
                 if let Some(req) = request {
                     for call in output.tool_calls {
-                        match execute_tool_call(
-                            self,
+                        match execute_tool_call(ToolCallContext {
+                            dual: self,
                             call,
-                            active.epoch,
+                            epoch: active.epoch,
                             state,
                             metrics,
-                            req,
+                            request: req,
                             connection_session_id,
-                            &mut compacted_in_turn,
-                            &mut extra_frames,
-                        )
+                            compacted: &mut compacted_in_turn,
+                            out_frames: &mut extra_frames,
+                        })
                         .await
                         {
                             Some(ToolCallFeedback::MustSpeak(text)) => must_speak.push(text),
@@ -644,16 +666,16 @@ impl DualBrainSession {
             }
             break candidate;
         };
-        self.start_front_turn_inner(
+        self.start_front_turn_inner(FrontTurnInput {
             socket,
             state,
             voice,
             metrics,
             request,
-            announcement.into_prompt_text(),
-            "（委派进度播报）".to_owned(),
-            true,
-        )
+            prompt_text: announcement.into_prompt_text(),
+            timeline_user_text: "（委派进度播报）".to_owned(),
+            is_announcement: true,
+        })
         .await
     }
 }

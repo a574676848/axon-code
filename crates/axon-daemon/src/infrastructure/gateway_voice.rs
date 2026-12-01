@@ -34,8 +34,8 @@ use tokio::sync::mpsc as tokio_mpsc;
 #[path = "gateway_voice_helpers.rs"]
 mod helpers;
 use helpers::{
-    ActiveSessionGuard, close, encode_audio_frame_into, force_drain_cleanup, handle_final,
-    handle_turn_signal, reject, send_json, stop_subscription,
+    ActiveSessionGuard, FinalTurn, close, encode_audio_frame_into, force_drain_cleanup,
+    handle_final, handle_turn_signal, reject, send_json, stop_subscription,
 };
 
 /// 连续超限多久后断连（PROTOCOL §4.2 的 `backpressure` 条件）。
@@ -512,19 +512,19 @@ async fn serve_session(
                                 .await
                             } else if let Some(bound_sid) = dual.bound_session_id().cloned() {
                                 dual.record_fallback_if_configured(state, metrics);
-                                handle_final(
-                                    &mut socket,
+                                handle_final(FinalTurn {
+                                    socket: &mut socket,
                                     state,
-                                    &mut voice,
-                                    &mut subscription,
-                                    &turn_tx,
+                                    voice: &mut voice,
+                                    subscription: &mut subscription,
+                                    turn_tx: &turn_tx,
                                     metrics,
                                     request,
-                                    &bound_sid,
-                                    &connection_session_id,
+                                    bound_sid: &bound_sid,
+                                    connection_session_id: &connection_session_id,
                                     utterance_seq,
-                                    &text,
-                                )
+                                    text: &text,
+                                })
                                 .await
                             } else {
                                 voice.rejected();

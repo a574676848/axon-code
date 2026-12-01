@@ -21,18 +21,30 @@ pub(super) fn update_utterance(current: &Arc<AtomicU32>, final_seq: u64) {
     current.store(next, Ordering::Relaxed);
 }
 
+/// `start` 首帧的输入字段：与 PROTOCOL 2.1 一一对应。
+pub(super) struct StartFrameParams<'a> {
+    pub workspace_id: &'a str,
+    pub reply_destination: &'a str,
+    pub session_id: &'a str,
+    pub client_session_id: &'a str,
+    pub tts: bool,
+    pub submit: bool,
+    pub model: Option<&'a str>,
+    pub reasoning_effort: Option<&'a str>,
+}
+
 /// `start` 首帧：字段与 PROTOCOL 2.1 一一对应。
-#[allow(clippy::too_many_arguments)]
-pub(super) fn start_frame(
-    workspace_id: &str,
-    reply_destination: &str,
-    session_id: &str,
-    client_session_id: &str,
-    tts: bool,
-    submit: bool,
-    model: Option<&str>,
-    reasoning_effort: Option<&str>,
-) -> String {
+pub(super) fn start_frame(params: StartFrameParams<'_>) -> String {
+    let StartFrameParams {
+        workspace_id,
+        reply_destination,
+        session_id,
+        client_session_id,
+        tts,
+        submit,
+        model,
+        reasoning_effort,
+    } = params;
     let mut payload = serde_json::json!({
         "type": "start",
         "protocolVersion": 1,

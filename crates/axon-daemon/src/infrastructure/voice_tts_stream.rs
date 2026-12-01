@@ -194,13 +194,12 @@ impl TtsStreamHandle {
         self.out_queue.recv_timeout(timeout)
     }
 
-    /// 当前有界下行队列因满载而丢弃的块数（预留观测口径）。
-    #[allow(dead_code)]
-    pub(super) fn dropped_chunks(&self) -> u64 {
-        self.dropped_out.load(Ordering::Relaxed)
-    }
-
     fn shutdown_inner(&mut self) {
+        // 下行队列因满载丢弃的块数只在收口时落一次日志：这是判断背压是否影响播放的观测口径。
+        let dropped = self.dropped_out.swap(0, Ordering::Relaxed);
+        if dropped > 0 {
+            axon_logger::warning(&format!("语音下行队列满载丢弃 {dropped} 块音频"));
+        }
         self.signal_tx.send_modify(|signal| {
             signal.generation = signal.generation.wrapping_add(1);
             signal.shutdown = true;

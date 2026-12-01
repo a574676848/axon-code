@@ -52,13 +52,13 @@ impl QuestionView {
         }
     }
 
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub(crate) fn call_id(&self) -> &str {
         &self.call_id
     }
 
     /// 问题所属车道身份。
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub(crate) fn session_id(&self) -> &str {
         &self.session_id
     }
@@ -101,7 +101,7 @@ impl QuestionView {
             .is_some_and(|set| set.contains(label))
     }
 
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub(crate) fn deadline_at_ms(&self) -> i64 {
         self.deadline_at_ms
     }

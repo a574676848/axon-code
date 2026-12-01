@@ -42,6 +42,7 @@ mod runtime_store;
 pub use agent_continuation_store::{
     AgentContinuationAppendOutcome, AgentContinuationQuery, AgentContinuationRecord,
     AgentContinuationState, AgentContinuationStore, AgentContinuationStoreError,
+    PendingContinuation,
 };
 pub use agent_mailbox_store::{
     AgentMailboxAppendOutcome, AgentMailboxMessageKind, AgentMailboxMessageRecord,

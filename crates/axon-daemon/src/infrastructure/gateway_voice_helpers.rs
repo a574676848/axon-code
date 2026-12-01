@@ -38,21 +38,38 @@ impl Drop for ActiveSessionGuard {
     }
 }
 
+/// 定稿提交所需的借用集合与本次定稿入参。
+///
+/// socket / voice 与订阅、通道分属不同字段，打包后仍可同时可变借用。
+pub(super) struct FinalTurn<'a> {
+    pub socket: &'a mut WebSocket,
+    pub state: &'a Arc<GatewayHttpState>,
+    pub voice: &'a mut VoiceTurn,
+    pub subscription: &'a mut Option<Arc<AtomicBool>>,
+    pub turn_tx: &'a tokio_mpsc::Sender<TurnSignal>,
+    pub metrics: &'a Arc<VoiceMetrics>,
+    pub request: &'a StartRequest,
+    pub bound_sid: &'a DaemonSessionId,
+    pub connection_session_id: &'a str,
+    pub utterance_seq: u32,
+    pub text: &'a str,
+}
+
 /// 提交定稿并为成功的一轮分配 epoch；返回还需要下发的状态帧。
-#[allow(clippy::too_many_arguments)]
-pub(super) async fn handle_final(
-    socket: &mut WebSocket,
-    state: &Arc<GatewayHttpState>,
-    voice: &mut VoiceTurn,
-    subscription: &mut Option<Arc<AtomicBool>>,
-    turn_tx: &tokio_mpsc::Sender<TurnSignal>,
-    metrics: &Arc<VoiceMetrics>,
-    request: &StartRequest,
-    bound_sid: &DaemonSessionId,
-    connection_session_id: &str,
-    utterance_seq: u32,
-    text: &str,
-) -> Vec<String> {
+pub(super) async fn handle_final(turn: FinalTurn<'_>) -> Vec<String> {
+    let FinalTurn {
+        socket,
+        state,
+        voice,
+        subscription,
+        turn_tx,
+        metrics,
+        request,
+        bound_sid,
+        connection_session_id,
+        utterance_seq,
+        text,
+    } = turn;
     let content = text.trim();
     if content.is_empty() {
         voice.rejected();

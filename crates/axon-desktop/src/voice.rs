@@ -143,16 +143,16 @@ pub async fn voice_start(
     stop_current_session();
     let url = gateway::voice_websocket_url()?;
     let client_session_id = format!("desktop-{}", now_nanos());
-    let start = start_frame(
+    let start = start_frame(StartFrameParams {
         workspace_id,
         reply_destination,
         session_id,
-        &client_session_id,
-        tts.unwrap_or(false),
-        submit.unwrap_or(false),
-        model.as_deref(),
-        reasoning_effort.as_deref(),
-    );
+        client_session_id: &client_session_id,
+        tts: tts.unwrap_or(false),
+        submit: submit.unwrap_or(false),
+        model: model.as_deref(),
+        reasoning_effort: reasoning_effort.as_deref(),
+    });
     let generation = NEXT_SESSION_GEN.fetch_add(1, Ordering::Relaxed);
     let (audio_tx, audio_rx) = mpsc::channel(OUTBOUND_AUDIO_CAPACITY);
     let (control_tx, control_rx) = mpsc::unbounded_channel();
@@ -163,16 +163,16 @@ pub async fn voice_start(
         let mut slot = session_slot()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let task = tauri::async_runtime::spawn(run_session(
+        let task = tauri::async_runtime::spawn(run_session(VoiceSessionTask {
             app,
             url,
             start,
             audio_rx,
             control_rx,
-            ready_tx,
-            Arc::clone(&utterance_seq),
+            ready: ready_tx,
+            utterance_seq: Arc::clone(&utterance_seq),
             generation,
-        ));
+        }));
         *slot = Some(VoiceSession {
             generation,
             audio_tx,
@@ -310,18 +310,30 @@ fn forward_control(message: Message) -> Result<(), String> {
         .map_err(|_| "语音连接已断开".to_owned())
 }
 
-/// 连接、发送首帧并持续转发事件，直到连接结束。
-#[allow(clippy::too_many_arguments)]
-async fn run_session(
+/// 语音会话任务的启动部件：连接参数、双向通道与就绪信号在 spawn 时一次性移交。
+struct VoiceSessionTask {
     app: tauri::AppHandle,
     url: String,
     start: String,
     audio_rx: mpsc::Receiver<Message>,
-    mut control_rx: mpsc::UnboundedReceiver<Message>,
+    control_rx: mpsc::UnboundedReceiver<Message>,
     ready: oneshot::Sender<Result<(), String>>,
     utterance_seq: Arc<AtomicU32>,
     generation: u64,
-) {
+}
+
+/// 连接、发送首帧并持续转发事件，直到连接结束。
+async fn run_session(task: VoiceSessionTask) {
+    let VoiceSessionTask {
+        app,
+        url,
+        start,
+        audio_rx,
+        mut control_rx,
+        ready,
+        utterance_seq,
+        generation,
+    } = task;
     struct SessionSlotGuard(u64);
     impl Drop for SessionSlotGuard {
         fn drop(&mut self) {

@@ -27,18 +27,34 @@ pub(super) enum ToolCallFeedback {
     MustSpeak(String),
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(super) async fn execute_tool_call(
-    dual: &mut DualBrainSession,
-    call: FrontBrainToolCall,
-    epoch: u32,
-    state: &Arc<GatewayHttpState>,
-    metrics: &Arc<VoiceMetrics>,
-    request: &StartRequest,
-    connection_session_id: &str,
-    compacted: &mut bool,
-    out_frames: &mut Vec<String>,
-) -> Option<ToolCallFeedback> {
+/// 前脑工具调用的执行上下文：会话、调用入参、本轮结果缓冲与连接标识。
+///
+/// 各字段分属不同借用：`dual` 与 `compacted`、`out_frames` 互不重叠，
+/// 打包后仍可在函数内同时持有可变引用。
+pub(super) struct ToolCallContext<'a> {
+    pub dual: &'a mut DualBrainSession,
+    pub call: FrontBrainToolCall,
+    pub epoch: u32,
+    pub state: &'a Arc<GatewayHttpState>,
+    pub metrics: &'a Arc<VoiceMetrics>,
+    pub request: &'a StartRequest,
+    pub connection_session_id: &'a str,
+    pub compacted: &'a mut bool,
+    pub out_frames: &'a mut Vec<String>,
+}
+
+pub(super) async fn execute_tool_call(ctx: ToolCallContext<'_>) -> Option<ToolCallFeedback> {
+    let ToolCallContext {
+        dual,
+        call,
+        epoch,
+        state,
+        metrics,
+        request,
+        connection_session_id,
+        compacted,
+        out_frames,
+    } = ctx;
     let Some(bound_sid) = dual.bound_session_id.clone() else {
         return Some(ToolCallFeedback::MustSpeak(
             "当前语音会话未绑定主会话。".to_owned(),

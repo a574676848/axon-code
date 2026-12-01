@@ -1,6 +1,8 @@
 //! continuation 恢复装配单元测试（合同 §5.3.3）。
 
-use axon_session::{AgentContinuationRecord, AgentContinuationStore, SqliteRuntimeStore};
+use axon_session::{
+    AgentContinuationRecord, AgentContinuationStore, PendingContinuation, SqliteRuntimeStore,
+};
 
 use super::{
     ASSEMBLY_CONSUMER_PREFIX, ASSEMBLY_TRUNCATION_MARKER, ContinuationAssemblyReport,
@@ -8,19 +10,19 @@ use super::{
 };
 
 fn sample_continuation(id: &str, path: &str, summary: &str) -> AgentContinuationRecord {
-    AgentContinuationRecord::pending(
-        id,
-        format!("key-{id}"),
-        "session-1",
-        "session-1",
-        "child-1",
-        path,
-        "completed",
-        "子代理正常结束",
-        summary,
-        1_000,
-        100_000,
-    )
+    AgentContinuationRecord::pending(PendingContinuation {
+        continuation_id: id.to_owned(),
+        idempotency_key: format!("key-{id}"),
+        owner_id: "session-1".to_owned(),
+        parent_session_id: "session-1".to_owned(),
+        child_session_id: "child-1".to_owned(),
+        agent_path: path.to_owned(),
+        terminal_kind: "completed".to_owned(),
+        exit_reason: "子代理正常结束".to_owned(),
+        summary: summary.to_owned(),
+        created_at_ms: 1_000,
+        expires_at_ms: 100_000,
+    })
 }
 
 #[test]

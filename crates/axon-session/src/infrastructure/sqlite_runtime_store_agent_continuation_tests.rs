@@ -5,7 +5,7 @@ use super::SqliteRuntimeStore;
 use crate::ports::RuntimeStore;
 use crate::{
     AgentContinuationAppendOutcome, AgentContinuationQuery, AgentContinuationRecord,
-    AgentContinuationState, AgentContinuationStore,
+    AgentContinuationState, AgentContinuationStore, PendingContinuation,
 };
 
 const OWNER_ID: &str = "session-owner-1";
@@ -34,19 +34,19 @@ fn continuation_fixture() -> ContinuationFixture {
 }
 
 fn continuation(continuation_id: &str, key: &str) -> AgentContinuationRecord {
-    AgentContinuationRecord::pending(
-        continuation_id,
-        key,
-        OWNER_ID,
-        PARENT_SESSION_ID,
-        CHILD_SESSION_ID,
-        "/root/review",
-        "completed",
-        "子代理正常结束",
-        "审查完成：发现 2 处命名问题",
-        CREATED_AT_MS,
-        CREATED_AT_MS + RETENTION_MS,
-    )
+    AgentContinuationRecord::pending(PendingContinuation {
+        continuation_id: continuation_id.to_owned(),
+        idempotency_key: key.to_owned(),
+        owner_id: OWNER_ID.to_owned(),
+        parent_session_id: PARENT_SESSION_ID.to_owned(),
+        child_session_id: CHILD_SESSION_ID.to_owned(),
+        agent_path: "/root/review".to_owned(),
+        terminal_kind: "completed".to_owned(),
+        exit_reason: "子代理正常结束".to_owned(),
+        summary: "审查完成：发现 2 处命名问题".to_owned(),
+        created_at_ms: CREATED_AT_MS,
+        expires_at_ms: CREATED_AT_MS + RETENTION_MS,
+    })
     .with_job_ref("epoch-1:7")
     .with_execution_ref("execution-3")
     .with_artifact_path(ARTIFACT_PATH)

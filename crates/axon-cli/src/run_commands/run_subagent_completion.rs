@@ -14,8 +14,8 @@ use axon_agent_runtime::{
 };
 use axon_domain::{AxonError, AxonResult, DaemonSessionId};
 use axon_session::{
-    AgentContinuationQuery, AgentContinuationRecord, AgentContinuationStore, RuntimeStore,
-    SqliteRuntimeStore,
+    AgentContinuationQuery, AgentContinuationRecord, AgentContinuationStore, PendingContinuation,
+    RuntimeStore, SqliteRuntimeStore,
 };
 
 use super::{
@@ -352,22 +352,22 @@ impl RunSubagentCompletionSink {
         };
         let terminal_kind = continuation_terminal_kind(output.status);
         let now_ms = crate::tool_orchestrator::now_ms();
-        let mut record = AgentContinuationRecord::pending(
-            uuid::Uuid::new_v4().to_string(),
-            format!(
+        let mut record = AgentContinuationRecord::pending(PendingContinuation {
+            continuation_id: uuid::Uuid::new_v4().to_string(),
+            idempotency_key: format!(
                 "{CONTINUATION_KEY_PREFIX}:{}:{child_session_id}:{terminal_kind}",
                 sink.owner_id
             ),
-            sink.owner_id.clone(),
-            sink.parent_session_id.clone(),
+            owner_id: sink.owner_id.clone(),
+            parent_session_id: sink.parent_session_id.clone(),
             child_session_id,
-            input.task_path.as_str(),
-            terminal_kind,
-            continuation_exit_reason(output.status),
-            bounded_continuation_summary(&output.summary),
-            now_ms,
-            now_ms.saturating_add(millis_of(CONTINUATION_RETENTION)),
-        )
+            agent_path: input.task_path.as_str().to_owned(),
+            terminal_kind: terminal_kind.to_owned(),
+            exit_reason: continuation_exit_reason(output.status).to_owned(),
+            summary: bounded_continuation_summary(&output.summary),
+            created_at_ms: now_ms,
+            expires_at_ms: now_ms.saturating_add(millis_of(CONTINUATION_RETENTION)),
+        })
         .with_execution_ref(self.execution_lease.execution_id().get().to_string());
         if let Some(job_id) = self.job_id {
             record = record.with_job_ref(job_reference(job_id));

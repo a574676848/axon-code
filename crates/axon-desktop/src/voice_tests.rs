@@ -1,7 +1,7 @@
 //! 桌面端语音会话帧构造与编码单测（从 `voice.rs` 拆出）。
 
 use super::{
-    audio_frame, build_request_with_token, cancel_frame, decode_downlink_audio,
+    StartFrameParams, audio_frame, build_request_with_token, cancel_frame, decode_downlink_audio,
     is_listening_state_frame, playback_drained_frame, start_frame, stop_frame, tls_connector,
     update_utterance,
 };
@@ -10,16 +10,16 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 #[test]
 fn start_frame_carries_the_frozen_protocol_fields() {
-    let value: serde_json::Value = serde_json::from_str(&start_frame(
-        "workspace-a",
-        "desktop",
-        "01J8Z0000000000000000000AA",
-        "desktop-1",
-        true,
-        false,
-        None,
-        None,
-    ))
+    let value: serde_json::Value = serde_json::from_str(&start_frame(StartFrameParams {
+        workspace_id: "workspace-a",
+        reply_destination: "desktop",
+        session_id: "01J8Z0000000000000000000AA",
+        client_session_id: "desktop-1",
+        tts: true,
+        submit: false,
+        model: None,
+        reasoning_effort: None,
+    }))
     .expect("首帧应为合法 JSON");
     assert_eq!(value["type"], "start");
     assert_eq!(value["protocolVersion"], 1);
@@ -34,16 +34,16 @@ fn start_frame_carries_the_frozen_protocol_fields() {
     assert_eq!(value["submit"], false);
 
     // 对话入口显式声明提交与全双工模式：同一个首帧构造器覆盖两种模式。
-    let dialogue: serde_json::Value = serde_json::from_str(&start_frame(
-        "workspace-a",
-        "desktop",
-        "01J8Z0000000000000000000AB",
-        "desktop-2",
-        true,
-        true,
-        Some("gpt-5.4"),
-        Some("low"),
-    ))
+    let dialogue: serde_json::Value = serde_json::from_str(&start_frame(StartFrameParams {
+        workspace_id: "workspace-a",
+        reply_destination: "desktop",
+        session_id: "01J8Z0000000000000000000AB",
+        client_session_id: "desktop-2",
+        tts: true,
+        submit: true,
+        model: Some("gpt-5.4"),
+        reasoning_effort: Some("low"),
+    }))
     .expect("对话模式首帧");
     assert_eq!(dialogue["sessionId"], "01J8Z0000000000000000000AB");
     assert_eq!(dialogue["mode"], "full_duplex");

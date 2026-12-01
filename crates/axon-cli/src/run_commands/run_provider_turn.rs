@@ -82,16 +82,16 @@ impl CliProviderTurnRunner {
             .startup_snapshots
             .acquire(&self.config_path, Path::new(&request.cwd));
         // 该边界内的失败只会发生在注册与准备阶段，尚未发出 Provider 请求，可安全重试。
-        let run_result = execute_provider_command(
-            &self.config_path,
-            &request,
-            &command,
+        let run_result = execute_provider_command(ProviderCommandContext {
+            config_path: &self.config_path,
+            request: &request,
+            command: &command,
             startup_snapshot,
             sink,
-            &self.active_primary_turns,
-            self.user_question_port.clone(),
-            self.shell_job_wake.as_deref(),
-        )
+            active_primary_turns: &self.active_primary_turns,
+            user_question_port: self.user_question_port.clone(),
+            shell_job_wake: self.shell_job_wake.as_deref(),
+        })
         .map_err(TurnExecutionError::retryable)?;
         // Provider turn 已经执行，之后的收尾失败无法证明外部结果，必须进入 uncertain。
         let run_result = finalize_provider_run(run_result, &command, started_at_ms)
@@ -170,17 +170,32 @@ fn explicit_turn_reasoning_effort(transport_context: Option<&serde_json::Value>)
         .map(ToOwned::to_owned)
 }
 
-#[allow(clippy::too_many_arguments)]
-fn execute_provider_command(
-    config_path: &Path,
-    request: &ProviderTurnRequest,
-    command: &RunCommand,
+/// 单轮 Provider 命令执行所需的外部上下文。
+///
+/// 配置、请求、命令与启动快照由调用方持有，sink 与活跃回合注册表是借用，
+/// 问题端口与唤醒桥各自可选；打包只为把「一次执行的全部输入」收成一个契约。
+struct ProviderCommandContext<'a> {
+    config_path: &'a Path,
+    request: &'a ProviderTurnRequest,
+    command: &'a RunCommand,
     startup_snapshot: Option<Arc<RunStartupSnapshot>>,
-    sink: Option<&dyn TurnEventSink>,
-    active_primary_turns: &ActivePrimaryTurnRegistry,
+    sink: Option<&'a dyn TurnEventSink>,
+    active_primary_turns: &'a ActivePrimaryTurnRegistry,
     user_question_port: Option<Arc<dyn axon_agent_runtime::UserQuestionPort>>,
-    shell_job_wake: Option<&ShellJobWakeBridge>,
-) -> Result<CliRunResult, String> {
+    shell_job_wake: Option<&'a ShellJobWakeBridge>,
+}
+
+fn execute_provider_command(context: ProviderCommandContext<'_>) -> Result<CliRunResult, String> {
+    let ProviderCommandContext {
+        config_path,
+        request,
+        command,
+        startup_snapshot,
+        sink,
+        active_primary_turns,
+        user_question_port,
+        shell_job_wake,
+    } = context;
     let agent_identity = run_agent_identity(request);
     let steer_bridge = RunSteerBridge::default();
     // 本轮执行的取消令牌：注册进活跃主 turn，网关中断即置位它。

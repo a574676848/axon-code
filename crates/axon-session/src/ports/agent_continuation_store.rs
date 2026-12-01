@@ -109,35 +109,64 @@ pub struct AgentContinuationRecord {
     pub expires_at_ms: u64,
 }
 
+/// 「待装配」记录的必填字段：识别信息、终态描述与保留窗口。
+///
+/// 用结构体承载构造入参：十一个位置参数极易错位，字段名本身就是装配契约。
+#[derive(Debug, Clone)]
+pub struct PendingContinuation {
+    /// 续接记录标识。
+    pub continuation_id: String,
+    /// 幂等键。
+    pub idempotency_key: String,
+    /// 归属者标识。
+    pub owner_id: String,
+    /// 父会话标识。
+    pub parent_session_id: String,
+    /// 子会话标识。
+    pub child_session_id: String,
+    /// 子代理任务路径。
+    pub agent_path: String,
+    /// 终态类型。
+    pub terminal_kind: String,
+    /// 终态原因。
+    pub exit_reason: String,
+    /// 终态摘要。
+    pub summary: String,
+    /// 创建时刻。
+    pub created_at_ms: u64,
+    /// 失效时刻。
+    pub expires_at_ms: u64,
+}
+
 impl AgentContinuationRecord {
     /// 按「待装配」语义构造记录。
-    #[allow(clippy::too_many_arguments)]
     #[must_use]
-    pub fn pending(
-        continuation_id: impl Into<String>,
-        idempotency_key: impl Into<String>,
-        owner_id: impl Into<String>,
-        parent_session_id: impl Into<String>,
-        child_session_id: impl Into<String>,
-        agent_path: impl Into<String>,
-        terminal_kind: impl Into<String>,
-        exit_reason: impl Into<String>,
-        summary: impl Into<String>,
-        created_at_ms: u64,
-        expires_at_ms: u64,
-    ) -> Self {
+    pub fn pending(fields: PendingContinuation) -> Self {
+        let PendingContinuation {
+            continuation_id,
+            idempotency_key,
+            owner_id,
+            parent_session_id,
+            child_session_id,
+            agent_path,
+            terminal_kind,
+            exit_reason,
+            summary,
+            created_at_ms,
+            expires_at_ms,
+        } = fields;
         Self {
-            continuation_id: continuation_id.into(),
-            idempotency_key: idempotency_key.into(),
-            owner_id: owner_id.into(),
-            parent_session_id: parent_session_id.into(),
-            child_session_id: child_session_id.into(),
-            agent_path: agent_path.into(),
+            continuation_id,
+            idempotency_key,
+            owner_id,
+            parent_session_id,
+            child_session_id,
+            agent_path,
             job_ref: None,
             execution_ref: None,
-            terminal_kind: terminal_kind.into(),
-            exit_reason: exit_reason.into(),
-            summary: summary.into(),
+            terminal_kind,
+            exit_reason,
+            summary,
             artifact_path: None,
             token_input: None,
             token_output: None,

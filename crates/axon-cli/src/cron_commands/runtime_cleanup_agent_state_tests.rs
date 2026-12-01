@@ -5,7 +5,8 @@
 
 use axon_session::{
     AgentContinuationRecord, AgentContinuationStore, AgentMailboxMessageKind,
-    AgentMailboxMessageRecord, AgentMailboxStore, RuntimeStore, SqliteRuntimeStore,
+    AgentMailboxMessageRecord, AgentMailboxStore, PendingContinuation, RuntimeStore,
+    SqliteRuntimeStore,
 };
 
 use super::*;
@@ -40,19 +41,19 @@ fn message(message_id: &str, key: &str, expires_at_ms: u64) -> AgentMailboxMessa
 }
 
 fn continuation(continuation_id: &str, key: &str, expires_at_ms: u64) -> AgentContinuationRecord {
-    AgentContinuationRecord::pending(
-        continuation_id,
-        key,
-        OWNER_ID,
-        OWNER_ID,
-        "child-session",
-        "/root/review",
-        "completed",
-        "子代理正常结束",
-        "审查完成",
-        EXPIRED_AT_MS,
+    AgentContinuationRecord::pending(PendingContinuation {
+        continuation_id: continuation_id.to_owned(),
+        idempotency_key: key.to_owned(),
+        owner_id: OWNER_ID.to_owned(),
+        parent_session_id: OWNER_ID.to_owned(),
+        child_session_id: "child-session".to_owned(),
+        agent_path: "/root/review".to_owned(),
+        terminal_kind: "completed".to_owned(),
+        exit_reason: "子代理正常结束".to_owned(),
+        summary: "审查完成".to_owned(),
+        created_at_ms: EXPIRED_AT_MS,
         expires_at_ms,
-    )
+    })
 }
 
 #[test]
