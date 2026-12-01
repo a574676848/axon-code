@@ -203,7 +203,7 @@ export function voiceModelIdPlaceholder(protocol: string, role: string): string 
   }
   if (protocol === 'dashscope') {
     return role === 'asr'
-      ? '如 qwen-audio-3.1-asr-flash-filetrans'
+      ? '如 qwen-audio-3.1-asr-flash-streaming'
       : '如 qwen-audio-3.1-tts-plus';
   }
   return '产品 ID 或 Resource-Id';
@@ -212,10 +212,10 @@ export function voiceModelIdPlaceholder(protocol: string, role: string): string 
 /** 按供应商给出的音色占位提示（仅 TTS 使用）。 */
 export function voiceSpeakerPlaceholder(protocol: string): string {
   if (protocol === 'volcengine-ark-multimodal') {
-    return '如 zh_female_shuangkuaisisi_uranus_bigtts';
+    return '如 zh_female_cancan_uranus_bigtts 或 zh_female_shuangkuaisisi_uranus_bigtts';
   }
   if (protocol === 'dashscope') {
-    return '如 Cherry 或 longanlingxin_v3.1';
+    return '如 longanlingxin_v3.1 或 longanfengyue_v3.1';
   }
   return '官方音色 ID';
 }

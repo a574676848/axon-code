@@ -11,9 +11,11 @@ import {
   toVoiceModelInput,
   validateVoiceChannelDraft,
   voiceFrontModelOptions,
+  voiceModelIdPlaceholder,
   voiceProtocolOptions,
   voiceRoleBadge,
   voiceRoleOptions,
+  voiceSpeakerPlaceholder,
 } from '../src/components/settings/voiceOptions.ts';
 
 /*
@@ -220,4 +222,17 @@ test('多孤儿语音产品识别与一次性清理保留有效归属条目', ()
     cleaned.map((m) => m.name),
     ['valid-tts'],
   );
+});
+
+test('阿里百炼与火山引擎占位提示使用流式型号及当前有效音色标识', () => {
+  const dashAsr = voiceModelIdPlaceholder('dashscope', 'asr');
+  assert.ok(dashAsr.includes('qwen-audio-3.1-asr-flash-streaming'));
+  assert.ok(!dashAsr.includes('filetrans'));
+
+  const dashSpeaker = voiceSpeakerPlaceholder('dashscope');
+  assert.ok(dashSpeaker.includes('longanlingxin_v3.1'));
+  assert.ok(!dashSpeaker.includes('Cherry'));
+
+  const volcSpeaker = voiceSpeakerPlaceholder('volcengine-ark-multimodal');
+  assert.ok(volcSpeaker.includes('zh_female_cancan_uranus_bigtts'));
 });
