@@ -1,7 +1,7 @@
 import React from "react";
 import type { CronJob } from "../../types";
 import { AlertCircleIcon, ClockIcon, PlusIcon, SearchIcon } from "../../icons";
-import { Button, Input, SegmentedControl, type SegmentedOption } from "../ui/controls";
+import { Button, Input, SegmentedControl } from "../ui/controls";
 import {
   Chip,
   EmptyState,
@@ -13,18 +13,16 @@ import {
   Text,
 } from "../ui/surfaces";
 import { Pagination } from "../ui/pagination";
-import { formatMoment } from "../pageFormat";
 import { scheduleText } from "./schedule";
 import { jobState } from "./status";
+import {
+  JOB_FILTERS,
+  jobEmptyState,
+  jobMomentText,
+  type JobFilter,
+} from "./listFilters";
 
-/** 状态筛选：后端只认空串、active 与 paused 三档。 */
-export type JobFilter = "all" | "active" | "paused";
-
-const FILTERS: readonly SegmentedOption<JobFilter>[] = [
-  { value: "all", label: "全部" },
-  { value: "active", label: "运行中" },
-  { value: "paused", label: "已暂停" },
-];
+export type { JobFilter } from "./listFilters";
 
 const pageCount = (total: number, pageSize: number) =>
   Math.max(1, Math.ceil(total / pageSize));
@@ -62,7 +60,8 @@ export interface AutomationListProps {
   onFilterChange: (value: JobFilter) => void;
   onSelect: (jobId: string) => void;
   onCreate: () => void;
-  onClearFilters: () => void;
+  /** 切到「全部」：暂停或已结束页签为空时，给一条看全量的出口。 */
+  onShowAll: () => void;
   onPageChange: (page: number) => void;
 }
 
@@ -87,10 +86,11 @@ export const AutomationList: React.FC<AutomationListProps> = ({
   onFilterChange,
   onSelect,
   onCreate,
-  onClearFilters,
+  onShowAll,
   onPageChange,
 }) => {
-  const filtered = query.trim().length > 0 || filter !== "all";
+  const searching = query.trim().length > 0;
+  const empty = jobEmptyState(filter, searching);
   return (
     <Panel clip className={`flex min-h-0 flex-col ${className}`}>
       <div className="shrink-0 p-4 space-y-2.5">
@@ -104,7 +104,7 @@ export const AutomationList: React.FC<AutomationListProps> = ({
         />
         <SegmentedControl
           label="任务状态筛选"
-          options={FILTERS}
+          options={JOB_FILTERS}
           value={filter}
           onChange={onFilterChange}
         />
@@ -126,22 +126,26 @@ export const AutomationList: React.FC<AutomationListProps> = ({
           />
         ) : jobs.length === 0 ? (
           <EmptyState
-            icon={filtered ? <SearchIcon size={24} /> : <ClockIcon size={24} />}
-            title={filtered ? "没有匹配的任务" : "还没有自动化任务"}
-            description={
-              filtered
-                ? "换个关键词或状态筛选再看一次。"
-                : "新建一个任务，让它按计划自动运行；每次执行都会留下记录。"
-            }
+            icon={searching ? <SearchIcon size={24} /> : <ClockIcon size={24} />}
+            title={empty.title}
+            description={empty.description}
             action={
-              filtered ? (
-                <Button variant="outline" size="sm" onClick={onClearFilters}>
-                  清除筛选
-                </Button>
-              ) : (
+              empty.action === "create" ? (
                 <Button variant="primary" size="sm" onClick={onCreate}>
                   <PlusIcon size={14} />
                   新建任务
+                </Button>
+              ) : empty.action === "showAll" ? (
+                <Button variant="outline" size="sm" onClick={onShowAll}>
+                  查看全部任务
+                </Button>
+              ) : (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => onQueryChange("")}
+                >
+                  清除搜索
                 </Button>
               )
             }
@@ -166,9 +170,7 @@ export const AutomationList: React.FC<AutomationListProps> = ({
                       size="xs"
                       className="shrink-0 tabular-nums"
                     >
-                      {job.nextRunAtMs == null
-                        ? "未安排"
-                        : `下次 ${formatMoment(job.nextRunAtMs)}`}
+                      {jobMomentText(job)}
                     </Text>
                   </div>
                   <div className="mt-0.5 flex items-center gap-1.5 min-w-0">

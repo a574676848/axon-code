@@ -242,7 +242,9 @@ const DetailBody: React.FC<{
         </FormField>
         <FormField label="下次执行">
           <Text size="sm" className="tabular-nums">
-            {formatMoment(job.nextRunAtMs)}
+            {job.status === "completed"
+              ? "不再执行"
+              : formatMoment(job.nextRunAtMs)}
           </Text>
         </FormField>
         <FormField label="上次执行">

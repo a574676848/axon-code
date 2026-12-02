@@ -9,7 +9,7 @@ import type { StateDotState } from "../ui/surfaces";
 const STATUS_TEXT: Record<CronJob["status"], string> = {
   active: "运行中",
   paused: "已暂停",
-  completed: "已完成",
+  completed: "已结束",
   removed: "已移除",
 };
 
@@ -18,7 +18,7 @@ export const statusText = (status: CronJob["status"]): string => STATUS_TEXT[sta
 
 /**
  * 行首状态点：正在执行是转圈，上次失败是红点，暂停是琥珀，
- * 已启用与已完成是绿点（同样的健康终态色），其余（从未执行、已移除）是灰点。
+ * 已启用与已结束是绿点（同样的健康终态色），其余（从未执行、已移除）是灰点。
  */
 export function jobState(job: CronJob): StateDotState {
   if (job.running === true) return "ongoing";

@@ -23,6 +23,10 @@ import {
 } from "./automation/jobForm";
 import { AutomationList, type JobFilter } from "./automation/AutomationList";
 import {
+  DEFAULT_JOB_FILTER,
+  jobFilterStatus,
+} from "./automation/listFilters";
+import {
   emptySchedule,
   encodeSchedule,
   parseSchedule,
@@ -57,7 +61,7 @@ export const AutomationPage: React.FC<{
   const [historyLoading, setHistoryLoading] = React.useState(false);
   const [historyError, setHistoryError] = React.useState<string | null>(null);
   const [query, setQuery] = React.useState("");
-  const [filter, setFilter] = React.useState<JobFilter>("all");
+  const [filter, setFilter] = React.useState<JobFilter>(DEFAULT_JOB_FILTER);
   const [form, setForm] = React.useState<FormState>(EMPTY_FORM);
   const [scheduleForm, setScheduleForm] =
     React.useState<ScheduleForm>(emptySchedule());
@@ -81,7 +85,7 @@ export const AutomationPage: React.FC<{
         const result = await ipc.cronList(
           page,
           PAGE_SIZE,
-          filter === "all" ? "" : filter,
+          jobFilterStatus(filter),
           query.trim(),
         );
         if (request !== serial.current) return;
@@ -187,6 +191,10 @@ export const AutomationPage: React.FC<{
   };
 
   const create = () => {
+    // 新建的任务一定在「进行中」：在已暂停或已结束页签里点新建时先回到这一档，
+    // 否则保存成功后刷新仍是原页签，刚建好的任务不会出现在列表里。
+    setFilter(DEFAULT_JOB_FILTER);
+    setQuery("");
     setSelectedId(null);
     setForm(EMPTY_FORM);
     setScheduleForm(emptySchedule());
@@ -197,20 +205,25 @@ export const AutomationPage: React.FC<{
 
   const save = () =>
     void mutate(
-      () => {
+      async () => {
         const validation = scheduleError(scheduleForm);
-        if (validation) return Promise.reject(new Error(validation));
+        if (validation) throw new Error(validation);
         const wakeValidation = wakeError(form.wake);
-        if (wakeValidation) return Promise.reject(new Error(wakeValidation));
+        if (wakeValidation) throw new Error(wakeValidation);
         const next = { ...form, schedule: encodeSchedule(scheduleForm) };
-        return selected
-          ? ipc.cronUpdate(selected.jobId, {
-              ...requestFromForm(next),
-              replaceWake: true,
-              replaceWorkdir: true,
-              replaceScript: true,
-            })
-          : ipc.cronCreate(requestFromForm(next));
+        if (selected === null) return ipc.cronCreate(requestFromForm(next));
+        const updated = await ipc.cronUpdate(selected.jobId, {
+          ...requestFromForm(next),
+          replaceWake: true,
+          replaceWorkdir: true,
+          replaceScript: true,
+        });
+        // 网关的更新只写计划，不把已收口的任务放回调度队列：
+        // 已完成的任务被重新编辑，说明它要重新存在，这里补一次恢复。
+        if (selected.status === "completed") {
+          await ipc.cronResume(selected.jobId);
+        }
+        return updated;
       },
       () => setEditing(false),
     );
@@ -328,7 +341,7 @@ export const AutomationPage: React.FC<{
                 setShowConfig(false);
               }}
               onCreate={create}
-              onClearFilters={() => {
+              onShowAll={() => {
                 setQuery("");
                 setFilter("all");
               }}
