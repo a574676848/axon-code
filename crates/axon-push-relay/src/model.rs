@@ -8,8 +8,10 @@ use serde_json::Value;
 pub struct PushRelayConfig {
     /// HTTP 监听地址，例如 `0.0.0.0:8444` 或 `127.0.0.1:0`。
     pub bind_addr: String,
-    /// 可选客户端调用鉴权 Bearer 令牌；为空时不校验请求头。
+    /// 必填客户端调用鉴权 Bearer 令牌；仅当 `allow_unauthenticated = true` 时允许为空。
     pub auth_token: Option<String>,
+    /// 显式允许在无鉴权模式下启动（仅限本地测试或隔离内网；默认 `false`）。
+    pub allow_unauthenticated: bool,
     /// 单源 IP 每分钟最大推送请求数。
     pub max_requests_per_minute: usize,
     /// APNs 上游基础地址（默认 `https://api.push.apple.com`）。
@@ -31,6 +33,7 @@ impl Default for PushRelayConfig {
         Self {
             bind_addr: "0.0.0.0:8444".to_owned(),
             auth_token: None,
+            allow_unauthenticated: false,
             max_requests_per_minute: 120,
             apns_endpoint: "https://api.push.apple.com".to_owned(),
             apns_topic: "com.axoncraft.mobile".to_owned(),

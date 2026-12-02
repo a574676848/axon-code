@@ -165,14 +165,13 @@ impl GatewayPairingStore {
             issued_key_id: None,
         };
 
+        let _file_lock = acquire_pairing_lock(&self.path)?;
         let mut guard = self
             .inner
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         // 写前重载一次磁盘：CLI 与守护进程可能各自打开同一份文件，必须保留双方写入的未过期会话。
-        if let Ok(disk_records) = read_pairing_file(&self.path) {
-            *guard = disk_records;
-        }
+        *guard = read_pairing_file(&self.path)?;
         prune_records(&mut guard, now);
         enforce_pending_limit(&mut guard);
         guard.push(record);
@@ -213,6 +212,7 @@ impl GatewayPairingStore {
             .ok_or(GatewayPairingError::InvalidOrExpired)?;
         let secret = base64_decode(encoded_secret).ok_or(GatewayPairingError::InvalidOrExpired)?;
 
+        let _file_lock = acquire_pairing_lock(&self.path)?;
         let mut guard = self
             .inner
             .write()
@@ -244,15 +244,19 @@ impl GatewayPairingStore {
         }
 
         let key_label = resolve_issued_key_label(&record.label, device_name);
-        let origin = KeyOrigin::http(&format!("pairing:{id}"), peer);
-        let issued = key_store.create_as(&key_label, &origin)?;
-
+        // 先将一次性配对码标记为已消费并落盘，再签发普通 Key：防止签发成功后落盘失败导致配对码可被重放。
         if let Some(slot) = guard.get_mut(index) {
             slot.consumed_at_ms = Some(now);
-            slot.issued_key_id = Some(issued.id.clone());
         }
         prune_records(&mut guard, now);
         write_pairing_file(&self.path, &guard)?;
+
+        let origin = KeyOrigin::http(&format!("pairing:{id}"), peer);
+        let issued = key_store.create_as(&key_label, &origin)?;
+        if let Some(slot) = guard.iter_mut().find(|slot| slot.id == id) {
+            slot.issued_key_id = Some(issued.id.clone());
+            let _ = write_pairing_file(&self.path, &guard);
+        }
         Ok(issued)
     }
 }
@@ -291,6 +295,39 @@ fn enforce_pending_limit(records: &mut Vec<PairingRecord>) {
     }
 }
 
+struct PairingLockGuard {
+    file: File,
+}
+
+impl Drop for PairingLockGuard {
+    fn drop(&mut self) {
+        let _ = self.file.unlock();
+    }
+}
+
+fn acquire_pairing_lock(path: &Path) -> Result<PairingLockGuard, GatewayPairingError> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|error| {
+            GatewayPairingError::Storage(format!("{}：{error}", parent.display()))
+        })?;
+    }
+    let lock_path = path.with_extension("lock");
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .read(true)
+        .write(true)
+        .truncate(false)
+        .open(&lock_path)
+        .map_err(|error| {
+            GatewayPairingError::Storage(format!("{}：{error}", lock_path.display()))
+        })?;
+    enforce_private_permissions(&lock_path);
+    file.lock().map_err(|error| {
+        GatewayPairingError::Storage(format!("{}：{error}", lock_path.display()))
+    })?;
+    Ok(PairingLockGuard { file })
+}
+
 fn read_pairing_file(path: &Path) -> Result<Vec<PairingRecord>, GatewayPairingError> {
     if !path.exists() {
         return Ok(Vec::new());
@@ -323,11 +360,22 @@ fn write_pairing_file(path: &Path, records: &[PairingRecord]) -> Result<(), Gate
             GatewayPairingError::Storage(format!("{}：{error}", parent.display()))
         })?;
     }
-    let temp = path.with_extension("json.tmp");
-    write_private_file(&temp, &json)
-        .map_err(|error| GatewayPairingError::Storage(error.to_string()))?;
-    fs::rename(&temp, path)
-        .map_err(|error| GatewayPairingError::Storage(format!("{}：{error}", path.display())))?;
+    let temp = path.with_extension(format!(
+        "json.{}.{}.tmp",
+        std::process::id(),
+        uuid::Uuid::new_v4().simple()
+    ));
+    if let Err(error) = write_private_file(&temp, &json) {
+        let _ = fs::remove_file(&temp);
+        return Err(GatewayPairingError::Storage(error.to_string()));
+    }
+    if let Err(error) = fs::rename(&temp, path) {
+        let _ = fs::remove_file(&temp);
+        return Err(GatewayPairingError::Storage(format!(
+            "{}：{error}",
+            path.display()
+        )));
+    }
     enforce_private_permissions(path);
     Ok(())
 }

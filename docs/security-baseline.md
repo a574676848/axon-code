@@ -226,7 +226,8 @@ HTTP 入口已原生承载 `/gateway/v1/ws`，使桌面端与移动端在单端�
 ## 13. 移动端离线系统推送安全基线
 
 - **默认脱敏（`redacted`）**：`remote.push.default_privacy_mode` 默认取 `redacted`，只向系统推送通道发送事件状态提示与 `axon://session/...` 直达深链，不向 Apple/Google 推送平台或第三方回调暴露对话正文与问题原文；仅在显式设为 `summary` 时附带截断摘要。
-- **跨 Key 设备隔离与脱敏回显**：`/api/v1/mobile/push/*` 接受超管与普通 Key，普通 Key 仅能查看、更新、测试与注销自己名下登记的设备，越权访问其他 Key 设备一律返回 403；`GET /api/v1/mobile/push/devices` 与 `axon gateway push devices` 只返回脱敏预览与签名状态标记，绝不返回原始推送 Token 或 Webhook 密钥。
+- **跨 Key 设备隔离与脱敏回显**：`/api/v1/mobile/push/*` 接受超管与普通 Key，普通 Key 仅能查看、更新、测试与注销自己名下登记的设备，越权访问其他 Key 设备一律返回 403；设备名下 Key 被吊销后，后台自动跳过该设备推送；`GET /api/v1/mobile/push/devices` 与 `axon gateway push devices` 只返回脱敏预览与签名状态标记，绝不返回原始推送 Token 或 Webhook 密钥。
+- **回调 SSRF 与跳转防护**：`unifiedpush` 与 `webhook` 通道强制使用 `https://`（拒绝内嵌凭据、本机回环、私网、链路本地、CGNAT、ULA 与保留段 IP），禁用 HTTP 3xx 自动跳转并在投递前复核 DNS 解析结果，防止 SSRF 与 DNS 重绑定。
 - **Webhook HMAC-SHA256 签名**：登记 Webhook 通道并配置 `webhookSecret` 后，Daemon 对每条回调原始 JSON 请求体计算 HMAC-SHA256，并在请求头附带 `X-Axon-Signature-256: sha256=<hex>` 供接收端验签。
-- **无状态推送中继**：`axon-push-relay` 仅在内存中转发 APNs/FCM 请求并按源 IP 执行分钟级限流，支持可选 Bearer 鉴权，不建库也不落盘任何设备令牌与通知正文。
+- **无状态推送中继**：`axon-push-relay` 仅在内存中转发 APNs/FCM 请求，默认强制配置 Bearer 鉴权令牌（需显式 `--allow-unauthenticated` 才允许无鉴权启动），先按源 IP 执行分钟级限流再鉴权、限制请求体为 32 KiB 并禁用上游重定向，不建库也不落盘任何设备令牌与通知正文。
 

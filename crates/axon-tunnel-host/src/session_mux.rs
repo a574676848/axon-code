@@ -1,9 +1,9 @@
 //! 单条加密客户端会话的多路复用驱动（Relay 首连 + 并行 P2P 数据报升级）。
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use axon_tunnel_protocol::{
     FlowControlWindow, FrameKind, MuxFrame, PriorityScheduler, RelayControlMessage,
@@ -13,9 +13,13 @@ use axon_tunnel_protocol::{
 use tokio::sync::{mpsc, watch};
 use tokio::time::interval;
 
-use crate::local_proxy::{handle_http_stream, handle_websocket_stream};
+use crate::local_proxy::{HttpBodyChunk, handle_http_stream, handle_websocket_stream};
 use crate::p2p::bind_and_gather_candidates;
 use crate::status::TunnelHostStatusHandle;
+
+const MAX_CONCURRENT_STREAMS: usize = 128;
+const P2P_KEEPALIVE_INTERVAL: Duration = Duration::from_secs(15);
+const P2P_LIVENESS_TIMEOUT: Duration = Duration::from_secs(35);
 
 /// 来自 Relay 信令通道发往本会话控制循环的消息。
 pub(crate) enum SessionRelayInbound {
@@ -25,7 +29,7 @@ pub(crate) enum SessionRelayInbound {
 }
 
 enum ActiveStreamSink {
-    HttpBody(mpsc::Sender<Vec<u8>>),
+    HttpBody(mpsc::Sender<HttpBodyChunk>),
     WebSocket(mpsc::Sender<MuxFrame>),
 }
 
@@ -45,6 +49,7 @@ pub(crate) struct SessionRunnerParams {
 
 /// 发往共享 Relay WS 写任务的出站封包。
 pub(crate) enum RelayOutbound {
+    KeepalivePing,
     Control(RelayControlMessage),
     Ciphertext {
         session_id: String,
@@ -133,25 +138,37 @@ async fn drive_session_inner(
 
     let (mux_out_tx, mut mux_out_rx) = mpsc::channel::<MuxFrame>(256);
     let mut scheduler = PriorityScheduler::default();
+    let mut pending_send: HashMap<u32, VecDeque<MuxFrame>> = HashMap::new();
     let mut streams: HashMap<u32, ActiveStreamSink> = HashMap::new();
     let mut recv_windows: HashMap<u32, FlowControlWindow> = HashMap::new();
     let mut active_p2p_peer: Option<SocketAddr> = None;
-    let mut flush_tick = interval(Duration::from_millis(5));
+    let mut last_p2p_rx: Option<Instant> = None;
+    let mut p2p_keepalive = interval(P2P_KEEPALIVE_INTERVAL);
+    p2p_keepalive.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let mut udp_buf = [0_u8; 65_536];
 
     loop {
+        drain_pending_send(&mut scheduler, &mut pending_send);
         while let Some(frame) = scheduler.pop_next() {
+            if matches!(frame.kind, FrameKind::StreamClose | FrameKind::StreamReset)
+                && pending_send
+                    .get(&frame.stream_id)
+                    .is_none_or(VecDeque::is_empty)
+            {
+                scheduler.remove_stream(frame.stream_id);
+            }
             let encoded = frame.encode().map_err(|e| e.to_string())?;
-            if matches!(
-                frame.priority,
-                StreamPriority::Control | StreamPriority::Voice
-            ) && encoded.len() <= 1200
+            // 仅把高优先级实时语音 StreamData 走 UDP P2P，确保 StreamClose/Reset/WindowUpdate 与信令严格保序不丢失。
+            if frame.kind == FrameKind::StreamData
+                && frame.priority == StreamPriority::Voice
+                && encoded.len() <= 1200
                 && let (Some(sock), Some(peer)) = (udp_socket.as_ref(), active_p2p_peer)
             {
                 let dgram = dgram_tx
                     .seal_datagram(&encoded)
                     .map_err(|e| e.to_string())?;
                 if sock.send_to(&dgram, peer).await.is_ok() {
+                    drain_pending_send(&mut scheduler, &mut pending_send);
                     continue;
                 }
             }
@@ -173,22 +190,37 @@ async fn drive_session_inner(
             {
                 return Ok(());
             }
+            drain_pending_send(&mut scheduler, &mut pending_send);
         }
 
         tokio::select! {
             _ = params.shutdown.changed() => return Ok(()),
-            _ = flush_tick.tick() => {}
+            _ = p2p_keepalive.tick(), if active_p2p_peer.is_some() => {
+                if let Some(last) = last_p2p_rx
+                    && last.elapsed() > P2P_LIVENESS_TIMEOUT
+                {
+                    active_p2p_peer = None;
+                    last_p2p_rx = None;
+                    if *p2p_counted {
+                        *p2p_counted = false;
+                        params.status.adjust_p2p_sessions(-1);
+                    }
+                } else if let (Some(sock), Some(peer)) = (udp_socket.as_ref(), active_p2p_peer) {
+                    send_p2p_keepalive(sock, &mut dgram_tx, peer, &params.session_id).await;
+                }
+            }
             out_frame = mux_out_rx.recv() => {
                 match out_frame {
                     Some(frame) => {
                         if matches!(frame.kind, FrameKind::StreamClose | FrameKind::StreamReset) {
                             streams.remove(&frame.stream_id);
                             recv_windows.remove(&frame.stream_id);
-                            scheduler.remove_stream(frame.stream_id);
+                            if frame.kind == FrameKind::StreamReset {
+                                pending_send.remove(&frame.stream_id);
+                                scheduler.remove_stream(frame.stream_id);
+                            }
                         }
-                        if let Err(error) = scheduler.enqueue(frame) {
-                            axon_logger::warning(&format!("[tunnel-host] 出站调度背压：{error}"));
-                        }
+                        enqueue_or_buffer(&mut scheduler, &mut pending_send, frame);
                     }
                     None => return Ok(()),
                 }
@@ -206,9 +238,10 @@ async fn drive_session_inner(
                             params.local_http_addr,
                             &mux_out_tx,
                             &mut scheduler,
+                            &mut pending_send,
                             &mut streams,
                             &mut recv_windows,
-                        ).await;
+                        );
                     }
                     Some(SessionRelayInbound::IceCandidates(candidates)) => {
                         if let Some(sock) = udp_socket.as_ref() {
@@ -233,6 +266,7 @@ async fn drive_session_inner(
                         params.status.adjust_p2p_sessions(1);
                     }
                     active_p2p_peer = Some(peer);
+                    last_p2p_rx = Some(Instant::now());
                     if mux.kind == FrameKind::PathSwitch {
                         let ack = MuxFrame {
                             kind: FrameKind::PathAck,
@@ -247,19 +281,82 @@ async fn drive_session_inner(
                         {
                             let _ = sock.send_to(&dgram, peer).await;
                         }
-                    } else {
+                    } else if mux.kind == FrameKind::StreamData && mux.priority == StreamPriority::Voice {
                         dispatch_inbound_mux(
                             mux,
                             params.local_http_addr,
                             &mux_out_tx,
                             &mut scheduler,
+                            &mut pending_send,
                             &mut streams,
                             &mut recv_windows,
-                        ).await;
+                        );
                     }
                 }
             }
         }
+    }
+}
+
+fn enqueue_or_buffer(
+    scheduler: &mut PriorityScheduler,
+    pending: &mut HashMap<u32, VecDeque<MuxFrame>>,
+    frame: MuxFrame,
+) {
+    let stream_id = frame.stream_id;
+    let has_pending = pending.get(&stream_id).is_some_and(|q| !q.is_empty());
+    if frame.priority != StreamPriority::Control && has_pending {
+        pending.entry(stream_id).or_default().push_back(frame);
+        return;
+    }
+    if scheduler.enqueue(frame.clone()).is_err() {
+        if frame.priority != StreamPriority::Control {
+            pending.entry(stream_id).or_default().push_back(frame);
+        } else {
+            axon_logger::warning("[tunnel-host] 控制队列达到背压上限，已丢弃冗余控制帧");
+        }
+    }
+}
+
+fn drain_pending_send(
+    scheduler: &mut PriorityScheduler,
+    pending: &mut HashMap<u32, VecDeque<MuxFrame>>,
+) {
+    let mut keys: Vec<u32> = pending.keys().copied().collect();
+    keys.sort_unstable();
+    for stream_id in keys {
+        let Some(queue) = pending.get_mut(&stream_id) else {
+            continue;
+        };
+        while let Some(front) = queue.pop_front() {
+            if scheduler.enqueue(front.clone()).is_err() {
+                queue.push_front(front);
+                break;
+            }
+        }
+        if queue.is_empty() {
+            pending.remove(&stream_id);
+        }
+    }
+}
+
+async fn send_p2p_keepalive(
+    sock: &tokio::net::UdpSocket,
+    dgram_tx: &mut axon_tunnel_protocol::DatagramCipherState,
+    peer: SocketAddr,
+    session_id: &str,
+) {
+    let probe = MuxFrame {
+        kind: FrameKind::PathSwitch,
+        priority: StreamPriority::Control,
+        flags: 0,
+        stream_id: 0,
+        payload: session_id.as_bytes().to_vec(),
+    };
+    if let Ok(encoded) = probe.encode()
+        && let Ok(dgram) = dgram_tx.seal_datagram(&encoded)
+    {
+        let _ = sock.send_to(&dgram, peer).await;
     }
 }
 
@@ -289,11 +386,12 @@ async fn send_p2p_probes(
     }
 }
 
-async fn dispatch_inbound_mux(
+fn dispatch_inbound_mux(
     frame: MuxFrame,
     local_addr: SocketAddr,
     mux_out_tx: &mpsc::Sender<MuxFrame>,
     scheduler: &mut PriorityScheduler,
+    pending_send: &mut HashMap<u32, VecDeque<MuxFrame>>,
     streams: &mut HashMap<u32, ActiveStreamSink>,
     recv_windows: &mut HashMap<u32, FlowControlWindow>,
 ) {
@@ -310,9 +408,20 @@ async fn dispatch_inbound_mux(
         FrameKind::WindowUpdate => {
             if let Ok(delta) = frame.parse_window_update() {
                 scheduler.credit_stream(frame.stream_id, delta);
+                drain_pending_send(scheduler, pending_send);
             }
         }
         FrameKind::OpenStream => {
+            if streams.len() >= MAX_CONCURRENT_STREAMS || streams.contains_key(&frame.stream_id) {
+                let _ = scheduler.enqueue(MuxFrame {
+                    kind: FrameKind::StreamReset,
+                    priority: StreamPriority::Control,
+                    flags: 0,
+                    stream_id: frame.stream_id,
+                    payload: Vec::new(),
+                });
+                return;
+            }
             let Ok(req) = serde_json::from_slice::<StreamOpenRequest>(&frame.payload) else {
                 let _ = scheduler.enqueue(MuxFrame {
                     kind: FrameKind::StreamReset,
@@ -327,7 +436,7 @@ async fn dispatch_inbound_mux(
             recv_windows.insert(frame.stream_id, FlowControlWindow::default());
             match req.kind {
                 StreamKind::Http => {
-                    let (body_tx, body_rx) = mpsc::channel(64);
+                    let (body_tx, body_rx) = mpsc::channel(256);
                     streams.insert(frame.stream_id, ActiveStreamSink::HttpBody(body_tx));
                     let out = mux_out_tx.clone();
                     tokio::spawn(async move {
@@ -335,7 +444,7 @@ async fn dispatch_inbound_mux(
                     });
                 }
                 StreamKind::WebSocket | StreamKind::Voice => {
-                    let (ws_tx, ws_rx) = mpsc::channel(64);
+                    let (ws_tx, ws_rx) = mpsc::channel(256);
                     streams.insert(frame.stream_id, ActiveStreamSink::WebSocket(ws_tx));
                     let out = mux_out_tx.clone();
                     tokio::spawn(async move {
@@ -347,15 +456,31 @@ async fn dispatch_inbound_mux(
         FrameKind::StreamData => {
             let stream_id = frame.stream_id;
             let payload_len = frame.payload.len();
-            if let Some(sink) = streams.get(&stream_id) {
+            let send_ok = if let Some(sink) = streams.get(&stream_id) {
                 match sink {
                     ActiveStreamSink::HttpBody(tx) => {
-                        let _ = tx.send(frame.payload).await;
+                        tx.try_send(HttpBodyChunk::Data(frame.payload)).is_ok()
                     }
-                    ActiveStreamSink::WebSocket(tx) => {
-                        let _ = tx.send(frame).await;
-                    }
+                    ActiveStreamSink::WebSocket(tx) => tx.try_send(frame).is_ok(),
                 }
+            } else {
+                true
+            };
+            if !send_ok {
+                if let Some(ActiveStreamSink::HttpBody(tx)) = streams.remove(&stream_id) {
+                    let _ = tx.try_send(HttpBodyChunk::Reset);
+                }
+                recv_windows.remove(&stream_id);
+                pending_send.remove(&stream_id);
+                scheduler.remove_stream(stream_id);
+                let _ = scheduler.enqueue(MuxFrame {
+                    kind: FrameKind::StreamReset,
+                    priority: StreamPriority::Control,
+                    flags: 0,
+                    stream_id,
+                    payload: Vec::new(),
+                });
+                return;
             }
             if let Some(win) = recv_windows.get_mut(&stream_id)
                 && let Some(delta) = win.record_recv_consumed(payload_len)
@@ -367,17 +492,22 @@ async fn dispatch_inbound_mux(
             let stream_id = frame.stream_id;
             if let Some(sink) = streams.remove(&stream_id) {
                 match sink {
-                    ActiveStreamSink::HttpBody(tx) => drop(tx),
+                    ActiveStreamSink::HttpBody(tx) => {
+                        let _ = tx.try_send(HttpBodyChunk::Eof);
+                    }
                     ActiveStreamSink::WebSocket(tx) => {
-                        let _ = tx.send(frame).await;
+                        let _ = tx.try_send(frame);
                     }
                 }
             }
             recv_windows.remove(&stream_id);
         }
         FrameKind::StreamReset => {
-            streams.remove(&frame.stream_id);
+            if let Some(ActiveStreamSink::HttpBody(tx)) = streams.remove(&frame.stream_id) {
+                let _ = tx.try_send(HttpBodyChunk::Reset);
+            }
             recv_windows.remove(&frame.stream_id);
+            pending_send.remove(&frame.stream_id);
             scheduler.remove_stream(frame.stream_id);
         }
         FrameKind::Pong | FrameKind::PathSwitch | FrameKind::PathAck => {}

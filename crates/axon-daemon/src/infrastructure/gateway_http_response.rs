@@ -140,6 +140,27 @@ pub(super) fn declared_length(headers: &HeaderMap) -> Option<usize> {
         .and_then(|value| value.trim().parse::<usize>().ok())
 }
 
+/// 判断请求头是否可能携带未读正文（非零或无法解析的 Content-Length，或声明了分块传输）。
+pub(super) fn request_may_have_body(headers: &HeaderMap) -> bool {
+    headers.get(header::CONTENT_LENGTH).is_some_and(|value| {
+        value
+            .to_str()
+            .ok()
+            .and_then(|raw| raw.trim().parse::<usize>().ok())
+            != Some(0)
+    }) || chunked_transfer(headers)
+}
+
+/// 在未消费请求体即提前返回响应时关闭连接，避免 keep-alive 复用读到对端仍在发送的正文或触发连接重置。
+pub(super) fn close_if_unread_body(mut response: Response, may_have_body: bool) -> Response {
+    if may_have_body {
+        response
+            .headers_mut()
+            .insert(header::CONNECTION, HeaderValue::from_static("close"));
+    }
+    response
+}
+
 /// 是否声明了分块传输。
 ///
 /// `Transfer-Encoding` 允许列表形态（`gzip, chunked`），因此逐项比对并忽略大小写；

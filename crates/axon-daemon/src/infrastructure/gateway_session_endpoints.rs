@@ -19,11 +19,12 @@ use axum::response::Response;
 use serde::Deserialize;
 
 use super::super::gateway_http_response::{
-    chunked_transfer, declared_length, from_extension, json_ok, media_type, request_head_bytes,
+    chunked_transfer, close_if_unread_body, declared_length, from_extension, json_ok, media_type,
+    request_head_bytes, request_may_have_body,
 };
 use super::super::gateway_route_limits::{BodyAdmission, admit_body, body_limit};
 use super::super::{BlockingClass, GatewayHttpResponse, GatewayHttpState, MAX_HEADER_BYTES};
-use super::{identify_route, json_error, run_blocking};
+use super::{identify_route_async, json_error, run_blocking};
 use crate::infrastructure::gateway_kernel::GatewayKernelError;
 
 /// 会话不存在时的错误码：与扩展路由族共用同一套统一错误模型。
@@ -85,29 +86,32 @@ async fn serve<F>(
 where
     F: FnOnce(&GatewayHttpState, &[u8]) -> Response + Send + 'static,
 {
+    let may_have_body = request_may_have_body(request.headers());
     let permit = match state.context.try_acquire_connection() {
         Ok(permit) => permit,
         Err(GatewayKernelError::ConnectionLimitReached(_)) => {
-            return json_error(429, "gateway_busy");
+            return close_if_unread_body(json_error(429, "gateway_busy"), may_have_body);
         }
-        Err(_) => return json_error(503, "gateway_unavailable"),
+        Err(_) => {
+            return close_if_unread_body(json_error(503, "gateway_unavailable"), may_have_body);
+        }
     };
     let (parts, body) = request.into_parts();
     if request_head_bytes(&parts.method, &parts.uri, &parts.headers) > MAX_HEADER_BYTES {
-        return json_error(431, "headers_too_large");
+        return close_if_unread_body(json_error(431, "headers_too_large"), may_have_body);
     }
     // 命中了路径但方法不对：与既有路由族同口径，按 405 拒绝。
     if parts.method != method {
-        return json_error(405, "method_not_allowed");
+        return close_if_unread_body(json_error(405, "method_not_allowed"), may_have_body);
     }
     // 身份解析与 `/api/v1/*` 扩展路由族共用同一份规则，管理面通道限制同样生效。
-    if let Err(response) = identify_route(&state, &parts.headers, &parts.uri) {
-        return response;
+    if let Err(response) = identify_route_async(&state, &parts.headers, &parts.uri).await {
+        return close_if_unread_body(response, may_have_body);
     }
     if method == Method::POST
         && !media_type(&parts.headers).eq_ignore_ascii_case("application/json")
     {
-        return json_error(415, "content_type_required");
+        return close_if_unread_body(json_error(415, "content_type_required"), may_have_body);
     }
     let limit = match admit_body(
         body_limit(method.as_str(), parts.uri.path()),
@@ -115,12 +119,16 @@ where
         chunked_transfer(&parts.headers),
     ) {
         BodyAdmission::Allowed(limit) => limit,
-        BodyAdmission::TooLarge => return json_error(413, "body_too_large"),
-        BodyAdmission::LengthRequired => return json_error(411, "content_length_required"),
+        BodyAdmission::TooLarge => {
+            return close_if_unread_body(json_error(413, "body_too_large"), may_have_body);
+        }
+        BodyAdmission::LengthRequired => {
+            return close_if_unread_body(json_error(411, "content_length_required"), may_have_body);
+        }
     };
     let body = match axum::body::to_bytes(body, limit).await {
         Ok(body) => body,
-        Err(_) => return json_error(413, "body_too_large"),
+        Err(_) => return close_if_unread_body(json_error(413, "body_too_large"), true),
     };
     let job_state = Arc::clone(&state);
     // 读数（live、context-snapshot）走只读池，收口走提交池：读数再多也不占提交名额。

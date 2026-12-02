@@ -245,6 +245,7 @@ impl EventStreamBridge {
             return 0;
         };
         let before = subscribers.len();
+        let mut active_matching = 0_usize;
         subscribers.retain_mut(|subscriber| {
             // 会话级订阅者收该会话的每条事件；按 Interaction 订阅的只收自己那一条。
             let matches = match subscriber.interaction_id.as_ref() {
@@ -256,21 +257,25 @@ impl EventStreamBridge {
             }
             self.telemetry.record_match();
             if subscriber.reset_pending() {
+                active_matching += 1;
                 return true;
             }
             if let Some(previous) = subscriber.last_cursor.as_ref() {
                 if previous.generation != cursor.generation {
                     subscriber.request_reset(STREAM_RESET_REASON_GENERATION_CHANGE);
                     self.telemetry.record_generation_prune();
+                    active_matching += 1;
                     return true;
                 }
                 if cursor.sequence == previous.sequence {
                     // replay/live 交叠时同一 durable cursor 只做去重，不应触发乱序恢复。
+                    active_matching += 1;
                     return true;
                 }
                 if !cursor.advances_from(previous) {
                     subscriber.request_reset(STREAM_RESET_REASON_PUBLISH_ORDER);
                     self.telemetry.record_generation_prune();
+                    active_matching += 1;
                     return true;
                 }
             }
@@ -283,11 +288,13 @@ impl EventStreamBridge {
                 Ok(()) => {
                     subscriber.last_cursor = Some(cursor.clone());
                     self.telemetry.record_delivered();
+                    active_matching += 1;
                     true
                 }
                 Err(TrySendError::Full(_)) => {
                     subscriber.request_reset(STREAM_RESET_REASON_SUBSCRIBER_LAG);
                     self.telemetry.record_mailbox_full_prune();
+                    active_matching += 1;
                     true
                 }
                 Err(TrySendError::Disconnected(_)) => {
@@ -298,13 +305,12 @@ impl EventStreamBridge {
         });
         let removed = before.saturating_sub(subscribers.len());
         self.telemetry.record_subscribers_removed(removed);
-        let remaining = subscribers.len();
-        let session_is_empty = remaining == 0;
+        let session_is_empty = subscribers.is_empty();
         registry.total = registry.total.saturating_sub(removed);
         if session_is_empty {
             registry.by_session.remove(&event.session_id);
         }
-        remaining
+        active_matching
     }
 
     /// 投递一条瞬态实时帧。

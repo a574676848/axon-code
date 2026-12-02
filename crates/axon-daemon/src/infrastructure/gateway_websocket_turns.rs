@@ -72,8 +72,27 @@ pub(super) async fn handle_subscribe(
     let shutdown = Arc::new(AtomicBool::new(false));
     let thread_shutdown = Arc::clone(&shutdown);
     let tag = subscribe_id.to_owned();
-    let thread =
-        std::thread::spawn(move || forward_events(&tag, stream, thread_sender, thread_shutdown));
+    let thread = match std::thread::Builder::new()
+        .name(format!(
+            "axon-ws-turns-{}",
+            subscribe_id.chars().take(24).collect::<String>()
+        ))
+        .spawn(move || forward_events(&tag, stream, thread_sender, thread_shutdown))
+    {
+        Ok(thread) => thread,
+        Err(error) => {
+            axon_logger::warning(&format!(
+                "[gateway-ws] 启动轮次头转发线程失败 id={subscribe_id} 原因={error}"
+            ));
+            socket
+                .send_text(subscription_error_json(
+                    "subscription_rejected",
+                    Some(subscribe_id),
+                ))
+                .await?;
+            return Ok(true);
+        }
+    };
     subscriptions.insert(
         subscribe_id.to_owned(),
         SubscriptionEntry {

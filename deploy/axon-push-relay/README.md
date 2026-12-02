@@ -17,7 +17,7 @@ docker compose -f deploy/axon-push-relay/docker-compose.yml up -d --build
 ## 接口说明
 
 - `GET /health`：返回中继健康状态以及 APNs / FCM 凭据是否已加载。
-- `POST /push/v1/send`：校验可选 Bearer 鉴权后将推送消息无状态转发给 APNs（`/3/device/<token>`）或 FCM HTTP v1（`/v1/projects/<project>/messages:send`）。
+- `POST /push/v1/send`：先按源 IP 限流再校验 Bearer 鉴权令牌（默认强制从 `AXON_PUSH_RELAY_TOKEN` 加载，仅限本机隔离测试可通过 `--allow-unauthenticated` 显式放开），随后将推送消息无状态转发给 APNs（`/3/device/<token>`）或 FCM HTTP v1（`/v1/projects/<project>/messages:send`）。
 
 ## 本机 Daemon 对接
 

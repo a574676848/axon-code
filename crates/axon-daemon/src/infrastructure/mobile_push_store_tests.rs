@@ -111,3 +111,55 @@ fn enforces_max_device_cap_and_endpoint_validation() {
         .unwrap_err();
     assert!(matches!(overflow, MobilePushStoreError::LimitExceeded(_)));
 }
+
+#[test]
+fn rejects_ssrf_and_control_chars_and_masks_urls_without_query_leak() {
+    let dir = TempDir::new().unwrap();
+    let store = MobilePushStore::open(dir.path()).unwrap();
+
+    for bad_endpoint in [
+        "http://127.0.0.1:8080/hook",
+        "https://169.254.169.254/latest/meta-data",
+        "https://localhost/hook",
+    ] {
+        let err = store
+            .register(
+                RegisterMobilePushDeviceInput {
+                    device_id: "ssrf-dev".to_owned(),
+                    device_name: "Hook".to_owned(),
+                    platform: "webhook".to_owned(),
+                    provider: PushProvider::Webhook,
+                    token: bad_endpoint.to_owned(),
+                    webhook_secret: None,
+                    privacy_mode: None,
+                },
+                None,
+            )
+            .unwrap_err();
+        assert!(matches!(err, MobilePushStoreError::InvalidInput(_)));
+    }
+
+    let ctrl_err = store
+        .register(
+            RegisterMobilePushDeviceInput {
+                device_id: "ctrl-dev".to_owned(),
+                device_name: "bad\nname".to_owned(),
+                platform: "ios".to_owned(),
+                provider: PushProvider::Apns,
+                token: "apns-valid-token-value".to_owned(),
+                webhook_secret: None,
+                privacy_mode: None,
+            },
+            None,
+        )
+        .unwrap_err();
+    assert!(matches!(ctrl_err, MobilePushStoreError::InvalidInput(_)));
+
+    let masked_short = mask_push_token(
+        PushProvider::Webhook,
+        "https://hooks.example.com/p?token=sample123",
+    );
+    assert_eq!(masked_short, "https://hooks.example.com/***");
+    assert!(!masked_short.contains("sample123"));
+    assert_eq!(mask_push_token(PushProvider::Apns, "shorttoken12"), "***");
+}

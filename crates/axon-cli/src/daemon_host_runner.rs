@@ -272,6 +272,7 @@ fn try_run_daemon_host(
         &axon_root,
         &loaded_config.config.remote.push,
         &host.stream_bridge(),
+        key_store.clone(),
     );
     let route_handler =
         crate::route_handler_registry::compose(crate::route_handler_registry::AdapterDeps {

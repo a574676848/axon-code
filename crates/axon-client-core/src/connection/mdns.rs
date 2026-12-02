@@ -78,14 +78,15 @@ pub fn discover_lan_hosts_on(
         Ipv4Addr::UNSPECIFIED
     };
     let socket = bind_client_socket(SocketAddr::from((bind_ip, 0)), join_multicast)?;
-    let query = build_ptr_query_packet(AXON_MDNS_SERVICE_TYPE, !join_multicast);
+    // 客户端绑定临时端口 `0`，统一置位 QU=1 请求单播应答，确保标准 mDNS 应答器与 Axon 宿主都能直回该端口。
+    let query = build_ptr_query_packet(AXON_MDNS_SERVICE_TYPE, true);
     socket
         .send_to(&query, target)
         .map_err(|error| format!("发送 mDNS 查询失败: {error}"))?;
 
     let mut state = DiscoveryCollector::default();
     let deadline = Instant::now() + timeout.max(Duration::from_millis(50));
-    let mut buf = [0_u8; 2048];
+    let mut buf = [0_u8; 9000];
 
     loop {
         let now = Instant::now();
@@ -98,14 +99,24 @@ pub fn discover_lan_hosts_on(
             Ok((len, _)) => {
                 state.ingest_packet(&buf[..len]);
             }
-            Err(error)
-                if error.kind() == std::io::ErrorKind::WouldBlock
-                    || error.kind() == std::io::ErrorKind::TimedOut => {}
+            Err(error) if is_transient_udp_error(&error) => {}
             Err(error) => return Err(format!("接收 mDNS 响应失败: {error}")),
         }
     }
 
-    Ok(state.finalize())
+    Ok(state.finalize(!join_multicast))
+}
+
+fn is_transient_udp_error(error: &std::io::Error) -> bool {
+    matches!(
+        error.kind(),
+        std::io::ErrorKind::WouldBlock
+            | std::io::ErrorKind::TimedOut
+            | std::io::ErrorKind::Interrupted
+            | std::io::ErrorKind::ConnectionReset
+            | std::io::ErrorKind::ConnectionRefused
+            | std::io::ErrorKind::ConnectionAborted
+    ) || matches!(error.raw_os_error(), Some(10040 | 10054))
 }
 
 fn bind_client_socket(bind_addr: SocketAddr, join_multicast: bool) -> Result<UdpSocket, String> {
@@ -203,40 +214,45 @@ impl DiscoveryCollector {
         }
     }
 
-    fn finalize(self) -> Vec<DiscoveredHost> {
+    fn finalize(self, allow_loopback: bool) -> Vec<DiscoveredHost> {
         let mut dedup: BTreeMap<(String, String), DiscoveredHost> = BTreeMap::new();
         for instance_fqdn in self.instances {
             let Some((target_host, port)) = self.srvs.get(&instance_fqdn) else {
                 continue;
             };
+            if *port == 0 {
+                continue;
+            }
             let Some(&ipv4) = self.addrs.get(target_host) else {
                 continue;
             };
+            if ipv4.is_unspecified()
+                || ipv4.is_multicast()
+                || (!allow_loopback && ipv4.is_loopback())
+            {
+                continue;
+            }
             let txt = self.txts.get(&instance_fqdn);
-            let proto = txt
+            let raw_proto = txt
                 .and_then(|map| map.get("proto"))
-                .cloned()
-                .unwrap_or_else(|| "http".to_owned());
-            let ws_path = txt
+                .map_or("http", String::as_str);
+            let Some(proto) = normalize_proto(raw_proto) else {
+                continue;
+            };
+            let raw_ws_path = txt
                 .and_then(|map| map.get("ws_path"))
-                .cloned()
-                .unwrap_or_else(|| "/gateway/v1/ws".to_owned());
+                .map_or("/gateway/v1/ws", String::as_str);
+            let Some(normalized_ws_path) = normalize_ws_path(raw_ws_path) else {
+                continue;
+            };
             let version = txt
                 .and_then(|map| map.get("v"))
                 .cloned()
                 .unwrap_or_else(|| "1".to_owned());
-            let ws_scheme = if proto.eq_ignore_ascii_case("https") {
-                "wss"
-            } else {
-                "ws"
-            };
+            let ws_scheme = if proto == "https" { "wss" } else { "ws" };
             let http_base = format!("{proto}://{ipv4}:{port}");
-            let normalized_ws_path = if ws_path.starts_with('/') {
-                ws_path.clone()
-            } else {
-                format!("/{ws_path}")
-            };
-            let ws_base = format!("{ws_scheme}://{ipv4}:{port}{normalized_ws_path}");
+            // ws_base 只保存协议与权威段，ws_path 由 DiscoveredHost.ws_path 单独承载，避免与调用方拼装路径重复。
+            let ws_base = format!("{ws_scheme}://{ipv4}:{port}");
             let instance_name = instance_fqdn
                 .strip_suffix(&format!(".{AXON_MDNS_SERVICE_TYPE}"))
                 .unwrap_or(&instance_fqdn)
@@ -248,7 +264,7 @@ impl DiscoveryCollector {
                     host_name: target_host.clone(),
                     ip: IpAddr::V4(ipv4),
                     port: *port,
-                    proto,
+                    proto: proto.to_owned(),
                     ws_path: normalized_ws_path,
                     version,
                     http_base,
@@ -258,6 +274,38 @@ impl DiscoveryCollector {
         }
         dedup.into_values().collect()
     }
+}
+
+fn normalize_proto(raw: &str) -> Option<&'static str> {
+    let trimmed = raw.trim();
+    if trimmed.eq_ignore_ascii_case("http") {
+        Some("http")
+    } else if trimmed.eq_ignore_ascii_case("https") {
+        Some("https")
+    } else {
+        None
+    }
+}
+
+fn normalize_ws_path(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Some("/gateway/v1/ws".to_owned());
+    }
+    let path = if trimmed.starts_with('/') {
+        trimmed.to_owned()
+    } else {
+        format!("/{trimmed}")
+    };
+    if path.starts_with("//")
+        || path.contains(['?', '#', '@', '\\'])
+        || path.chars().any(char::is_whitespace)
+        || path.chars().any(char::is_control)
+        || path.split('/').any(|segment| segment == "..")
+    {
+        return None;
+    }
+    Some(path)
 }
 
 struct ParsedRecord {
@@ -282,6 +330,9 @@ fn parse_mdns_response_records(packet: &[u8]) -> Option<Vec<ParsedRecord>> {
         return None;
     }
     let qd_count = usize::from(u16::from_be_bytes([packet[4], packet[5]]));
+    if qd_count > 64 {
+        return None;
+    }
     let an_count = usize::from(u16::from_be_bytes([packet[6], packet[7]]));
     let ns_count = usize::from(u16::from_be_bytes([packet[8], packet[9]]));
     let ar_count = usize::from(u16::from_be_bytes([packet[10], packet[11]]));
@@ -291,7 +342,7 @@ fn parse_mdns_response_records(packet: &[u8]) -> Option<Vec<ParsedRecord>> {
     }
 
     let mut cursor = 12_usize;
-    for _ in 0..qd_count.min(64) {
+    for _ in 0..qd_count {
         let (_, next) = decode_dns_name(packet, cursor)?;
         if next + 4 > packet.len() {
             return None;
@@ -525,11 +576,34 @@ mod tests {
         assert_eq!(hosts[0].instance_name, "studio");
         assert_eq!(hosts[0].port, 3143);
         assert_eq!(hosts[0].http_base, "http://192.168.1.88:3143");
-        assert_eq!(hosts[0].ws_base, "ws://192.168.1.88:3143/gateway/v1/ws");
+        assert_eq!(hosts[0].ws_base, "ws://192.168.1.88:3143");
+        assert_eq!(hosts[0].ws_path, "/gateway/v1/ws");
 
         let mut collector = DiscoveryCollector::default();
         collector.ingest_packet(&build_response(120, 3143, Ipv4Addr::new(192, 168, 1, 88)));
         collector.ingest_packet(&build_response(0, 3143, Ipv4Addr::new(192, 168, 1, 88)));
-        assert!(collector.finalize().is_empty());
+        assert!(collector.finalize(true).is_empty());
+    }
+
+    #[test]
+    fn query_sets_qu_bit_and_parser_rejects_excessive_qd_and_invalid_txt() {
+        let query = build_ptr_query_packet(AXON_MDNS_SERVICE_TYPE, true);
+        let qclass = u16::from_be_bytes([query[query.len() - 2], query[query.len() - 1]]);
+        assert_ne!(qclass & 0x8000, 0);
+
+        let mut excessive_qd = vec![0_u8; 16];
+        excessive_qd[2] = 0x84;
+        excessive_qd[5] = 65; // qd_count = 65 > 64
+        excessive_qd[7] = 1;
+        assert!(parse_mdns_response_records(&excessive_qd).is_none());
+
+        assert_eq!(normalize_proto("HTTPS"), Some("https"));
+        assert_eq!(normalize_proto("javascript"), None);
+        assert_eq!(normalize_ws_path("//evil.com/ws"), None);
+        assert_eq!(normalize_ws_path("/gateway/../admin"), None);
+        assert_eq!(
+            normalize_ws_path("gateway/v1/ws").as_deref(),
+            Some("/gateway/v1/ws")
+        );
     }
 }

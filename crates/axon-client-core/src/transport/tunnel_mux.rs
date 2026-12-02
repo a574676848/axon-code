@@ -1,6 +1,6 @@
 //! 穿透会话的多路复用收发调度、流状态机及 UDP 入站分流。
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Instant;
@@ -8,7 +8,7 @@ use std::time::Instant;
 use axon_tunnel_protocol::{
     DatagramCipherState, FlowControlWindow, FrameKind, MuxFrame, NoiseTransport, PriorityScheduler,
     RelayControlMessage, StreamHttpResponseHead, StreamKind, StreamOpenRequest, StreamPriority,
-    decode_relay_data_frame, encode_relay_data_frame,
+    WS_FLAG_BINARY, WS_FLAG_FIN, decode_relay_data_frame, encode_relay_data_frame,
 };
 use futures_util::SinkExt as _;
 use futures_util::stream::{SplitSink, SplitStream};
@@ -24,6 +24,9 @@ use super::tunnel_client::{
 use super::tunnel_handshake::RelayWs;
 use super::tunnel_p2p::{reply_path_ack, send_path_probes};
 
+const MAX_WS_REASSEMBLY_BYTES: usize = 16 * 1024 * 1024;
+const MAX_PENDING_HTTP_BODY_BYTES: usize = 64 * 1024 * 1024;
+
 pub(super) struct PendingHttpStream {
     pub head: Option<StreamHttpResponseHead>,
     pub body: Vec<u8>,
@@ -38,6 +41,8 @@ pub(super) enum OpenWsState {
     },
     Established {
         tx: mpsc::Sender<TunnelWsFrame>,
+        reassembly: Vec<u8>,
+        reassembly_binary: Option<bool>,
     },
 }
 
@@ -51,8 +56,10 @@ pub(super) struct ActiveTunnelSession {
     pub dgram_rx: DatagramCipherState,
     pub udp_socket: Option<Arc<UdpSocket>>,
     pub active_p2p_peer: Option<SocketAddr>,
+    pub last_p2p_rx: Option<Instant>,
     pub probe_sent_at: Option<Instant>,
     pub scheduler: PriorityScheduler,
+    pub pending_send: HashMap<u32, VecDeque<MuxFrame>>,
     pub pending_http: HashMap<u32, PendingHttpStream>,
     pub open_ws: HashMap<u32, OpenWsState>,
     pub recv_windows: HashMap<u32, FlowControlWindow>,
@@ -92,27 +99,24 @@ pub(super) fn enqueue_command(
             session
                 .recv_windows
                 .insert(stream_id, FlowControlWindow::default());
-            session.scheduler.enqueue(open).map_err(|e| e.to_string())?;
+            enqueue_or_buffer(session, open);
             if let Some(bytes) = body
                 && !bytes.is_empty()
             {
                 for chunk in MuxFrame::chunk_stream_data(stream_id, priority, 0, &bytes) {
-                    session
-                        .scheduler
-                        .enqueue(chunk)
-                        .map_err(|e| e.to_string())?;
+                    enqueue_or_buffer(session, chunk);
                 }
             }
-            session
-                .scheduler
-                .enqueue(MuxFrame {
+            enqueue_or_buffer(
+                session,
+                MuxFrame {
                     kind: FrameKind::StreamClose,
                     priority,
                     flags: 0,
                     stream_id,
                     payload: Vec::new(),
-                })
-                .map_err(|e| e.to_string())?;
+                },
+            );
             session.pending_http.insert(
                 stream_id,
                 PendingHttpStream {
@@ -139,7 +143,7 @@ pub(super) fn enqueue_command(
             session
                 .recv_windows
                 .insert(stream_id, FlowControlWindow::default());
-            session.scheduler.enqueue(open).map_err(|e| e.to_string())?;
+            enqueue_or_buffer(session, open);
             session.open_ws.insert(
                 stream_id,
                 OpenWsState::AwaitingHead {
@@ -155,27 +159,30 @@ pub(super) fn enqueue_command(
             data,
         } => {
             if session.open_ws.contains_key(&stream_id) {
-                for frame in MuxFrame::chunk_stream_data(
+                let is_binary = (flags & WS_FLAG_BINARY) != 0;
+                for frame in MuxFrame::chunk_ws_message(
                     stream_id,
                     StreamPriority::Interactive,
-                    flags,
+                    is_binary,
                     &data,
                 ) {
-                    let _ = session.scheduler.enqueue(frame);
+                    enqueue_or_buffer(session, frame);
                 }
             }
         }
         ClientCommand::CloseStream { stream_id } => {
             session.open_ws.remove(&stream_id);
             session.recv_windows.remove(&stream_id);
-            session.scheduler.remove_stream(stream_id);
-            let _ = session.scheduler.enqueue(MuxFrame {
-                kind: FrameKind::StreamClose,
-                priority: StreamPriority::Control,
-                flags: 0,
-                stream_id,
-                payload: Vec::new(),
-            });
+            enqueue_or_buffer(
+                session,
+                MuxFrame {
+                    kind: FrameKind::StreamClose,
+                    priority: StreamPriority::Interactive,
+                    flags: 0,
+                    stream_id,
+                    payload: Vec::new(),
+                },
+            );
         }
         ClientCommand::Shutdown => {}
     }
@@ -204,13 +211,87 @@ fn build_request_headers(token: Option<&str>, has_body: bool) -> Vec<(String, St
     headers
 }
 
+fn enqueue_or_buffer(session: &mut ActiveTunnelSession, frame: MuxFrame) {
+    let stream_id = frame.stream_id;
+    let has_pending = session
+        .pending_send
+        .get(&stream_id)
+        .is_some_and(|queue| !queue.is_empty());
+    if frame.priority != StreamPriority::Control && has_pending {
+        session
+            .pending_send
+            .entry(stream_id)
+            .or_default()
+            .push_back(frame);
+        return;
+    }
+    if session.scheduler.enqueue(frame.clone()).is_err()
+        && frame.priority != StreamPriority::Control
+    {
+        session
+            .pending_send
+            .entry(stream_id)
+            .or_default()
+            .push_back(frame);
+    }
+}
+
+fn drain_pending_send(session: &mut ActiveTunnelSession) {
+    let mut keys: Vec<u32> = session.pending_send.keys().copied().collect();
+    keys.sort_unstable();
+    for stream_id in keys {
+        let Some(queue) = session.pending_send.get_mut(&stream_id) else {
+            continue;
+        };
+        while let Some(front) = queue.pop_front() {
+            if session.scheduler.enqueue(front.clone()).is_err() {
+                queue.push_front(front);
+                break;
+            }
+        }
+        if queue.is_empty() {
+            session.pending_send.remove(&stream_id);
+        }
+    }
+}
+
+pub(super) fn prune_timed_out_http(session: &mut ActiveTunnelSession) {
+    let closed_ids: Vec<u32> = session
+        .pending_http
+        .iter()
+        .filter_map(|(id, pending)| pending.reply.is_closed().then_some(*id))
+        .collect();
+    for stream_id in closed_ids {
+        session.pending_http.remove(&stream_id);
+        session.recv_windows.remove(&stream_id);
+        session.pending_send.remove(&stream_id);
+        session.scheduler.remove_stream(stream_id);
+        let _ = session.scheduler.enqueue(MuxFrame {
+            kind: FrameKind::StreamReset,
+            priority: StreamPriority::Control,
+            flags: 0,
+            stream_id,
+            payload: Vec::new(),
+        });
+    }
+}
+
 pub(super) async fn flush_outbound(session: &mut ActiveTunnelSession) -> Result<(), String> {
+    drain_pending_send(session);
     while let Some(frame) = session.scheduler.pop_next() {
+        if matches!(frame.kind, FrameKind::StreamClose | FrameKind::StreamReset)
+            && session
+                .pending_send
+                .get(&frame.stream_id)
+                .is_none_or(VecDeque::is_empty)
+        {
+            session.scheduler.remove_stream(frame.stream_id);
+        }
         let encoded = frame.encode().map_err(|e| e.to_string())?;
-        if matches!(
-            frame.priority,
-            StreamPriority::Control | StreamPriority::Voice
-        ) && encoded.len() <= 1200
+        // 仅高优先级实时语音 StreamData 走 UDP P2P，其余全部走有序加密 Relay 防止乱序/丢包。
+        if frame.kind == FrameKind::StreamData
+            && frame.priority == StreamPriority::Voice
+            && encoded.len() <= 1200
             && let (Some(sock), Some(peer)) = (session.udp_socket.as_ref(), session.active_p2p_peer)
         {
             let dgram = session
@@ -218,6 +299,7 @@ pub(super) async fn flush_outbound(session: &mut ActiveTunnelSession) -> Result<
                 .seal_datagram(&encoded)
                 .map_err(|e| e.to_string())?;
             if sock.send_to(&dgram, peer).await.is_ok() {
+                drain_pending_send(session);
                 continue;
             }
         }
@@ -233,6 +315,7 @@ pub(super) async fn flush_outbound(session: &mut ActiveTunnelSession) -> Result<
             .send(WsMessage::Binary(wire.into()))
             .await
             .map_err(|e| format!("发送中继数据帧失败：{e}"))?;
+        drain_pending_send(session);
     }
     Ok(())
 }
@@ -308,6 +391,7 @@ pub(super) async fn handle_udp_inbound(
         return;
     };
     session.active_p2p_peer = Some(peer);
+    session.last_p2p_rx = Some(Instant::now());
     if frame.kind == FrameKind::PathSwitch {
         if let Some(sock) = session.udp_socket.as_ref() {
             reply_path_ack(sock, &mut session.dgram_tx, peer, frame.payload).await;
@@ -327,7 +411,9 @@ pub(super) async fn handle_udp_inbound(
         );
         return;
     }
-    dispatch_inbound_mux(session, frame);
+    if frame.kind == FrameKind::StreamData && frame.priority == StreamPriority::Voice {
+        dispatch_inbound_mux(session, frame);
+    }
 }
 
 fn dispatch_inbound_mux(session: &mut ActiveTunnelSession, frame: MuxFrame) {
@@ -336,6 +422,7 @@ fn dispatch_inbound_mux(session: &mut ActiveTunnelSession, frame: MuxFrame) {
         FrameKind::WindowUpdate => {
             if let Ok(delta) = frame.parse_window_update() {
                 session.scheduler.credit_stream(stream_id, delta);
+                drain_pending_send(session);
             }
         }
         FrameKind::Ping => {
@@ -351,15 +438,15 @@ fn dispatch_inbound_mux(session: &mut ActiveTunnelSession, frame: MuxFrame) {
         FrameKind::StreamData => {
             let len = frame.payload.len();
             if let Some(pending) = session.pending_http.get_mut(&stream_id) {
-                pending.body.extend_from_slice(&frame.payload);
-            } else if let Some(OpenWsState::Established { tx }) = session.open_ws.get(&stream_id) {
-                let item = if frame.flags == 1 {
-                    TunnelWsFrame::Binary(frame.payload)
-                } else {
-                    TunnelWsFrame::Text(String::from_utf8_lossy(&frame.payload).into_owned())
-                };
-                if tx.try_send(item).is_err() {
-                    session.open_ws.remove(&stream_id);
+                if pending.body.len().saturating_add(len) > MAX_PENDING_HTTP_BODY_BYTES {
+                    if let Some(removed) = session.pending_http.remove(&stream_id) {
+                        let _ = removed
+                            .reply
+                            .send(Err(closed_transport_err("隧道 HTTP 响应体超过上限")));
+                    }
+                    session.recv_windows.remove(&stream_id);
+                    session.pending_send.remove(&stream_id);
+                    session.scheduler.remove_stream(stream_id);
                     let _ = session.scheduler.enqueue(MuxFrame {
                         kind: FrameKind::StreamReset,
                         priority: StreamPriority::Control,
@@ -367,6 +454,44 @@ fn dispatch_inbound_mux(session: &mut ActiveTunnelSession, frame: MuxFrame) {
                         stream_id,
                         payload: Vec::new(),
                     });
+                    return;
+                }
+                pending.body.extend_from_slice(&frame.payload);
+            } else if let Some(OpenWsState::Established {
+                tx,
+                reassembly,
+                reassembly_binary,
+            }) = session.open_ws.get_mut(&stream_id)
+            {
+                let is_binary = (frame.flags & WS_FLAG_BINARY) != 0;
+                if let Some(expected_bin) = *reassembly_binary
+                    && expected_bin != is_binary
+                {
+                    reset_ws_stream(session, stream_id);
+                    return;
+                }
+                *reassembly_binary = Some(is_binary);
+                if reassembly.len().saturating_add(len) > MAX_WS_REASSEMBLY_BYTES {
+                    reset_ws_stream(session, stream_id);
+                    return;
+                }
+                reassembly.extend_from_slice(&frame.payload);
+                if (frame.flags & WS_FLAG_FIN) != 0 {
+                    let assembled = std::mem::take(reassembly);
+                    let msg_binary = reassembly_binary.take().unwrap_or(is_binary);
+                    let item = if msg_binary {
+                        TunnelWsFrame::Binary(assembled)
+                    } else {
+                        let Ok(text) = String::from_utf8(assembled) else {
+                            reset_ws_stream(session, stream_id);
+                            return;
+                        };
+                        TunnelWsFrame::Text(text)
+                    };
+                    if tx.try_send(item).is_err() {
+                        reset_ws_stream(session, stream_id);
+                        return;
+                    }
                 }
             }
             if let Some(win) = session.recv_windows.get_mut(&stream_id)
@@ -381,6 +506,22 @@ fn dispatch_inbound_mux(session: &mut ActiveTunnelSession, frame: MuxFrame) {
         FrameKind::StreamReset => dispatch_stream_reset(session, stream_id),
         FrameKind::Pong | FrameKind::PathSwitch | FrameKind::PathAck => {}
     }
+}
+
+fn reset_ws_stream(session: &mut ActiveTunnelSession, stream_id: u32) {
+    if let Some(OpenWsState::Established { tx, .. }) = session.open_ws.remove(&stream_id) {
+        let _ = tx.try_send(TunnelWsFrame::Closed);
+    }
+    session.recv_windows.remove(&stream_id);
+    session.pending_send.remove(&stream_id);
+    session.scheduler.remove_stream(stream_id);
+    let _ = session.scheduler.enqueue(MuxFrame {
+        kind: FrameKind::StreamReset,
+        priority: StreamPriority::Control,
+        flags: 0,
+        stream_id,
+        payload: Vec::new(),
+    });
 }
 
 fn dispatch_open_stream(session: &mut ActiveTunnelSession, stream_id: u32, payload: &[u8]) {
@@ -407,9 +548,14 @@ fn dispatch_open_stream(session: &mut ActiveTunnelSession, stream_id: u32, paylo
     {
         if head.status == 101 {
             let (in_tx, in_rx) = mpsc::channel(256);
-            session
-                .open_ws
-                .insert(stream_id, OpenWsState::Established { tx: in_tx });
+            session.open_ws.insert(
+                stream_id,
+                OpenWsState::Established {
+                    tx: in_tx,
+                    reassembly: Vec::new(),
+                    reassembly_binary: None,
+                },
+            );
             let _ = reply.send(Ok(TunnelWebSocketStream {
                 stream_id,
                 cmd_tx,
@@ -428,6 +574,7 @@ fn dispatch_open_stream(session: &mut ActiveTunnelSession, stream_id: u32, paylo
 
 fn dispatch_stream_close(session: &mut ActiveTunnelSession, stream_id: u32) {
     session.recv_windows.remove(&stream_id);
+    session.pending_send.remove(&stream_id);
     session.scheduler.remove_stream(stream_id);
     if let Some(pending) = session.pending_http.remove(&stream_id) {
         let status = pending.head.map_or(502, |h| h.status);
@@ -440,7 +587,7 @@ fn dispatch_stream_close(session: &mut ActiveTunnelSession, stream_id: u32) {
             OpenWsState::AwaitingHead { reply, .. } => {
                 let _ = reply.send(Err(closed_transport_err("隧道 WebSocket 流已关闭")));
             }
-            OpenWsState::Established { tx } => {
+            OpenWsState::Established { tx, .. } => {
                 let _ = tx.try_send(TunnelWsFrame::Closed);
             }
         }
@@ -449,6 +596,7 @@ fn dispatch_stream_close(session: &mut ActiveTunnelSession, stream_id: u32) {
 
 fn dispatch_stream_reset(session: &mut ActiveTunnelSession, stream_id: u32) {
     session.recv_windows.remove(&stream_id);
+    session.pending_send.remove(&stream_id);
     session.scheduler.remove_stream(stream_id);
     if let Some(pending) = session.pending_http.remove(&stream_id) {
         let _ = pending
@@ -460,7 +608,7 @@ fn dispatch_stream_reset(session: &mut ActiveTunnelSession, stream_id: u32) {
             OpenWsState::AwaitingHead { reply, .. } => {
                 let _ = reply.send(Err(closed_transport_err("隧道宿主机拒绝了 WebSocket 握手")));
             }
-            OpenWsState::Established { tx } => {
+            OpenWsState::Established { tx, .. } => {
                 let _ = tx.try_send(TunnelWsFrame::Closed);
             }
         }

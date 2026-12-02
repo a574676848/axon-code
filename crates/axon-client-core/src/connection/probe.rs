@@ -164,7 +164,12 @@ impl ProbeOutcome {
 #[must_use]
 pub fn probe() -> ProbeOutcome {
     let token = endpoint::api_token();
-    if let Some(entry) = crate::connection::runtime().active() {
+    if let Some(entry) = crate::connection::runtime().active()
+        && matches!(
+            entry.profile.spec,
+            crate::connection::profile::EndpointSpec::Cloud { .. }
+        )
+    {
         let candidates = entry.profile.spec.candidate_http_bases();
         if candidates.len() > 1 {
             let outcome = super::multi_probe::probe_candidates_within(
@@ -173,8 +178,11 @@ pub fn probe() -> ProbeOutcome {
                 Deadline::after(endpoint::PROBE_TIMEOUT),
             );
             if let Some(winner) = outcome.winner {
+                crate::connection::runtime()
+                    .set_resolved_endpoints(winner.http_base, winner.ws_base);
                 return ProbeOutcome::Ready(winner.ready);
             }
+            crate::connection::runtime().clear_resolved_endpoints();
             if let Some(failure) = outcome.failure {
                 return ProbeOutcome::Failed(failure);
             }
@@ -475,6 +483,8 @@ pub enum WsProbeOutcome {
         /// HTTP 状态码。
         status: u16,
     },
+    /// TLS 证书校验失败。
+    CertificateInvalid(String),
     /// 连不上。
     Unreachable(String),
 }
@@ -515,6 +525,10 @@ fn probe_websocket_within(
     if ws_base.starts_with(endpoint::TUNNEL_SCHEME_PREFIX) {
         return match crate::transport::probe_active_tunnel_websocket(WS_PATH, token, timeout) {
             Ok(()) => WsProbeOutcome::Ready,
+            Err(crate::transport::TransportError::Unreachable {
+                certificate: true,
+                message,
+            }) => WsProbeOutcome::CertificateInvalid(message),
             Err(crate::transport::TransportError::Timeout { message, .. })
             | Err(crate::transport::TransportError::Unreachable { message, .. })
             | Err(crate::transport::TransportError::BodyRead { message }) => {
@@ -540,7 +554,10 @@ fn probe_websocket_within(
             ws_status_outcome(status)
         }
         Err(ureq::Error::StatusCode(status)) => ws_status_outcome(status),
-        Err(error) => WsProbeOutcome::Unreachable(classify_transport_failure(&error).message()),
+        Err(error) => match classify_transport_failure(&error) {
+            ProbeFailure::CertificateInvalid(reason) => WsProbeOutcome::CertificateInvalid(reason),
+            other => WsProbeOutcome::Unreachable(other.message()),
+        },
     }
 }
 

@@ -90,35 +90,9 @@ pub(super) fn extract_push_candidate(event: &SessionEventRecord) -> Option<PushN
     }
     let kind = payload.get("kind")?;
     let kind_type = kind.get("type").and_then(Value::as_str)?;
-    if kind_type == "turnLifecycle" {
-        let inner = kind.get("payload")?;
-        if inner.get("phase").and_then(Value::as_str) != Some("regularTurn") {
-            return None;
-        }
-        let status = inner.get("status").and_then(Value::as_str)?;
-        if !matches!(status, "completed" | "failed") {
-            return None;
-        }
-        let interaction_id = payload
-            .get("interactionId")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_owned();
-        let turn_id = inner
-            .get("turnId")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_owned();
-        return Some(build_turn_candidate(
-            &session_id,
-            &interaction_id,
-            &turn_id,
-            event.sequence,
-            status,
-            String::new(),
-        ));
-    }
-
+    // 不在此处监听 `turnLifecycle`：多工具回合会在每段流结束时产出
+    // `StreamingCompleted`（regularTurn + completed），误触发或占位去重会吞掉
+    // 真正携带完整摘要的 `turn_completed`。
     if kind_type == "userQuestion" {
         let inner = kind.get("payload")?;
         let status = inner.get("status").and_then(Value::as_str)?;
@@ -275,5 +249,30 @@ mod tests {
         assert!(!redacted.contains("机密"));
         let summary = format_notice_body(PushPrivacyMode::Summary, &candidate);
         assert!(summary.contains("机密代码分析结果"));
+    }
+
+    #[test]
+    fn ignores_mid_turn_streaming_completed_lifecycle_events() {
+        let lifecycle = SessionEventRecord {
+            session_id: DaemonSessionId::new("sess-1").unwrap(),
+            sequence: 11,
+            generation: "gen-1".to_owned(),
+            event_type: "wire_event".to_owned(),
+            payload_json: json!({
+                "interactionId": "int-10",
+                "kind": {
+                    "type": "turnLifecycle",
+                    "payload": {
+                        "phase": "regularTurn",
+                        "kind": "StreamingCompleted",
+                        "status": "completed",
+                        "turnId": "turn-10"
+                    }
+                }
+            })
+            .to_string(),
+            emitted_at_ms: 2,
+        };
+        assert!(extract_push_candidate(&lifecycle).is_none());
     }
 }

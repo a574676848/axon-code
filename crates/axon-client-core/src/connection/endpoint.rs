@@ -141,7 +141,11 @@ pub fn resolve(spec: &EndpointSpec) -> ResolvedEndpoints {
 /// 当前生效档案的端点；无档案时退回本机默认解析。
 #[must_use]
 pub fn active_endpoints() -> ResolvedEndpoints {
-    match crate::connection::runtime().active() {
+    let runtime = crate::connection::runtime();
+    if let Some(overridden) = runtime.resolved_endpoints_override() {
+        return overridden;
+    }
+    match runtime.active() {
         Some(entry) => resolve(&entry.profile.spec),
         None => local_endpoints(),
     }

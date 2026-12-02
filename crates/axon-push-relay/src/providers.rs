@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 
 use axum::http::StatusCode;
 use serde_json::json;
+use sha2::{Digest, Sha256};
 use url::Url;
 
 use crate::model::{
@@ -78,22 +79,24 @@ async fn forward_apns(
         )
     })?;
 
+    let collapse_id = apns_collapse_id(&request.notice_id);
     let response = client
         .post(url)
         .header("authorization", format!("bearer {token}"))
         .header("apns-topic", topic)
         .header("apns-push-type", "alert")
         .header("apns-priority", "10")
-        .header("apns-collapse-id", request.notice_id.as_str())
+        .header("apns-collapse-id", collapse_id)
         .header("content-type", "application/json")
         .body(body)
         .send()
         .await
         .map_err(|error| {
+            let safe_error = error.without_url();
             (
                 StatusCode::BAD_GATEWAY,
                 "apns_upstream_unreachable".to_owned(),
-                format!("连接 APNs 上游失败：{error}"),
+                format!("连接 APNs 上游失败：{safe_error}"),
             )
         })?;
 
@@ -161,14 +164,19 @@ async fn forward_fcm(
         .send()
         .await
         .map_err(|error| {
+            let safe_error = error.without_url();
             (
                 StatusCode::BAD_GATEWAY,
                 "fcm_upstream_unreachable".to_owned(),
-                format!("连接 FCM 上游失败：{error}"),
+                format!("连接 FCM 上游失败：{safe_error}"),
             )
         })?;
 
     map_upstream_response("fcm", &request.notice_id, response).await
+}
+
+pub(crate) fn apns_collapse_id(notice_id: &str) -> String {
+    hex::encode(Sha256::digest(notice_id.as_bytes()))
 }
 
 fn build_apns_url(endpoint: &str, device_token: &str) -> Result<Url, (StatusCode, String, String)> {
@@ -255,10 +263,9 @@ async fn map_upstream_response(
         ));
     }
 
-    let snippet = detail.chars().take(160).collect::<String>();
     Err((
         StatusCode::BAD_GATEWAY,
         "upstream_rejected".to_owned(),
-        format!("{provider} 上游拒绝请求（HTTP {upstream_status}）：{snippet}"),
+        format!("{provider} 上游拒绝请求（HTTP {upstream_status}）"),
     ))
 }

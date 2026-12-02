@@ -118,7 +118,8 @@ async fn relay_forwards_apns_and_fcm_and_enforces_auth_and_rate_limit() {
     let relay = start_push_relay_server(PushRelayConfig {
         bind_addr: "127.0.0.1:0".to_owned(),
         auth_token: Some("relay-secret".to_owned()),
-        max_requests_per_minute: 3,
+        allow_unauthenticated: false,
+        max_requests_per_minute: 4,
         apns_endpoint: upstream_url.clone(),
         apns_topic: "com.axoncraft.ios".to_owned(),
         apns_bearer_token: Some("apns-jwt".to_owned()),
@@ -230,7 +231,12 @@ async fn relay_forwards_apns_and_fcm_and_enforces_auth_and_rate_limit() {
     assert_eq!(captured[0].path, "/3/device/ios-tok-1");
     assert_eq!(captured[0].auth.as_deref(), Some("bearer apns-jwt"));
     assert_eq!(captured[0].topic.as_deref(), Some("com.axoncraft.ios"));
-    assert_eq!(captured[0].collapse_id.as_deref(), Some("n-apns-1"));
+    let expected_collapse_id = crate::providers::apns_collapse_id("n-apns-1");
+    assert_eq!(expected_collapse_id.len(), 64);
+    assert_eq!(
+        captured[0].collapse_id.as_deref(),
+        Some(expected_collapse_id.as_str())
+    );
     assert_eq!(
         captured[0].body["axon"]["deep_link"],
         json!("axon://session/s-1?turnId=t-1")
@@ -250,6 +256,7 @@ async fn relay_maps_upstream_gone_to_410_and_rejects_bad_deep_link() {
     let (upstream_url, _) = start_upstream_probe(StatusCode::GONE).await;
     let relay = start_push_relay_server(PushRelayConfig {
         bind_addr: "127.0.0.1:0".to_owned(),
+        allow_unauthenticated: true,
         apns_endpoint: upstream_url,
         apns_topic: "com.axoncraft.ios".to_owned(),
         apns_bearer_token: Some("apns-jwt".to_owned()),
@@ -292,6 +299,58 @@ async fn relay_maps_upstream_gone_to_410_and_rejects_bad_deep_link() {
     assert_eq!(gone.status(), StatusCode::GONE);
     let gone_json = read_json(gone).await;
     assert_eq!(gone_json["code"], json!("device_token_invalid"));
+
+    relay.shutdown().await;
+}
+
+#[tokio::test]
+async fn relay_fails_closed_without_auth_token_and_rate_limits_before_auth() {
+    let err = match start_push_relay_server(PushRelayConfig {
+        bind_addr: "127.0.0.1:0".to_owned(),
+        ..PushRelayConfig::default()
+    })
+    .await
+    {
+        Ok(_) => panic!("expected fail-closed startup error without auth token"),
+        Err(message) => message,
+    };
+    assert!(err.contains("AXON_PUSH_RELAY_TOKEN"));
+
+    let (upstream_url, _) = start_upstream_probe(StatusCode::OK).await;
+    let relay = start_push_relay_server(PushRelayConfig {
+        bind_addr: "127.0.0.1:0".to_owned(),
+        auth_token: Some("top-secret-token".to_owned()),
+        allow_unauthenticated: false,
+        max_requests_per_minute: 2,
+        apns_endpoint: upstream_url,
+        apns_topic: "com.axoncraft.ios".to_owned(),
+        apns_bearer_token: Some("apns-jwt".to_owned()),
+        ..PushRelayConfig::default()
+    })
+    .await
+    .unwrap();
+
+    let client = reqwest::Client::new();
+    let send_url = format!("http://{}/push/v1/send", relay.http_addr);
+    let payload = json!({
+        "notice_id": "n-brute",
+        "provider": "apns",
+        "token": "ios-tok",
+        "title": "Axon",
+        "body": "probe"
+    });
+    assert_eq!(
+        post_json(&client, &send_url, None, &payload).await.status(),
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        post_json(&client, &send_url, None, &payload).await.status(),
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        post_json(&client, &send_url, None, &payload).await.status(),
+        StatusCode::TOO_MANY_REQUESTS
+    );
 
     relay.shutdown().await;
 }

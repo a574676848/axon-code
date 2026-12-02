@@ -3,14 +3,17 @@
 //! 中继只维护内存中的活跃宿主节点索引与双端会话通道，**绝不持久化任何聊天记录、
 //! 文件或公钥私钥**，亦无法解密端到端 Noise 密文载荷。
 
+#[path = "router_ops.rs"]
+mod ops;
+
 use std::collections::{HashMap, HashSet};
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
 
 use axon_tunnel_protocol::{
-    MAX_RELAY_PACKET_LEN, RelayControlMessage, decode_public_key_b64, decode_relay_data_frame,
-    node_id_of_public_key,
+    MAX_RELAY_PACKET_LEN, RelayControlMessage, UdpCandidate, constant_time_equal,
+    decode_relay_data_frame,
 };
 use axum::Router;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
@@ -20,12 +23,14 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use futures_util::{SinkExt as _, StreamExt as _};
 use serde_json::json;
-use tokio::sync::mpsc;
-use uuid::Uuid;
+use tokio::sync::{mpsc, watch};
 
 use crate::rate_limit::RelayLimiter;
 
 const OUTBOUND_QUEUE_CAP: usize = 128;
+const MAX_SESSIONS_PER_CLIENT: usize = 8;
+const MAX_ICE_CANDIDATES_PER_MSG: usize = 8;
+const MAX_ICE_MESSAGES_PER_SESSION: usize = 4;
 
 /// 中继服务端配置项。
 #[derive(Debug, Clone)]
@@ -58,33 +63,34 @@ impl Default for RelayConfig {
 }
 
 #[derive(Clone)]
-struct RegisteredHost {
-    conn_id: u64,
-    public_key: String,
-    reconnect_secret: String,
-    tx: mpsc::Sender<Message>,
-    sessions: HashSet<String>,
+pub(crate) struct RegisteredHost {
+    pub(crate) conn_id: u64,
+    pub(crate) public_key: String,
+    pub(crate) reconnect_secret: String,
+    pub(crate) tx: mpsc::Sender<Message>,
+    pub(crate) sessions: HashSet<String>,
 }
 
 #[derive(Clone)]
-struct RelaySession {
-    host_node_id: String,
-    host_conn_id: u64,
-    client_conn_id: u64,
-    host_tx: mpsc::Sender<Message>,
-    client_tx: mpsc::Sender<Message>,
+pub(crate) struct RelaySession {
+    pub(crate) host_node_id: String,
+    pub(crate) host_conn_id: u64,
+    pub(crate) client_conn_id: u64,
+    pub(crate) host_tx: mpsc::Sender<Message>,
+    pub(crate) client_tx: mpsc::Sender<Message>,
 }
 
 pub(crate) struct RelayState {
-    config: RelayConfig,
-    limiter: Arc<RelayLimiter>,
-    next_conn_id: AtomicU64,
-    hosts: RwLock<HashMap<String, RegisteredHost>>,
-    sessions: RwLock<HashMap<String, RelaySession>>,
+    pub(crate) config: RelayConfig,
+    pub(crate) limiter: Arc<RelayLimiter>,
+    pub(crate) next_conn_id: AtomicU64,
+    pub(crate) hosts: RwLock<HashMap<String, RegisteredHost>>,
+    pub(crate) sessions: RwLock<HashMap<String, RelaySession>>,
+    pub(crate) shutdown_rx: watch::Receiver<bool>,
 }
 
 impl RelayState {
-    pub(crate) fn new(config: RelayConfig) -> Self {
+    pub(crate) fn new(config: RelayConfig, shutdown_rx: watch::Receiver<bool>) -> Self {
         let limiter = Arc::new(RelayLimiter::new(
             config.max_conns_per_ip,
             config.max_bytes_per_sec,
@@ -95,6 +101,7 @@ impl RelayState {
             next_conn_id: AtomicU64::new(1),
             hosts: RwLock::new(HashMap::new()),
             sessions: RwLock::new(HashMap::new()),
+            shutdown_rx,
         }
     }
 }
@@ -144,7 +151,9 @@ async fn ws_upgrade_handler(
             .and_then(|value| value.to_str().ok())
             .and_then(|raw| raw.strip_prefix("Bearer "))
             .map(str::trim);
-        if bearer != Some(expected) {
+        let authorized = bearer
+            .is_some_and(|provided| constant_time_equal(provided.as_bytes(), expected.as_bytes()));
+        if !authorized {
             return json_response(
                 StatusCode::UNAUTHORIZED,
                 &json!({ "error": "unauthorized" }),
@@ -180,9 +189,22 @@ async fn serve_ws(
     });
 
     let mut hosted_node_id: Option<String> = None;
+    let mut pending_registration: Option<ops::PendingHostRegistration> = None;
     let mut joined_sessions: HashSet<String> = HashSet::new();
+    let mut ice_counts: HashMap<String, usize> = HashMap::new();
+    let mut shutdown_rx = state.shutdown_rx.clone();
 
-    while let Some(Ok(frame)) = ws_rx.next().await {
+    loop {
+        let frame = tokio::select! {
+            changed = shutdown_rx.changed() => {
+                let _ = changed;
+                break;
+            }
+            next_frame = ws_rx.next() => next_frame,
+        };
+        let Some(Ok(frame)) = frame else {
+            break;
+        };
         match frame {
             Message::Text(text) => {
                 let Ok(control) = serde_json::from_str::<RelayControlMessage>(&text) else {
@@ -202,20 +224,43 @@ async fn serve_ws(
                         public_key,
                         reconnect_secret,
                     } => {
-                        handle_register_host(
-                            &state,
+                        ops::handle_register_host(
                             conn_id,
                             &tx,
-                            &mut hosted_node_id,
+                            &mut pending_registration,
                             node_id,
                             public_key,
                             reconnect_secret,
                         )
                         .await;
                     }
+                    RelayControlMessage::RegisterProof { node_id, proof } => {
+                        ops::handle_register_proof(
+                            &state,
+                            conn_id,
+                            &tx,
+                            &mut hosted_node_id,
+                            &mut pending_registration,
+                            node_id,
+                            proof,
+                        )
+                        .await;
+                    }
                     RelayControlMessage::Connect { target_node_id } => {
+                        prune_closed_joined_sessions(&state, &mut joined_sessions, &mut ice_counts);
+                        if joined_sessions.len() >= MAX_SESSIONS_PER_CLIENT {
+                            send_control(
+                                &tx,
+                                &RelayControlMessage::RelayError {
+                                    code: "too_many_sessions".to_owned(),
+                                    message: "单连接并发隧道会话数量已达上限".to_owned(),
+                                },
+                            )
+                            .await;
+                            continue;
+                        }
                         if let Some(session_id) =
-                            handle_connect(&state, conn_id, &tx, &target_node_id).await
+                            ops::handle_connect(&state, conn_id, &tx, &target_node_id).await
                         {
                             joined_sessions.insert(session_id);
                         }
@@ -224,7 +269,16 @@ async fn serve_ws(
                         session_id,
                         candidates,
                     } => {
-                        forward_ice_candidate(&state, conn_id, &session_id, candidates).await;
+                        let count = ice_counts.get(&session_id).copied().unwrap_or(0);
+                        if count >= MAX_ICE_MESSAGES_PER_SESSION {
+                            continue;
+                        }
+                        let sanitized = sanitize_ice_candidates(candidates);
+                        if !sanitized.is_empty() {
+                            ice_counts.insert(session_id.clone(), count + 1);
+                            ops::forward_ice_candidate(&state, conn_id, &session_id, sanitized)
+                                .await;
+                        }
                     }
                     _ => {}
                 }
@@ -233,13 +287,25 @@ async fn serve_ws(
                 if bytes.len() > MAX_RELAY_PACKET_LEN {
                     continue;
                 }
-                if let Ok((session_id, _)) = decode_relay_data_frame(&bytes)
-                    && state.limiter.allow_session_bytes(&session_id, bytes.len())
+                let Ok((session_id, _)) = decode_relay_data_frame(&bytes) else {
+                    continue;
+                };
+                // 先确认 conn_id 属于已授权会话再计入限流器，避免伪造 session_id 污染限流表并引发 OOM。
+                let Some(peer_tx) = lookup_peer_tx(&state, conn_id, &session_id) else {
+                    continue;
+                };
+                if !state.limiter.allow_session_bytes(&session_id, bytes.len())
+                    || peer_tx.try_send(Message::Binary(bytes)).is_err()
                 {
-                    let target = lookup_peer_tx(&state, conn_id, &session_id);
-                    if let Some(peer_tx) = target {
-                        let _ = peer_tx.try_send(Message::Binary(bytes));
-                    }
+                    // 绝不静默丢弃单条 Noise 密文以免 AEAD Nonce 失步：触发限流或拥塞即明确终止该会话。
+                    ops::terminate_session(
+                        &state,
+                        &session_id,
+                        "会话流量超限或转发通道拥塞，连接已重置",
+                    )
+                    .await;
+                    joined_sessions.remove(&session_id);
+                    ice_counts.remove(&session_id);
                 }
             }
             Message::Close(_) => break,
@@ -247,219 +313,38 @@ async fn serve_ws(
         }
     }
 
-    cleanup_connection(&state, conn_id, hosted_node_id.as_deref(), &joined_sessions).await;
+    ops::cleanup_connection(&state, conn_id, hosted_node_id.as_deref(), &joined_sessions).await;
     drop(tx);
     let _ = writer.await;
 }
 
-async fn handle_register_host(
+fn prune_closed_joined_sessions(
     state: &RelayState,
-    conn_id: u64,
-    tx: &mpsc::Sender<Message>,
-    hosted_node_id: &mut Option<String>,
-    node_id: String,
-    public_key: String,
-    reconnect_secret: Option<String>,
+    joined_sessions: &mut HashSet<String>,
+    ice_counts: &mut HashMap<String, usize>,
 ) {
-    let Ok(pub_bytes) = decode_public_key_b64(&public_key) else {
-        send_control(
-            tx,
-            &RelayControlMessage::RelayError {
-                code: "invalid_public_key".to_owned(),
-                message: "注册宿主提供的 X25519 公钥非法".to_owned(),
-            },
-        )
-        .await;
-        return;
-    };
-    let derived_node_id = node_id_of_public_key(&pub_bytes);
-    if derived_node_id != node_id.trim() {
-        send_control(
-            tx,
-            &RelayControlMessage::RelayError {
-                code: "node_id_mismatch".to_owned(),
-                message: "节点 ID 与公钥摘要不一致".to_owned(),
-            },
-        )
-        .await;
-        return;
-    }
-
-    let new_secret = Uuid::new_v4().simple().to_string();
-    if try_register_host_slot(
-        state,
-        conn_id,
-        tx,
-        &derived_node_id,
-        public_key,
-        &new_secret,
-        reconnect_secret.as_deref(),
-    )
-    .is_err()
-    {
-        send_control(
-            tx,
-            &RelayControlMessage::RelayError {
-                code: "node_occupied".to_owned(),
-                message: "该节点 ID 当前已有活跃宿主机连接".to_owned(),
-            },
-        )
-        .await;
-        return;
-    }
-
-    *hosted_node_id = Some(derived_node_id.clone());
-    send_control(
-        tx,
-        &RelayControlMessage::HostRegistered {
-            node_id: derived_node_id,
-            reconnect_secret: new_secret,
-        },
-    )
-    .await;
-}
-
-fn try_register_host_slot(
-    state: &RelayState,
-    conn_id: u64,
-    tx: &mpsc::Sender<Message>,
-    derived_node_id: &str,
-    public_key: String,
-    new_secret: &str,
-    reconnect_secret: Option<&str>,
-) -> Result<(), ()> {
-    let mut hosts = state
-        .hosts
-        .write()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if let Some(existing) = hosts.get(derived_node_id)
-        && !existing.tx.is_closed()
-        && reconnect_secret != Some(existing.reconnect_secret.as_str())
-    {
-        return Err(());
-    }
-    hosts.insert(
-        derived_node_id.to_owned(),
-        RegisteredHost {
-            conn_id,
-            public_key,
-            reconnect_secret: new_secret.to_owned(),
-            tx: tx.clone(),
-            sessions: HashSet::new(),
-        },
-    );
-    Ok(())
-}
-
-async fn handle_connect(
-    state: &RelayState,
-    client_conn_id: u64,
-    client_tx: &mpsc::Sender<Message>,
-    target_node_id: &str,
-) -> Option<String> {
-    let session_id = Uuid::new_v4().simple().to_string();
-    let (host_public_key, host_tx) = match try_allocate_session(
-        state,
-        client_conn_id,
-        client_tx,
-        target_node_id,
-        &session_id,
-    ) {
-        Ok(info) => info,
-        Err((code, message)) => {
-            send_control(
-                client_tx,
-                &RelayControlMessage::RelayError {
-                    code: code.to_owned(),
-                    message: message.to_owned(),
-                },
-            )
-            .await;
-            return None;
-        }
-    };
-
-    send_control(
-        &host_tx,
-        &RelayControlMessage::IncomingClient {
-            session_id: session_id.clone(),
-        },
-    )
-    .await;
-    send_control(
-        client_tx,
-        &RelayControlMessage::Connected {
-            session_id: session_id.clone(),
-            host_public_key,
-        },
-    )
-    .await;
-    Some(session_id)
-}
-
-fn try_allocate_session(
-    state: &RelayState,
-    client_conn_id: u64,
-    client_tx: &mpsc::Sender<Message>,
-    target_node_id: &str,
-    session_id: &str,
-) -> Result<(String, mpsc::Sender<Message>), (&'static str, &'static str)> {
-    let target = target_node_id.trim();
-    let host_info = {
-        let mut hosts = state
-            .hosts
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let Some(host) = hosts.get_mut(target) else {
-            return Err((
-                "host_offline",
-                "目标 Axon 主机当前未在线（Relay 未发现活跃隧道）",
-            ));
-        };
-        if host.sessions.len() >= state.config.max_sessions_per_host {
-            return Err(("host_busy", "目标主机当前并发隧道会话已达上限"));
-        }
-        host.sessions.insert(session_id.to_owned());
-        (host.conn_id, host.public_key.clone(), host.tx.clone())
-    };
-
-    let mut sessions = state
+    let sessions = state
         .sessions
-        .write()
+        .read()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    sessions.insert(
-        session_id.to_owned(),
-        RelaySession {
-            host_node_id: target.to_owned(),
-            host_conn_id: host_info.0,
-            client_conn_id,
-            host_tx: host_info.2.clone(),
-            client_tx: client_tx.clone(),
-        },
-    );
-    Ok((host_info.1, host_info.2))
+    joined_sessions.retain(|sid| sessions.contains_key(sid));
+    ice_counts.retain(|sid, _| sessions.contains_key(sid));
 }
 
-async fn forward_ice_candidate(
-    state: &RelayState,
-    sender_conn_id: u64,
-    session_id: &str,
-    candidates: Vec<axon_tunnel_protocol::UdpCandidate>,
-) {
-    let target = lookup_peer_tx(state, sender_conn_id, session_id);
-    if let Some(peer_tx) = target {
-        send_control(
-            &peer_tx,
-            &RelayControlMessage::IceCandidate {
-                session_id: session_id.to_owned(),
-                candidates,
-            },
-        )
-        .await;
-    }
+fn sanitize_ice_candidates(candidates: Vec<UdpCandidate>) -> Vec<UdpCandidate> {
+    candidates
+        .into_iter()
+        .take(MAX_ICE_CANDIDATES_PER_MSG)
+        .filter(|candidate| {
+            let Ok(addr) = candidate.addr.parse::<SocketAddr>() else {
+                return false;
+            };
+            !addr.ip().is_unspecified() && !addr.ip().is_multicast()
+        })
+        .collect()
 }
 
-fn lookup_peer_tx(
+pub(super) fn lookup_peer_tx(
     state: &RelayState,
     sender_conn_id: u64,
     session_id: &str,
@@ -478,94 +363,7 @@ fn lookup_peer_tx(
     }
 }
 
-async fn cleanup_connection(
-    state: &RelayState,
-    conn_id: u64,
-    hosted_node_id: Option<&str>,
-    joined_sessions: &HashSet<String>,
-) {
-    if let Some(node_id) = hosted_node_id {
-        let orphan_sessions = {
-            let mut hosts = state
-                .hosts
-                .write()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if hosts.get(node_id).is_some_and(|h| h.conn_id == conn_id) {
-                hosts
-                    .remove(node_id)
-                    .map(|h| h.sessions.into_iter().collect::<Vec<_>>())
-                    .unwrap_or_default()
-            } else {
-                Vec::new()
-            }
-        };
-        let mut removed = Vec::new();
-        {
-            let mut sessions = state
-                .sessions
-                .write()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            for sid in orphan_sessions {
-                if let Some(entry) = sessions.remove(&sid) {
-                    removed.push((sid, entry.client_tx));
-                }
-            }
-        }
-        for (sid, client_tx) in removed {
-            state.limiter.remove_session(&sid);
-            send_control(
-                &client_tx,
-                &RelayControlMessage::PeerDisconnect {
-                    session_id: sid,
-                    reason: "宿主机与中继断开连接".to_owned(),
-                },
-            )
-            .await;
-        }
-    }
-
-    if !joined_sessions.is_empty() {
-        let mut notify_hosts = Vec::new();
-        {
-            let mut sessions = state
-                .sessions
-                .write()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            for sid in joined_sessions {
-                if let Some(entry) = sessions.get(sid)
-                    && entry.client_conn_id == conn_id
-                    && let Some(removed) = sessions.remove(sid)
-                {
-                    notify_hosts.push((sid.clone(), removed.host_node_id, removed.host_tx));
-                }
-            }
-        }
-        if !notify_hosts.is_empty() {
-            let mut hosts = state
-                .hosts
-                .write()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            for (sid, node_id, _) in &notify_hosts {
-                if let Some(host) = hosts.get_mut(node_id) {
-                    host.sessions.remove(sid);
-                }
-            }
-        }
-        for (sid, _, host_tx) in notify_hosts {
-            state.limiter.remove_session(&sid);
-            send_control(
-                &host_tx,
-                &RelayControlMessage::PeerDisconnect {
-                    session_id: sid,
-                    reason: "客户端已断开".to_owned(),
-                },
-            )
-            .await;
-        }
-    }
-}
-
-async fn send_control(tx: &mpsc::Sender<Message>, control: &RelayControlMessage) {
+pub(super) async fn send_control(tx: &mpsc::Sender<Message>, control: &RelayControlMessage) {
     if let Ok(text) = serde_json::to_string(control) {
         let _ = tx.send(Message::Text(text.into())).await;
     }

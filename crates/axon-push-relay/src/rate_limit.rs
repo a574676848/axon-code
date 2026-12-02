@@ -6,6 +6,7 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 const WINDOW_DURATION: Duration = Duration::from_secs(60);
+const MAX_TRACKED_IPS: usize = 4096;
 
 struct IpBucket {
     window_start: Instant,
@@ -32,8 +33,16 @@ impl IpRateLimiter {
             Ok(guard) => guard,
             Err(poisoned) => poisoned.into_inner(),
         };
-        if guard.len() > 4096 {
+        if !guard.contains_key(&ip) && guard.len() >= MAX_TRACKED_IPS {
             guard.retain(|_, bucket| now.duration_since(bucket.window_start) < WINDOW_DURATION);
+            if guard.len() >= MAX_TRACKED_IPS
+                && let Some(oldest_ip) = guard
+                    .iter()
+                    .min_by_key(|(_, bucket)| bucket.window_start)
+                    .map(|(addr, _)| *addr)
+            {
+                guard.remove(&oldest_ip);
+            }
         }
         let entry = guard.entry(ip).or_insert(IpBucket {
             window_start: now,

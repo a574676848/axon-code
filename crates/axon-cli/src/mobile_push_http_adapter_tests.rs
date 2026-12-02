@@ -123,7 +123,11 @@ async fn gateway_push_routes_and_offline_relay_delivery_e2e() {
     .unwrap();
 
     let dir = tempfile::TempDir::new().unwrap();
-    let store = Arc::new(MobilePushStore::open(dir.path()).unwrap());
+    let store = Arc::new(
+        MobilePushStore::open(dir.path())
+            .unwrap()
+            .with_allow_insecure_loopback(true),
+    );
     let dispatcher = MobilePushDispatcher::new(
         Arc::clone(&store),
         MobilePushDispatcherConfig {
@@ -131,6 +135,7 @@ async fn gateway_push_routes_and_offline_relay_delivery_e2e() {
             relay_url: format!("http://{}", relay.http_addr),
             relay_token: Some("relay-e2e-token".to_owned()),
             default_privacy_mode: PushPrivacyMode::Redacted,
+            allow_insecure_loopback: true,
         },
     );
     let bridge = EventStreamBridge::new();
@@ -417,4 +422,108 @@ async fn gateway_push_routes_and_offline_relay_delivery_e2e() {
     assert_eq!(store.list_summaries(None).len(), 2);
 
     relay.shutdown().await;
+}
+
+#[tokio::test]
+async fn blocks_ssrf_push_endpoints_and_skips_revoked_key_devices() {
+    use axon_daemon::infrastructure::gateway_auth::GatewayKeyStore;
+
+    let (probe_base, capture) = start_delivery_probes().await;
+    let dir = tempfile::TempDir::new().unwrap();
+
+    // 默认生产配置下应拒绝 http://127.0.0.1 与内网元数据 URL，并校验超限返回 409
+    let strict_store = Arc::new(MobilePushStore::open(dir.path()).unwrap());
+    let strict_dispatcher = MobilePushDispatcher::new(
+        Arc::clone(&strict_store),
+        MobilePushDispatcherConfig {
+            enabled: false,
+            ..MobilePushDispatcherConfig::default()
+        },
+    );
+    let strict_adapter = MobilePushHttpAdapter::new(strict_store, strict_dispatcher);
+    for bad in [
+        format!("{probe_base}/webhook"),
+        "https://169.254.169.254/latest/meta-data".to_owned(),
+    ] {
+        let resp = strict_adapter
+            .handle_request_as(
+                "POST",
+                "/api/v1/mobile/push/register",
+                None,
+                &serde_json::to_vec(&json!({
+                    "deviceId": "dev-ssrf",
+                    "provider": "webhook",
+                    "token": bad,
+                }))
+                .unwrap(),
+                Some(&GatewayIdentity::SuperAdmin),
+                None,
+            )
+            .unwrap();
+        assert_eq!(resp.status, 400);
+    }
+
+    // 吊销 Key 后，即使设备仍在存储中也不再接收离线事件推送
+    let key_dir = tempfile::TempDir::new().unwrap();
+    let key_store = GatewayKeyStore::open(key_dir.path(), "").unwrap();
+    let issued = key_store.create("Alice Phone").unwrap();
+    let active_identity = GatewayIdentity::Key {
+        id: issued.id.clone(),
+        label: issued.label.clone(),
+    };
+
+    let push_dir = tempfile::TempDir::new().unwrap();
+    let store = Arc::new(
+        MobilePushStore::open(push_dir.path())
+            .unwrap()
+            .with_allow_insecure_loopback(true),
+    );
+    let dispatcher = MobilePushDispatcher::new_with_key_store(
+        Arc::clone(&store),
+        MobilePushDispatcherConfig {
+            enabled: true,
+            allow_insecure_loopback: true,
+            ..MobilePushDispatcherConfig::default()
+        },
+        Some(Arc::clone(&key_store)),
+    );
+    let bridge = EventStreamBridge::new();
+    bridge.add_observer(Arc::clone(&dispatcher) as Arc<dyn axon_daemon::SessionEventObserver>);
+    let adapter = MobilePushHttpAdapter::new(Arc::clone(&store), Arc::clone(&dispatcher));
+
+    let reg = adapter
+        .handle_request_as(
+            "POST",
+            "/api/v1/mobile/push/register",
+            None,
+            &serde_json::to_vec(&json!({
+                "deviceId": "dev-revoked",
+                "provider": "webhook",
+                "token": format!("{probe_base}/webhook"),
+            }))
+            .unwrap(),
+            Some(&active_identity),
+            None,
+        )
+        .unwrap();
+    assert_eq!(reg.status, 200);
+
+    key_store.revoke(&issued.id).unwrap();
+
+    let completed = SessionEventRecord {
+        session_id: DaemonSessionId::new("sess-revoked").unwrap(),
+        sequence: 1,
+        generation: "gen-1".to_owned(),
+        event_type: "turn_completed".to_owned(),
+        payload_json: json!({
+            "interactionId": "int-revoked",
+            "status": "completed",
+            "response": "已吊销 Key 不应收到推送"
+        })
+        .to_string(),
+        emitted_at_ms: 100,
+    };
+    bridge.publish(&completed, &ConsumerCursor::new("gen-1", 1));
+    tokio::time::sleep(Duration::from_millis(120)).await;
+    assert!(capture.hits.lock().unwrap().is_empty());
 }

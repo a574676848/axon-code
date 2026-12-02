@@ -7,7 +7,7 @@
 use std::collections::{HashSet, VecDeque};
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use axon_session::SessionEventRecord;
 use hmac::{Hmac, KeyInit as _, Mac as _};
@@ -22,6 +22,7 @@ mod events;
 
 use events::{PushNoticeCandidate, extract_push_candidate, format_notice_body};
 
+use super::gateway_auth::GatewayKeyStore;
 use super::mobile_push_store::{
     MobilePushDeviceRecord, MobilePushStore, PushPrivacyMode, PushProvider,
 };
@@ -29,6 +30,7 @@ use super::mobile_push_store::{
 const DEDUP_CAPACITY: usize = 1024;
 const WORKER_QUEUE_CAPACITY: usize = 256;
 const HTTP_DELIVERY_TIMEOUT: Duration = Duration::from_secs(5);
+const TEST_PUSH_TOTAL_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// `MobilePushDispatcher` 运行配置。
 #[derive(Debug, Clone)]
@@ -41,6 +43,8 @@ pub struct MobilePushDispatcherConfig {
     pub relay_token: Option<String>,
     /// 全局默认通知隐私模式。
     pub default_privacy_mode: PushPrivacyMode,
+    /// 仅供本地集成测试开启，允许投递到本机回环测试探针端口；生产默认 `false`。
+    pub allow_insecure_loopback: bool,
 }
 
 impl Default for MobilePushDispatcherConfig {
@@ -50,6 +54,7 @@ impl Default for MobilePushDispatcherConfig {
             relay_url: String::new(),
             relay_token: None,
             default_privacy_mode: PushPrivacyMode::Redacted,
+            allow_insecure_loopback: false,
         }
     }
 }
@@ -79,9 +84,13 @@ struct NoticeDedupRing {
 }
 
 impl NoticeDedupRing {
-    fn accept_if_new(&mut self, notice_id: &str) -> bool {
+    fn contains(&self, notice_id: &str) -> bool {
+        notice_id.is_empty() || self.seen.contains(notice_id)
+    }
+
+    fn record(&mut self, notice_id: &str) {
         if notice_id.is_empty() || self.seen.contains(notice_id) {
-            return false;
+            return;
         }
         if self.order.len() >= DEDUP_CAPACITY
             && let Some(oldest) = self.order.pop_front()
@@ -90,6 +99,14 @@ impl NoticeDedupRing {
         }
         self.seen.insert(notice_id.to_owned());
         self.order.push_back(notice_id.to_owned());
+    }
+
+    #[cfg(test)]
+    fn accept_if_new(&mut self, notice_id: &str) -> bool {
+        if self.contains(notice_id) {
+            return false;
+        }
+        self.record(notice_id);
         true
     }
 }
@@ -97,53 +114,83 @@ impl NoticeDedupRing {
 /// Daemon 移动端系统推送分发器。
 pub struct MobilePushDispatcher {
     store: Arc<MobilePushStore>,
+    key_store: Option<Arc<GatewayKeyStore>>,
     config: MobilePushDispatcherConfig,
     agent: ureq::Agent,
     dedup: Mutex<NoticeDedupRing>,
-    worker_tx: Mutex<mpsc::SyncSender<PushNoticeCandidate>>,
+    worker_tx: Option<Mutex<mpsc::SyncSender<PushNoticeCandidate>>>,
 }
 
 impl MobilePushDispatcher {
-    /// 构造分发器并拉起后台异步投递线程。
+    /// 构造分发器并在启用推送时拉起后台异步投递线程。
     #[must_use]
     pub fn new(store: Arc<MobilePushStore>, config: MobilePushDispatcherConfig) -> Arc<Self> {
+        Self::new_with_key_store(store, config, None)
+    }
+
+    /// 构造分发器并注入可选的多 Key 存储，以便跳过已吊销 Key 登记的设备。
+    #[must_use]
+    pub fn new_with_key_store(
+        store: Arc<MobilePushStore>,
+        config: MobilePushDispatcherConfig,
+        key_store: Option<Arc<GatewayKeyStore>>,
+    ) -> Arc<Self> {
         axon_rustls_provider::ensure_rustls_crypto_provider();
-        let agent = ureq::Agent::new_with_config(
-            ureq::config::Config::builder()
-                .timeout_global(Some(HTTP_DELIVERY_TIMEOUT))
-                .http_status_as_error(false)
-                .build(),
-        );
-        let (tx, rx) = mpsc::sync_channel::<PushNoticeCandidate>(WORKER_QUEUE_CAPACITY);
-        let worker_store = Arc::clone(&store);
-        let worker_config = config.clone();
-        let worker_agent = agent.clone();
-        let _ = thread::Builder::new()
-            .name("axon-mobile-push-worker".to_owned())
-            .spawn(move || {
-                while let Ok(candidate) = rx.recv() {
-                    let devices = worker_store.list_devices_for_dispatch();
-                    for device in devices {
-                        let outcome =
-                            deliver_to_device(&worker_agent, &worker_config, &device, &candidate);
-                        if !outcome.ok {
-                            axon_logger::warning(&format!(
-                                "[mobile-push] 投递失败 device={} provider={} err={}",
-                                outcome.device_id,
-                                outcome.provider,
-                                outcome.error.as_deref().unwrap_or("unknown")
-                            ));
+        let agent = ureq::Agent::config_builder()
+            .timeout_global(Some(HTTP_DELIVERY_TIMEOUT))
+            .http_status_as_error(false)
+            .max_redirects(0)
+            .tls_config(
+                ureq::tls::TlsConfig::builder()
+                    .root_certs(ureq::tls::RootCerts::PlatformVerifier)
+                    .build(),
+            )
+            .build()
+            .new_agent();
+        let worker_tx = if config.enabled {
+            let (tx, rx) = mpsc::sync_channel::<PushNoticeCandidate>(WORKER_QUEUE_CAPACITY);
+            let worker_store = Arc::clone(&store);
+            let worker_key_store = key_store.clone();
+            let worker_config = config.clone();
+            let worker_agent = agent.clone();
+            let _ = thread::Builder::new()
+                .name("axon-mobile-push-worker".to_owned())
+                .spawn(move || {
+                    while let Ok(candidate) = rx.recv() {
+                        let devices = worker_store.list_devices_for_dispatch();
+                        for device in devices {
+                            if !is_device_owner_active(worker_key_store.as_deref(), &device) {
+                                continue;
+                            }
+                            let outcome = deliver_to_device(
+                                &worker_agent,
+                                &worker_config,
+                                &device,
+                                &candidate,
+                            );
+                            if !outcome.ok {
+                                axon_logger::warning(&format!(
+                                    "[mobile-push] 投递失败 device={} provider={} err={}",
+                                    outcome.device_id,
+                                    outcome.provider,
+                                    outcome.error.as_deref().unwrap_or("unknown")
+                                ));
+                            }
                         }
                     }
-                }
-            });
+                });
+            Some(Mutex::new(tx))
+        } else {
+            None
+        };
 
         Arc::new(Self {
             store,
+            key_store,
             config,
             agent,
             dedup: Mutex::new(NoticeDedupRing::default()),
-            worker_tx: Mutex::new(tx),
+            worker_tx,
         })
     }
 
@@ -193,9 +240,30 @@ impl MobilePushDispatcher {
             redacted_body: "推送通道连通性测试正常，点击可打开 Axon。",
             summary_raw: summary_text,
         };
+        let deadline = Instant::now() + TEST_PUSH_TOTAL_TIMEOUT;
         let outcomes = devices
             .iter()
-            .map(|device| deliver_to_device(&self.agent, &self.config, device, &candidate))
+            .map(|device| {
+                if !is_device_owner_active(self.key_store.as_deref(), device) {
+                    return MobilePushDeliveryOutcome {
+                        device_id: device.device_id.clone(),
+                        provider: device.provider.as_str().to_owned(),
+                        ok: false,
+                        status: None,
+                        error: Some("设备归属的 Gateway Key 已被吊销".to_owned()),
+                    };
+                }
+                if Instant::now() >= deadline {
+                    return MobilePushDeliveryOutcome {
+                        device_id: device.device_id.clone(),
+                        provider: device.provider.as_str().to_owned(),
+                        ok: false,
+                        status: None,
+                        error: Some("批量测试推送已达总超时上限，已跳过后续设备".to_owned()),
+                    };
+                }
+                deliver_to_device(&self.agent, &self.config, device, &candidate)
+            })
             .collect();
         (notice_id, outcomes)
     }
@@ -207,6 +275,16 @@ impl MobilePushDispatcher {
     }
 }
 
+fn is_device_owner_active(
+    key_store: Option<&GatewayKeyStore>,
+    device: &MobilePushDeviceRecord,
+) -> bool {
+    match (key_store, device.owner_key_id.as_deref()) {
+        (Some(store), Some(owner_key_id)) => store.is_key_active(owner_key_id),
+        _ => true,
+    }
+}
+
 impl SessionEventObserver for MobilePushDispatcher {
     fn on_session_event(&self, event: &SessionEventRecord, active_subscribers: usize) {
         if !self.config.enabled || active_subscribers > 0 {
@@ -215,18 +293,32 @@ impl SessionEventObserver for MobilePushDispatcher {
         let Some(candidate) = extract_push_candidate(event) else {
             return;
         };
-        let is_new = {
+        let notice_id = candidate.notice_id.clone();
+        if notice_id.is_empty() {
+            return;
+        }
+        {
+            let dedup = self
+                .dedup
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if dedup.contains(&notice_id) {
+                return;
+            }
+        }
+        let Some(worker_tx) = self.worker_tx.as_ref() else {
+            return;
+        };
+        let sent = worker_tx
+            .lock()
+            .ok()
+            .is_some_and(|tx| tx.try_send(candidate).is_ok());
+        if sent {
             let mut dedup = self
                 .dedup
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            dedup.accept_if_new(&candidate.notice_id)
-        };
-        if !is_new {
-            return;
-        }
-        if let Ok(tx) = self.worker_tx.lock() {
-            let _ = tx.try_send(candidate);
+            dedup.record(&notice_id);
         }
     }
 }
@@ -245,12 +337,12 @@ fn deliver_to_device(
         PushProvider::Apns | PushProvider::Fcm => {
             deliver_via_relay(agent, config, device, candidate, title, &body, privacy)
         }
-        PushProvider::UnifiedPush => {
-            deliver_direct_http(agent, device, candidate, title, &body, privacy, false)
-        }
-        PushProvider::Webhook => {
-            deliver_direct_http(agent, device, candidate, title, &body, privacy, true)
-        }
+        PushProvider::UnifiedPush => deliver_direct_http(
+            agent, config, device, candidate, title, &body, privacy, false,
+        ),
+        PushProvider::Webhook => deliver_direct_http(
+            agent, config, device, candidate, title, &body, privacy, true,
+        ),
     }
 }
 
@@ -306,6 +398,7 @@ fn deliver_via_relay(
 
 fn deliver_direct_http(
     agent: &ureq::Agent,
+    config: &MobilePushDispatcherConfig,
     device: &MobilePushDeviceRecord,
     candidate: &PushNoticeCandidate,
     title: &str,
@@ -313,6 +406,21 @@ fn deliver_direct_http(
     privacy: PushPrivacyMode,
     sign_webhook: bool,
 ) -> MobilePushDeliveryOutcome {
+    let validated_url = match super::mobile_push_ssrf::validate_push_endpoint_resolved(
+        device.token.trim(),
+        config.allow_insecure_loopback,
+    ) {
+        Ok(url) => url,
+        Err(message) => {
+            return MobilePushDeliveryOutcome {
+                device_id: device.device_id.clone(),
+                provider: device.provider.as_str().to_owned(),
+                ok: false,
+                status: None,
+                error: Some(message),
+            };
+        }
+    };
     let payload = json!({
         "noticeId": candidate.notice_id,
         "kind": candidate.kind,
@@ -326,7 +434,7 @@ fn deliver_direct_http(
     });
     let payload_bytes = serde_json::to_vec(&payload).unwrap_or_default();
     let mut request = agent
-        .post(device.token.trim())
+        .post(validated_url.as_str())
         .header("content-type", "application/json")
         .header("x-axon-notice-id", &candidate.notice_id);
     if sign_webhook
@@ -351,13 +459,7 @@ fn execute_post(
         Ok(response) => {
             let status = response.status().as_u16();
             let ok = (200..300).contains(&status);
-            let error = if ok {
-                None
-            } else {
-                let text = response.into_body().read_to_string().unwrap_or_default();
-                let snippet: String = text.chars().take(120).collect();
-                Some(format!("HTTP {status}：{snippet}"))
-            };
+            let error = (!ok).then(|| format!("上游返回 HTTP {status}"));
             MobilePushDeliveryOutcome {
                 device_id: device.device_id.clone(),
                 provider: device.provider.as_str().to_owned(),
@@ -371,8 +473,19 @@ fn execute_post(
             provider: device.provider.as_str().to_owned(),
             ok: false,
             status: None,
-            error: Some(error.to_string()),
+            error: Some(redact_delivery_error(&error)),
         },
+    }
+}
+
+fn redact_delivery_error(error: &ureq::Error) -> String {
+    match error {
+        ureq::Error::Timeout(_) | ureq::Error::BodyStalled => "推送下游请求超时".to_owned(),
+        ureq::Error::Tls(_) | ureq::Error::TlsRequired => "推送下游 TLS 证书校验失败".to_owned(),
+        ureq::Error::HostNotFound => "推送下游域名解析失败".to_owned(),
+        ureq::Error::ConnectionFailed => "推送下游连接被拒绝".to_owned(),
+        ureq::Error::Io(_) => "推送下游网络 IO 异常".to_owned(),
+        _ => "推送下游 HTTP 投递失败".to_owned(),
     }
 }
 
@@ -434,5 +547,36 @@ mod tests {
         let sig = compute_hmac_sha256_header("top-secret", br#"{"hello":"world"}"#);
         assert!(sig.starts_with("sha256="));
         assert_eq!(sig.len(), 7 + 64);
+    }
+
+    #[test]
+    fn disabled_dispatcher_skips_worker_thread_and_blocks_ssrf_targets() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let store = Arc::new(MobilePushStore::open(dir.path()).unwrap());
+        let dispatcher = MobilePushDispatcher::new(store, MobilePushDispatcherConfig::default());
+        assert!(dispatcher.worker_tx.is_none());
+
+        let internal_device = MobilePushDeviceRecord {
+            device_id: "ssrf-test".to_owned(),
+            device_name: "SSRF".to_owned(),
+            platform: "webhook".to_owned(),
+            provider: PushProvider::Webhook,
+            token: "https://169.254.169.254/latest/meta-data".to_owned(),
+            webhook_secret: None,
+            privacy_mode: None,
+            owner_key_id: None,
+            registered_at_ms: 1,
+            updated_at_ms: 1,
+        };
+        let (_, outcomes) = dispatcher.send_test_push(&[internal_device], None, None);
+        assert_eq!(outcomes.len(), 1);
+        assert!(!outcomes[0].ok);
+        assert!(
+            !outcomes[0]
+                .error
+                .as_deref()
+                .unwrap_or_default()
+                .contains("169.254.169.254")
+        );
     }
 }

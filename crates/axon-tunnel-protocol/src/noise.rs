@@ -7,7 +7,7 @@
 
 use std::collections::{HashSet, VecDeque};
 
-use zeroize::{Zeroize, ZeroizeOnDrop};
+use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 use crate::crypto::{
     StaticKeypair, aead_decrypt, aead_encrypt, dh, hkdf2, hkdf3, sha256, verify_fingerprint,
@@ -90,13 +90,13 @@ impl CipherState {
     ///
     /// 当前无密钥时返回错误。
     pub fn rekey(&mut self) -> Result<(), ProtocolError> {
-        let key = self.key.ok_or_else(|| {
+        let key = Zeroizing::new(self.key.ok_or_else(|| {
             ProtocolError::InvalidHandshakeState("CipherState 尚未初始化密钥".to_owned())
-        })?;
-        let encrypted = aead_encrypt(&key, u64::MAX, &[], &[0_u8; 32])?;
-        let mut next = [0_u8; 32];
+        })?);
+        let encrypted = Zeroizing::new(aead_encrypt(&key, u64::MAX, &[], &[0_u8; 32])?);
+        let mut next = Zeroizing::new([0_u8; 32]);
         next.copy_from_slice(&encrypted[..32]);
-        self.key = Some(next);
+        self.key = Some(*next);
         Ok(())
     }
 
@@ -294,9 +294,10 @@ impl SymmetricState {
     }
 
     fn mix_key(&mut self, ikm: &[u8]) {
-        let (next_ck, temp_k) = hkdf2(&self.ck, ikm);
+        let (next_ck, mut temp_k) = hkdf2(&self.ck, ikm);
         self.ck = next_ck;
         self.cipher = CipherState::with_key(temp_k);
+        temp_k.zeroize();
     }
 
     fn encrypt_and_hash(&mut self, plaintext: &[u8]) -> Result<Vec<u8>, ProtocolError> {
@@ -320,8 +321,12 @@ impl SymmetricState {
     }
 
     fn split(&self) -> (CipherState, CipherState) {
-        let (k1, k2) = hkdf2(&self.ck, &[]);
-        (CipherState::with_key(k1), CipherState::with_key(k2))
+        let (mut k1, mut k2) = hkdf2(&self.ck, &[]);
+        let c1 = CipherState::with_key(k1);
+        let c2 = CipherState::with_key(k2);
+        k1.zeroize();
+        k2.zeroize();
+        (c1, c2)
     }
 }
 
@@ -349,14 +354,19 @@ impl NoiseTransport {
     pub fn derive_datagram_pair(
         &self,
     ) -> Result<(DatagramCipherState, DatagramCipherState), ProtocolError> {
-        let tx_seed = self.tx.export_key()?;
-        let rx_seed = self.rx.export_key()?;
-        let (_, tx_dgram, _) = hkdf3(&tx_seed, b"axon-p2p-dgram");
-        let (_, rx_dgram, _) = hkdf3(&rx_seed, b"axon-p2p-dgram");
-        Ok((
-            DatagramCipherState::new(tx_dgram),
-            DatagramCipherState::new(rx_dgram),
-        ))
+        let tx_seed = Zeroizing::new(self.tx.export_key()?);
+        let rx_seed = Zeroizing::new(self.rx.export_key()?);
+        let (mut tx_pad1, mut tx_dgram, mut tx_pad3) = hkdf3(&tx_seed, b"axon-p2p-dgram");
+        let (mut rx_pad1, mut rx_dgram, mut rx_pad3) = hkdf3(&rx_seed, b"axon-p2p-dgram");
+        let tx_state = DatagramCipherState::new(tx_dgram);
+        let rx_state = DatagramCipherState::new(rx_dgram);
+        tx_pad1.zeroize();
+        tx_dgram.zeroize();
+        tx_pad3.zeroize();
+        rx_pad1.zeroize();
+        rx_dgram.zeroize();
+        rx_pad3.zeroize();
+        Ok((tx_state, rx_state))
     }
 }
 
@@ -440,8 +450,8 @@ impl InitiatorHandshake {
         out.extend_from_slice(&e_pub);
 
         // es
-        let es = dh(eph.private_bytes(), &self.remote_static_pub)?;
-        self.symmetric.mix_key(&es);
+        let es = Zeroizing::new(dh(eph.private_bytes(), &self.remote_static_pub)?);
+        self.symmetric.mix_key(&*es);
 
         // s
         let encrypted_s = self
@@ -450,8 +460,11 @@ impl InitiatorHandshake {
         out.extend_from_slice(&encrypted_s);
 
         // ss
-        let ss = dh(self.local_static.private_bytes(), &self.remote_static_pub)?;
-        self.symmetric.mix_key(&ss);
+        let ss = Zeroizing::new(dh(
+            self.local_static.private_bytes(),
+            &self.remote_static_pub,
+        )?);
+        self.symmetric.mix_key(&*ss);
 
         // payload
         let encrypted_payload = self.symmetric.encrypt_and_hash(payload)?;
@@ -490,12 +503,12 @@ impl InitiatorHandshake {
         self.symmetric.mix_hash(&re_pub);
 
         // ee
-        let ee = dh(eph.private_bytes(), &re_pub)?;
-        self.symmetric.mix_key(&ee);
+        let ee = Zeroizing::new(dh(eph.private_bytes(), &re_pub)?);
+        self.symmetric.mix_key(&*ee);
 
         // se
-        let se = dh(self.local_static.private_bytes(), &re_pub)?;
-        self.symmetric.mix_key(&se);
+        let se = Zeroizing::new(dh(self.local_static.private_bytes(), &re_pub)?);
+        self.symmetric.mix_key(&*se);
 
         // payload
         let payload = self.symmetric.decrypt_and_hash(&message[32..])?;
@@ -577,16 +590,16 @@ impl ResponderHandshake {
         let mut sym = self.symmetric.clone();
         sym.mix_hash(&re_pub);
 
-        let es = dh(self.local_static.private_bytes(), &re_pub)?;
-        sym.mix_key(&es);
+        let es = Zeroizing::new(dh(self.local_static.private_bytes(), &re_pub)?);
+        sym.mix_key(&*es);
 
         let rs_bytes = sym.decrypt_and_hash(&message[32..80])?;
         let rs_pub: [u8; 32] = rs_bytes
             .try_into()
             .map_err(|_| ProtocolError::InvalidFormat("对端静态公钥长度错误".to_owned()))?;
 
-        let ss = dh(self.local_static.private_bytes(), &rs_pub)?;
-        sym.mix_key(&ss);
+        let ss = Zeroizing::new(dh(self.local_static.private_bytes(), &rs_pub)?);
+        sym.mix_key(&*ss);
 
         let payload = sym.decrypt_and_hash(&message[80..])?;
 
@@ -634,11 +647,11 @@ impl ResponderHandshake {
         self.symmetric.mix_hash(&e_pub);
         out.extend_from_slice(&e_pub);
 
-        let ee = dh(eph.private_bytes(), &re_pub)?;
-        self.symmetric.mix_key(&ee);
+        let ee = Zeroizing::new(dh(eph.private_bytes(), &re_pub)?);
+        self.symmetric.mix_key(&*ee);
 
-        let se = dh(eph.private_bytes(), &rs_pub)?;
-        self.symmetric.mix_key(&se);
+        let se = Zeroizing::new(dh(eph.private_bytes(), &rs_pub)?);
+        self.symmetric.mix_key(&*se);
 
         let encrypted_payload = self.symmetric.encrypt_and_hash(payload)?;
         out.extend_from_slice(&encrypted_payload);

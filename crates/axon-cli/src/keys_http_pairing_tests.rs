@@ -66,6 +66,7 @@ impl GatewayEgress for EmptyEgress {
 fn agent() -> ureq::Agent {
     ureq::Agent::config_builder()
         .http_status_as_error(false)
+        .max_idle_connections(0)
         .build()
         .new_agent()
 }

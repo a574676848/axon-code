@@ -105,6 +105,9 @@ pub(crate) fn probe_candidates_within(
                             attempted,
                         };
                     }
+                    WsProbeOutcome::CertificateInvalid(reason) => {
+                        cert_failure.get_or_insert(ProbeFailure::CertificateInvalid(reason));
+                    }
                     other => {
                         let msg = views::ws_probe_view(&other).message;
                         last_unreachable = Some(ProbeFailure::Unreachable(msg));

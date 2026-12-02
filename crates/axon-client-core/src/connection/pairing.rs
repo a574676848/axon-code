@@ -194,13 +194,15 @@ pub fn redeem_pairing_qr(
         match redeem_and_probe_direct(
             &candidates,
             &candidate_http_bases,
+            payload.tunnel.as_ref(),
             &payload.pair_token,
             device_name,
             &profile_label,
             deadline,
         ) {
             Ok(outcome) => return Ok(outcome),
-            Err(direct_err) => {
+            Err(DirectRedeemError::Terminal(err)) => return Err(err),
+            Err(DirectRedeemError::Unreachable(direct_err)) => {
                 if let Some(tunnel) = payload.tunnel.as_ref() {
                     return redeem_via_tunnel(
                         tunnel,
@@ -229,21 +231,35 @@ pub fn redeem_pairing_qr(
     Err("配对二维码缺少可用的网关候选地址".to_owned())
 }
 
+enum DirectRedeemError {
+    Unreachable(String),
+    Terminal(String),
+}
+
 fn redeem_and_probe_direct(
     candidates: &[CloudAddress],
     candidate_http_bases: &[String],
+    tunnel: Option<&TunnelPairingInfo>,
     pair_token: &str,
     device_name: Option<&str>,
     profile_label: &str,
     deadline: Deadline,
-) -> Result<RedeemedPairing, String> {
+) -> Result<RedeemedPairing, DirectRedeemError> {
     let redeemed = redeem_across_candidates(candidates, pair_token, device_name, deadline)?;
-    let probe_outcome =
-        probe_candidates_within(candidate_http_bases, Some(redeemed.1.expose()), deadline);
+    // 兑换已成功的候选优先探测，不再重打排在前面但已证实不可达的候选地址。
+    let mut probe_order = Vec::with_capacity(candidate_http_bases.len());
+    probe_order.push(redeemed.0.http_base.clone());
+    for base in candidate_http_bases {
+        if base != &redeemed.0.http_base {
+            probe_order.push(base.clone());
+        }
+    }
+    let probe_outcome = probe_candidates_within(&probe_order, Some(redeemed.1.expose()), deadline);
     let (http_base, ws_base) = if let Some(winner) = probe_outcome.winner {
         (winner.http_base, winner.ws_base)
     } else if let Some(failure) = probe_outcome.failure {
-        return Err(failure.message());
+        // 到这一步一次性配对码已在服务端消费，不能再拿同一枚配对码去走穿透回退。
+        return Err(DirectRedeemError::Terminal(failure.message()));
     } else {
         (redeemed.0.http_base, redeemed.0.ws_base)
     };
@@ -253,7 +269,7 @@ fn redeem_and_probe_direct(
         ws_base,
         candidate_http_bases: candidate_http_bases.to_vec(),
         credential: redeemed.1,
-        tunnel: None,
+        tunnel: tunnel.cloned(),
     })
 }
 
@@ -330,13 +346,13 @@ fn redeem_across_candidates(
     pair_token: &str,
     device_name: Option<&str>,
     deadline: Deadline,
-) -> Result<(CloudAddress, PendingCredential), String> {
+) -> Result<(CloudAddress, PendingCredential), DirectRedeemError> {
     let mut body = serde_json::json!({ "pairToken": pair_token });
     if let Some(device) = device_name.map(str::trim).filter(|value| !value.is_empty()) {
         body["deviceName"] = serde_json::Value::String(device.to_owned());
     }
-    let body_bytes =
-        serde_json::to_vec(&body).map_err(|error| format!("构造配对请求失败：{error}"))?;
+    let body_bytes = serde_json::to_vec(&body)
+        .map_err(|error| DirectRedeemError::Terminal(format!("构造配对请求失败：{error}")))?;
 
     let mut cert_failure: Option<ProbeFailure> = None;
     let mut last_unreachable: Option<ProbeFailure> = None;
@@ -346,7 +362,9 @@ fn redeem_across_candidates(
             break;
         };
         let slots = u32::try_from(candidates.len() - idx).unwrap_or(1).max(1);
-        let slot_timeout = (remaining / slots).max(Duration::from_millis(300));
+        let slot_timeout = (remaining / slots)
+            .max(Duration::from_millis(300))
+            .min(remaining);
         let url = format!("{}{PAIR_REDEEM_PATH}", addr.http_base.trim_end_matches('/'));
         match endpoint::http_agent(slot_timeout)
             .post(&url)
@@ -358,16 +376,22 @@ fn redeem_across_candidates(
                 let status = response.status().as_u16();
                 let text = response.into_body().read_to_string().unwrap_or_default();
                 if status == 200 {
-                    let parsed: RedeemKeyResponse = serde_json::from_str(&text)
-                        .map_err(|error| format!("配对回执无法识别：{error}"))?;
+                    let parsed: RedeemKeyResponse =
+                        serde_json::from_str(&text).map_err(|error| {
+                            DirectRedeemError::Terminal(format!("配对回执无法识别：{error}"))
+                        })?;
                     let pending = PendingCredential::new(parsed.plaintext);
                     if pending.is_empty() {
-                        return Err("网关返回了空的普通 Key".to_owned());
+                        return Err(DirectRedeemError::Terminal(
+                            "网关返回了空的普通 Key".to_owned(),
+                        ));
                     }
                     return Ok((addr.clone(), pending));
                 }
                 if status == 401 || status == 403 {
-                    return Err("配对码无效、已过期或已被使用，请重新扫码".to_owned());
+                    return Err(DirectRedeemError::Terminal(
+                        "配对码无效、已过期或已被使用，请重新扫码".to_owned(),
+                    ));
                 }
                 last_unreachable = Some(ProbeFailure::Unreachable(format!(
                     "配对接口返回状态码 {status}"
@@ -384,10 +408,15 @@ fn redeem_across_candidates(
         }
     }
 
-    if let Some(failure) = cert_failure.or(last_unreachable) {
-        return Err(failure.message());
+    if let Some(failure) = cert_failure {
+        return Err(DirectRedeemError::Terminal(failure.message()));
     }
-    Err("配对请求超时：所有候选地址均不可达".to_owned())
+    if let Some(failure) = last_unreachable {
+        return Err(DirectRedeemError::Unreachable(failure.message()));
+    }
+    Err(DirectRedeemError::Unreachable(
+        "配对请求超时：所有候选地址均不可达".to_owned(),
+    ))
 }
 
 /// 扫描二维码并完成兑换、凭据库安全落盘与多候选云端建档。
@@ -409,15 +438,21 @@ pub fn connection_pair_from_qr(
         .unwrap_or(&redeemed.profile_label)
         .to_owned();
 
-    let (credential, session_secret) = match secret_store::status() {
+    let (credential, new_key_id, session_secret) = match secret_store::status() {
         SecretStoreStatus::Available => {
             let key_id = uuid::Uuid::new_v4().to_string();
             redeemed.credential.persist(&key_id)?;
-            (CredentialSource::Keychain { key_id }, None)
+            (
+                CredentialSource::Keychain {
+                    key_id: key_id.clone(),
+                },
+                Some(key_id),
+                None,
+            )
         }
         SecretStoreStatus::Unavailable { .. } => {
             let secret = redeemed.credential.expose().to_owned();
-            (CredentialSource::SessionOnly, Some(secret))
+            (CredentialSource::SessionOnly, None, Some(secret))
         }
     };
 
@@ -425,7 +460,34 @@ pub fn connection_pair_from_qr(
     let ws_base = redeemed.ws_base;
     let candidates = redeemed.candidate_http_bases;
     let tunnel = redeemed.tunnel;
-    runtime().update_document(|document| {
+    let update_result = runtime().update_document(|document| {
+        let old_key_id = if let Some(tunnel_info) = tunnel.as_ref() {
+            document
+                .profiles
+                .values()
+                .find_map(|section| match &section.meta.spec {
+                    EndpointSpec::Tunnel {
+                        host_fingerprint, ..
+                    } if host_fingerprint == &tunnel_info.fingerprint => {
+                        section.meta.credential.keychain_key().map(str::to_owned)
+                    }
+                    _ => None,
+                })
+        } else {
+            document
+                .profiles
+                .values()
+                .find_map(|section| match &section.meta.spec {
+                    EndpointSpec::Cloud {
+                        http_base: existing,
+                        ..
+                    } if existing == &http_base => {
+                        section.meta.credential.keychain_key().map(str::to_owned)
+                    }
+                    _ => None,
+                })
+        };
+
         let profile_id = if let Some(tunnel_info) = tunnel.clone() {
             document.upsert_tunnel_profile(
                 &label,
@@ -449,13 +511,23 @@ pub fn connection_pair_from_qr(
             )
         };
         document.client.last_profile_id = Some(profile_id);
-        Ok(())
-    })?;
-    crate::transport::clear_cached_tunnel_client();
-    if let Some(secret) = session_secret {
-        runtime().set_session_secret(Some(secret));
+        document.client.onboarding_version = super::store::ONBOARDING_VERSION;
+        Ok(old_key_id)
+    });
+    match update_result {
+        Ok(Some(old_id)) if new_key_id.as_deref() != Some(old_id.as_str()) => {
+            let _ = secret_store::delete(&old_id);
+        }
+        Ok(_) => {}
+        Err(error) => {
+            if let Some(ref key_id) = new_key_id {
+                let _ = secret_store::delete(key_id);
+            }
+            return Err(error);
+        }
     }
-    let _ = runtime().complete_onboarding();
+    crate::transport::clear_cached_tunnel_client();
+    runtime().set_session_secret(session_secret);
     Ok(views::snapshot())
 }
 
@@ -467,202 +539,5 @@ fn unix_now_ms() -> u64 {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use std::collections::HashMap;
-    use std::io::{Read as _, Write as _};
-    use std::net::TcpListener;
-    use std::sync::Mutex;
-    use std::thread;
-
-    use crate::connection::secret_store::SecretStorePort;
-
-    struct MemorySecretStore(Mutex<HashMap<String, String>>);
-
-    impl MemorySecretStore {
-        fn new() -> Self {
-            Self(Mutex::new(HashMap::new()))
-        }
-    }
-
-    impl SecretStorePort for MemorySecretStore {
-        fn status(&self) -> SecretStoreStatus {
-            SecretStoreStatus::Available
-        }
-
-        fn store(&self, key_id: &str, secret: &str) -> Result<(), String> {
-            self.0
-                .lock()
-                .expect("secret lock")
-                .insert(key_id.to_owned(), secret.to_owned());
-            Ok(())
-        }
-
-        fn load(&self, key: &str) -> Result<Option<String>, String> {
-            Ok(self.0.lock().expect("secret lock").get(key).cloned())
-        }
-
-        fn delete(&self, key: &str) -> Result<(), String> {
-            self.0.lock().expect("secret lock").remove(key);
-            Ok(())
-        }
-    }
-
-    #[test]
-    fn parses_pairing_uri_and_rejects_expired_or_invalid_tokens() {
-        let json = serde_json::json!({
-            "v": 1,
-            "name": "Home PC",
-            "endpoints": ["http://192.168.1.20:3143", "https://axon.example.com", "http://192.168.1.20:3143"],
-            "pairToken": "axon_pair_id1_secret",
-            "expiresAtMs": 2000
-        });
-        let encoded =
-            base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(json.to_string().as_bytes());
-        let uri = format!("{PAIRING_URI_PREFIX}{encoded}");
-
-        let parsed = parse_pairing_qr_at(&uri, 1000).expect("合法配对 URI 应可解析");
-        assert_eq!(parsed.name.as_deref(), Some("Home PC"));
-        assert_eq!(
-            parsed.endpoints,
-            vec![
-                "http://192.168.1.20:3143".to_owned(),
-                "https://axon.example.com".to_owned()
-            ]
-        );
-
-        let expired = parse_pairing_qr_at(&uri, 2000).expect_err("过期必须拒绝");
-        assert!(expired.contains("过期"), "{expired}");
-
-        let bad_ver = parse_pairing_qr_at(
-            r#"{"v":2,"endpoints":["http://127.0.0.1:3143"],"pairToken":"axon_pair_a_b","expiresAtMs":9999}"#,
-            1,
-        )
-        .expect_err("不支持的版本必须拒绝");
-        assert!(bad_ver.contains("版本"), "{bad_ver}");
-
-        let bad_token = parse_pairing_qr_at(
-            r#"{"v":1,"endpoints":["http://127.0.0.1:3143"],"pairToken":"sk-not-pair","expiresAtMs":9999}"#,
-            1,
-        )
-        .expect_err("非法前缀必须拒绝");
-        assert!(bad_token.contains("Token"), "{bad_token}");
-    }
-
-    #[test]
-    fn redeem_falls_back_across_candidates_and_saves_to_secret_store() {
-        let store = MemorySecretStore::new();
-
-        let dead_listener = TcpListener::bind("127.0.0.1:0").expect("绑定测试端口");
-        let dead_url = format!("http://{}", dead_listener.local_addr().expect("地址"));
-        drop(dead_listener);
-
-        let live_listener = TcpListener::bind("127.0.0.1:0").expect("绑定测试端口");
-        let live_addr = live_listener.local_addr().expect("地址");
-        let live_url = format!("http://{live_addr}");
-        thread::spawn(move || {
-            for _ in 0..4 {
-                let Ok((mut stream, _)) = live_listener.accept() else {
-                    break;
-                };
-                let mut buf = [0_u8; 4096];
-                let n = stream.read(&mut buf).unwrap_or(0);
-                let req = String::from_utf8_lossy(&buf[..n]);
-                let first_line = req.lines().next().unwrap_or("");
-                let resp = if first_line.contains(PAIR_REDEEM_PATH) {
-                    let body = r#"{"id":"key-1","label":"axon-app-Phone","plaintext":"axon_key_key-1_redeemed","createdAtMs":100}"#;
-                    format!(
-                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                        body.len()
-                    )
-                } else if first_line.contains("/api/v1/meta") {
-                    let body = r#"{"protocolVersion":1,"capabilities":{"files":true,"dirs":true,"attachments":true,"config":true,"secrets":true,"providers":true,"mcp":true,"skills":true,"documents":true,"system_status":true,"service_control":false,"terminal":false},"serverTimeMs":1760000000000,"uploadLimitBytes":67108864,"superAdmin":false}"#;
-                    format!(
-                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                        body.len()
-                    )
-                } else if first_line.contains("/api/v1/system/status") {
-                    let body = format!(
-                        r#"{{"serverTimeMs":1760000000020,"buildVersion":"0.0.2","httpPort":{},"webSocketPort":{}}}"#,
-                        live_addr.port(),
-                        live_addr.port()
-                    );
-                    format!(
-                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                        body.len()
-                    )
-                } else {
-                    "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n"
-                        .to_owned()
-                };
-                let _ = stream.write_all(resp.as_bytes());
-            }
-        });
-
-        let payload = PairingQrPayload {
-            v: 1,
-            name: Some("Studio".to_owned()),
-            endpoints: vec![dead_url, live_url.clone()],
-            pair_token: "axon_pair_p1_s1".to_owned(),
-            expires_at_ms: unix_now_ms() + 60_000,
-            tunnel: None,
-        };
-        let redeemed = redeem_pairing_qr(&payload, Some("Phone"), Duration::from_secs(5))
-            .expect("回退兑换与探活应成功");
-        assert_eq!(redeemed.http_base, live_url);
-        assert_eq!(redeemed.credential.expose(), "axon_key_key-1_redeemed");
-        assert_eq!(redeemed.candidate_http_bases.len(), 2);
-
-        redeemed
-            .credential
-            .persist_with(&store, "test-profile-key")
-            .expect("存入内存 SecretStore");
-        assert_eq!(
-            store.load("test-profile-key").expect("读取凭据").as_deref(),
-            Some("axon_key_key-1_redeemed")
-        );
-    }
-
-    #[test]
-    fn parse_tunnel_pairing_qr_accepts_empty_endpoints_and_rejects_bad_fingerprint() {
-        let kp = axon_tunnel_protocol::StaticKeypair::generate().expect("生成密钥对");
-        let valid_json = serde_json::json!({
-            "v": 1,
-            "name": "HomePC",
-            "endpoints": [],
-            "pairToken": "axon_pair_t1_sec",
-            "expiresAtMs": 2_000_000_000_000_u64,
-            "tunnel": {
-                "relayUrls": ["wss://relay.example.com/relay/v1/ws"],
-                "nodeId": kp.node_id(),
-                "hostPublicKey": kp.public_key_b64(),
-                "fingerprint": kp.fingerprint(),
-            }
-        })
-        .to_string();
-        let parsed =
-            parse_pairing_qr_at(&valid_json, 1_900_000_000_000).expect("纯穿透载荷应可解析");
-        assert!(parsed.endpoints.is_empty());
-        assert_eq!(
-            parsed.tunnel.as_ref().expect("含 tunnel").fingerprint,
-            kp.fingerprint()
-        );
-
-        let bad_json = serde_json::json!({
-            "v": 1,
-            "endpoints": [],
-            "pairToken": "axon_pair_t2_sec",
-            "expiresAtMs": 2_000_000_000_000_u64,
-            "tunnel": {
-                "relayUrls": ["wss://relay.example.com/relay/v1/ws"],
-                "nodeId": kp.node_id(),
-                "hostPublicKey": kp.public_key_b64(),
-                "fingerprint": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
-            }
-        })
-        .to_string();
-        let err =
-            parse_pairing_qr_at(&bad_json, 1_900_000_000_000).expect_err("篡改指纹必须被拒绝");
-        assert!(err.contains("指纹"), "{err}");
-    }
-}
+#[path = "pairing_tests.rs"]
+mod tests;

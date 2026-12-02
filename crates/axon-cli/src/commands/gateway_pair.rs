@@ -48,16 +48,6 @@ pub(super) fn run_pair(
         Ok(root) => root,
         Err(error) => return cli_error(error),
     };
-    let pairing_store = match GatewayPairingStore::open(&root) {
-        Ok(store) => store,
-        Err(error) => return cli_error(error.to_string()),
-    };
-    let session = match pairing_store.create(Some(command.ttl_secs), command.label.as_deref()) {
-        Ok(session) => session,
-        Err(error) => return cli_error(error.to_string()),
-    };
-    let http_bind = loaded.config.remote.gateway.http_bind.trim();
-    let endpoints = detect_pairing_endpoints(http_bind, &command.endpoints);
     let explicit_relays = parse_relay_urls(&command.relays.join(","));
     let relay_urls = if !explicit_relays.is_empty() {
         explicit_relays
@@ -86,6 +76,17 @@ pub(super) fn run_pair(
     } else {
         (None, None)
     };
+
+    let pairing_store = match GatewayPairingStore::open(&root) {
+        Ok(store) => store,
+        Err(error) => return cli_error(error.to_string()),
+    };
+    let session = match pairing_store.create(Some(command.ttl_secs), command.label.as_deref()) {
+        Ok(session) => session,
+        Err(error) => return cli_error(error.to_string()),
+    };
+    let http_bind = loaded.config.remote.gateway.http_bind.trim();
+    let endpoints = detect_pairing_endpoints(http_bind, &command.endpoints);
 
     let qr_uri = match encode_pairing_qr_uri_with_tunnel(
         command.host_name.as_deref(),
@@ -131,7 +132,7 @@ pub(super) fn run_pair(
                 ),
                 _ => String::new(),
             };
-            let loopback_hint = if http_bind.starts_with("127.0.0.1:")
+            let loopback_hint = if is_loopback_bind(http_bind)
                 && command.endpoints.is_empty()
                 && tunnel_json.is_none()
             {
@@ -154,6 +155,17 @@ pub(super) fn run_pair(
             }
         }
     }
+}
+
+fn is_loopback_bind(http_bind: &str) -> bool {
+    if let Ok(addr) = http_bind.parse::<std::net::SocketAddr>() {
+        return addr.ip().is_loopback();
+    }
+    let host = http_bind
+        .split_once(':')
+        .map_or(http_bind, |(host, _)| host)
+        .trim_matches(['[', ']']);
+    host.eq_ignore_ascii_case("localhost") || host == "127.0.0.1" || host == "::1"
 }
 
 #[cfg(test)]

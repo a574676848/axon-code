@@ -259,6 +259,7 @@ impl Default for StoreDocument {
 #[derive(Debug)]
 pub struct MobilePushStore {
     path: PathBuf,
+    allow_insecure_loopback: bool,
     devices: Arc<RwLock<Vec<MobilePushDeviceRecord>>>,
 }
 
@@ -272,10 +273,18 @@ impl MobilePushStore {
         let devices = if path.exists() {
             enforce_private_permissions(&path);
             let raw = fs::read_to_string(&path).map_err(|error| {
-                MobilePushStoreError::Storage(format!("{}：{error}", path.display()))
+                axon_logger::warning(&format!(
+                    "[mobile-push-store] 读取设备存储失败（{}）：{error}",
+                    path.display()
+                ));
+                MobilePushStoreError::Storage("读取推送设备存储文件失败".to_owned())
             })?;
             let doc: StoreDocument = serde_json::from_str(&raw).map_err(|error| {
-                MobilePushStoreError::Storage(format!("{}：{error}", path.display()))
+                axon_logger::warning(&format!(
+                    "[mobile-push-store] 解析设备存储失败（{}）：{error}",
+                    path.display()
+                ));
+                MobilePushStoreError::Storage("解析推送设备存储文件失败".to_owned())
             })?;
             doc.devices
         } else {
@@ -283,8 +292,18 @@ impl MobilePushStore {
         };
         Ok(Self {
             path,
+            allow_insecure_loopback: false,
             devices: Arc::new(RwLock::new(devices)),
         })
+    }
+
+    /// 显式设置是否允许将本地回环地址（如集成测试本地探针）作为回调端点。
+    ///
+    /// 生产环境严禁开启；默认为 `false`。
+    #[must_use]
+    pub const fn with_allow_insecure_loopback(mut self, allow: bool) -> Self {
+        self.allow_insecure_loopback = allow;
+        self
     }
 
     /// 按运行态根目录打开默认推送设备存储。
@@ -312,7 +331,7 @@ impl MobilePushStore {
         input: RegisterMobilePushDeviceInput,
         actor_key_id: Option<&str>,
     ) -> Result<MobilePushDeviceSummary, MobilePushStoreError> {
-        let normalized = validate_register_input(input)?;
+        let normalized = validate_register_input(input, self.allow_insecure_loopback)?;
         let now = now_ms();
         let mut guard = self
             .devices
@@ -487,21 +506,50 @@ impl MobilePushStore {
             && !parent.as_os_str().is_empty()
         {
             fs::create_dir_all(parent).map_err(|error| {
-                MobilePushStoreError::Storage(format!("{}：{error}", parent.display()))
+                axon_logger::warning(&format!(
+                    "[mobile-push-store] 创建存储目录失败（{}）：{error}",
+                    parent.display()
+                ));
+                MobilePushStoreError::Storage("创建推送设备存储目录失败".to_owned())
             })?;
         }
         let doc = StoreDocument {
             version: STORE_VERSION,
             devices: devices.to_vec(),
         };
-        let bytes = serde_json::to_vec_pretty(&doc)
-            .map_err(|error| MobilePushStoreError::Storage(format!("序列化失败：{error}")))?;
-        let tmp_path = self.path.with_extension("tmp");
-        write_private_file(&tmp_path, &bytes)
-            .map_err(|error| MobilePushStoreError::Storage(error.to_string()))?;
-        if fs::rename(&tmp_path, &self.path).is_err() {
-            write_private_file(&self.path, &bytes)
-                .map_err(|error| MobilePushStoreError::Storage(error.to_string()))?;
+        let bytes = serde_json::to_vec_pretty(&doc).map_err(|error| {
+            axon_logger::warning(&format!("[mobile-push-store] 序列化设备清单失败：{error}"));
+            MobilePushStoreError::Storage("序列化推送设备清单失败".to_owned())
+        })?;
+        let tmp_name = format!(
+            "{}.{}.{}.tmp",
+            self.path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or("mobile-push-devices.json"),
+            std::process::id(),
+            uuid::Uuid::new_v4().simple()
+        );
+        let tmp_path = self.path.with_file_name(tmp_name);
+        write_private_file(&tmp_path, &bytes).map_err(|error| {
+            let _ = fs::remove_file(&tmp_path);
+            axon_logger::warning(&format!(
+                "[mobile-push-store] 写入临时文件失败（{}）：{error}",
+                tmp_path.display()
+            ));
+            MobilePushStoreError::Storage("写入推送设备存储临时文件失败".to_owned())
+        })?;
+        if let Err(rename_error) = fs::rename(&tmp_path, &self.path) {
+            if let Err(fallback_error) = write_private_file(&self.path, &bytes) {
+                let _ = fs::remove_file(&tmp_path);
+                axon_logger::warning(&format!(
+                    "[mobile-push-store] 替换存储文件失败（{}）：rename={rename_error}, fallback={fallback_error}",
+                    self.path.display()
+                ));
+                return Err(MobilePushStoreError::Storage(
+                    "保存推送设备存储文件失败".to_owned(),
+                ));
+            }
             let _ = fs::remove_file(&tmp_path);
         }
         enforce_private_permissions(&self.path);
@@ -518,6 +566,7 @@ fn matches_actor(record: &MobilePushDeviceRecord, actor_key_id: Option<&str>) ->
 
 fn validate_register_input(
     input: RegisterMobilePushDeviceInput,
+    allow_insecure_loopback: bool,
 ) -> Result<RegisterMobilePushDeviceInput, MobilePushStoreError> {
     let device_id = input.device_id.trim().to_owned();
     if device_id.is_empty()
@@ -537,25 +586,15 @@ fn validate_register_input(
     }
 
     if input.provider.expects_http_endpoint() {
-        let parsed = Url::parse(&token).map_err(|_| {
-            MobilePushStoreError::InvalidInput(format!(
-                "{} 通道的 token 必须为有效的 http:// 或 https:// URL",
-                input.provider.as_str()
-            ))
-        })?;
-        if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none() {
-            return Err(MobilePushStoreError::InvalidInput(format!(
-                "{} 通道的 token 必须包含 http/https 协议与有效主机名",
-                input.provider.as_str()
-            )));
-        }
+        super::mobile_push_ssrf::validate_push_endpoint_url(&token, allow_insecure_loopback)
+            .map_err(MobilePushStoreError::InvalidInput)?;
     }
 
     let device_name = {
         let trimmed = input.device_name.trim();
-        if trimmed.len() > MAX_DEVICE_NAME_BYTES {
+        if trimmed.len() > MAX_DEVICE_NAME_BYTES || trimmed.chars().any(char::is_control) {
             return Err(MobilePushStoreError::InvalidInput(
-                "deviceName 不能超过 128 字节".to_owned(),
+                "deviceName 不能超过 128 字节且不能包含控制字符".to_owned(),
             ));
         }
         if trimmed.is_empty() {
@@ -567,9 +606,9 @@ fn validate_register_input(
 
     let platform = {
         let trimmed = input.platform.trim();
-        if trimmed.len() > MAX_PLATFORM_BYTES {
+        if trimmed.len() > MAX_PLATFORM_BYTES || trimmed.chars().any(char::is_control) {
             return Err(MobilePushStoreError::InvalidInput(
-                "platform 不能超过 32 字节".to_owned(),
+                "platform 不能超过 32 字节且不能包含控制字符".to_owned(),
             ));
         }
         if trimmed.is_empty() {
@@ -586,9 +625,9 @@ fn validate_register_input(
     let webhook_secret = match input.webhook_secret {
         Some(secret) => {
             let trimmed = secret.trim().to_owned();
-            if trimmed.len() > MAX_WEBHOOK_SECRET_BYTES {
+            if trimmed.len() > MAX_WEBHOOK_SECRET_BYTES || trimmed.chars().any(char::is_control) {
                 return Err(MobilePushStoreError::InvalidInput(
-                    "webhookSecret 不能超过 512 字节".to_owned(),
+                    "webhookSecret 不能超过 512 字节且不能包含控制字符".to_owned(),
                 ));
             }
             Some(trimmed)
@@ -615,18 +654,16 @@ pub fn mask_push_token(provider: PushProvider, token: &str) -> String {
         && let Ok(parsed) = Url::parse(trimmed)
         && let Some(host) = parsed.host_str()
     {
-        let tail: String = trimmed
-            .chars()
-            .rev()
-            .take(6)
-            .collect::<String>()
-            .chars()
-            .rev()
-            .collect();
-        return format!("{}://{host}/...{tail}", parsed.scheme());
+        let path_trimmed = parsed.path().trim_start_matches('/');
+        let path_chars: Vec<char> = path_trimmed.chars().collect();
+        if path_chars.len() > 10 {
+            let tail: String = path_chars[path_chars.len() - 4..].iter().collect();
+            return format!("{}://{host}/...{tail}", parsed.scheme());
+        }
+        return format!("{}://{host}/***", parsed.scheme());
     }
     let chars: Vec<char> = trimmed.chars().collect();
-    if chars.len() <= 10 {
+    if chars.len() <= 12 {
         return "***".to_owned();
     }
     let head: String = chars.iter().take(4).collect();

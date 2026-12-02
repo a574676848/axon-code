@@ -59,7 +59,7 @@ pub async fn start_relay_server(config: RelayConfig) -> Result<RunningRelay, Str
         _ => (None, None),
     };
 
-    let state = Arc::new(router::RelayState::new(config));
+    let state = Arc::new(router::RelayState::new(config, shutdown.subscribe()));
     let app = router::router(state);
     let server_task = tokio::spawn(async move {
         let _ = axum::serve(

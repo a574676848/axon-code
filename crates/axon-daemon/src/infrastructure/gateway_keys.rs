@@ -404,6 +404,13 @@ impl GatewayKeyStore {
         })
     }
 
+    /// 校验指定 ID 的 Key 是否仍处于未吊销激活态。
+    #[must_use]
+    pub fn is_key_active(&self, id: &str) -> bool {
+        let id = id.trim();
+        !id.is_empty() && self.read_store().active_record(id).is_some()
+    }
+
     /// 命中后只改内存并置脏标记；有界地批量落盘。
     fn touch_last_used(&self, id: &str) {
         let touched_at = now_ms();

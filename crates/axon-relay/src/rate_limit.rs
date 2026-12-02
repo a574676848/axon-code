@@ -5,6 +5,9 @@ use std::net::IpAddr;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
+const MAX_TRACKED_IPS: usize = 4096;
+const MAX_TRACKED_SESSIONS: usize = 4096;
+
 /// 按单源 IP、每宿主会话及每会话吞吐执行无持久化内存限流。
 #[derive(Debug)]
 pub struct RelayLimiter {
@@ -60,6 +63,9 @@ impl RelayLimiter {
             .ip_counts
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !guard.contains_key(&ip) && guard.len() >= MAX_TRACKED_IPS {
+            return None;
+        }
         let entry = guard.entry(ip).or_insert(0);
         if *entry >= self.max_conns_per_ip {
             return None;
@@ -78,6 +84,17 @@ impl RelayLimiter {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let now = Instant::now();
+        if !guard.contains_key(session_id) && guard.len() >= MAX_TRACKED_SESSIONS {
+            guard.retain(|_, window| now.duration_since(window.window_start).as_secs() < 1);
+            if guard.len() >= MAX_TRACKED_SESSIONS
+                && let Some(oldest) = guard
+                    .iter()
+                    .min_by_key(|(_, window)| window.window_start)
+                    .map(|(sid, _)| sid.clone())
+            {
+                guard.remove(&oldest);
+            }
+        }
         let entry = guard
             .entry(session_id.to_owned())
             .or_insert(ThroughputWindow {

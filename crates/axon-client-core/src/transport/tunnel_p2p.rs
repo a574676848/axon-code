@@ -38,7 +38,7 @@ pub(crate) async fn bind_and_gather_candidates(
 
     if let Some(reflect_str) = udp_reflect_addr.map(str::trim).filter(|s| !s.is_empty())
         && let Ok(mut resolved) = tokio::net::lookup_host(reflect_str).await
-        && let Some(reflect_addr) = resolved.next()
+        && let Some(reflect_addr) = resolved.find(SocketAddr::is_ipv4)
         && let Some(srflx) = probe_udp_reflection(&socket, reflect_addr).await
     {
         let srflx_str = srflx.to_string();

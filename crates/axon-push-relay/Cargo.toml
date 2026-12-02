@@ -10,9 +10,11 @@ rust-version.workspace = true
 axon-rustls-provider = { path = "../axon-rustls-provider" }
 axum.workspace = true
 clap.workspace = true
+hex.workspace = true
 reqwest = { workspace = true, features = ["http2", "rustls"] }
 serde.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "net", "sync", "time", "macros", "signal"] }
 url.workspace = true
 

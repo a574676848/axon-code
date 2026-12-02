@@ -76,13 +76,13 @@ use super::event_scripts::EventProviderRegistry;
 use super::gateway_auth::{GatewayPairingError, GatewayPairingStore};
 use super::gateway_kernel::{GatewayAdapter, GatewayContext};
 use super::log_sink::LogSink;
-use std::collections::HashSet;
-use std::net::{SocketAddr, TcpListener};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::collections::{HashMap, HashSet};
+use std::net::{IpAddr, SocketAddr, TcpListener};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
-use tokio::sync::{Semaphore, watch};
+use std::time::{Duration, Instant};
+use tokio::sync::{Notify, Semaphore, watch};
 /// Adapter ID。
 const ADAPTER_ID: &str = "gateway-http";
 /// 请求体默认上限。
@@ -103,6 +103,108 @@ const SATURATION_WAIT: Duration = Duration::from_secs(5);
 const SLOW_REQUEST_MS: u128 = 500;
 /// 请求头总字节上限。
 const MAX_HEADER_BYTES: usize = 16 * 1024;
+/// 停机时等待同口 WebSocket 会话完成 Close 握手的最长时限。
+const WS_DRAIN_TIMEOUT: Duration = Duration::from_secs(5);
+/// 配对兑换接口限流窗口时长。
+const PAIR_REDEEM_WINDOW: Duration = Duration::from_secs(60);
+/// 配对兑换接口单源 IP 每窗口最大请求数。
+const PAIR_REDEEM_PER_IP_LIMIT: usize = 20;
+/// 配对兑换接口全局每窗口最大请求数。
+const PAIR_REDEEM_GLOBAL_LIMIT: usize = 60;
+/// 配对限流器最多追踪的源 IP 数量（超出时驱逐过期/最旧条目防内存膨胀）。
+const PAIR_REDEEM_MAX_TRACKED_IPS: usize = 1024;
+
+struct RateWindow {
+    started_at: Instant,
+    count: usize,
+}
+
+/// `/gateway/v1/pair/redeem` 未鉴权配对兑换限流器（按 socket 源 IP + 全局双桶）。
+pub(super) struct PairRedeemLimiter {
+    global: RateWindow,
+    per_ip: HashMap<IpAddr, RateWindow>,
+}
+
+impl PairRedeemLimiter {
+    fn new() -> Self {
+        Self {
+            global: RateWindow {
+                started_at: Instant::now(),
+                count: 0,
+            },
+            per_ip: HashMap::new(),
+        }
+    }
+
+    /// 检查并记录一次请求；超过单 IP 或全局预算返回 `false`。
+    pub(super) fn check_and_record(&mut self, peer_ip: Option<IpAddr>) -> bool {
+        let now = Instant::now();
+        if now.duration_since(self.global.started_at) >= PAIR_REDEEM_WINDOW {
+            self.global = RateWindow {
+                started_at: now,
+                count: 0,
+            };
+        }
+        if self.global.count >= PAIR_REDEEM_GLOBAL_LIMIT {
+            return false;
+        }
+        if let Some(ip) = peer_ip {
+            if !self.per_ip.contains_key(&ip) && self.per_ip.len() >= PAIR_REDEEM_MAX_TRACKED_IPS {
+                self.per_ip
+                    .retain(|_, window| now.duration_since(window.started_at) < PAIR_REDEEM_WINDOW);
+                if self.per_ip.len() >= PAIR_REDEEM_MAX_TRACKED_IPS
+                    && let Some(oldest_ip) = self
+                        .per_ip
+                        .iter()
+                        .min_by_key(|(_, window)| window.started_at)
+                        .map(|(candidate, _)| *candidate)
+                {
+                    self.per_ip.remove(&oldest_ip);
+                }
+            }
+            let entry = self.per_ip.entry(ip).or_insert(RateWindow {
+                started_at: now,
+                count: 0,
+            });
+            if now.duration_since(entry.started_at) >= PAIR_REDEEM_WINDOW {
+                *entry = RateWindow {
+                    started_at: now,
+                    count: 0,
+                };
+            }
+            if entry.count >= PAIR_REDEEM_PER_IP_LIMIT {
+                return false;
+            }
+            entry.count += 1;
+        }
+        self.global.count += 1;
+        true
+    }
+}
+
+/// 同口 WebSocket 升级会话存活守卫：保证停机时等待 Close 握手及流转发线程退出。
+pub(super) struct WsSessionGuard {
+    active_count: Arc<AtomicUsize>,
+    drained: Arc<Notify>,
+}
+
+impl WsSessionGuard {
+    pub(super) fn enter(state: &GatewayHttpState) -> Self {
+        state.active_ws_sessions.fetch_add(1, Ordering::AcqRel);
+        Self {
+            active_count: Arc::clone(&state.active_ws_sessions),
+            drained: Arc::clone(&state.ws_drained),
+        }
+    }
+}
+
+impl Drop for WsSessionGuard {
+    fn drop(&mut self) {
+        if self.active_count.fetch_sub(1, Ordering::AcqRel) == 1 {
+            self.drained.notify_waiters();
+        }
+    }
+}
 
 /// 阻塞池归属：读数与提交分开排队。
 ///
@@ -162,6 +264,12 @@ pub(super) struct GatewayHttpState {
     pub(super) stop: Arc<AtomicBool>,
     /// 一次性扫码配对存储；未装配时 `/gateway/v1/pair/redeem` 返回 503。
     pub(super) pairing_store: Option<Arc<GatewayPairingStore>>,
+    /// 配对兑换限流器。
+    pub(super) pair_redeem_limiter: Arc<Mutex<PairRedeemLimiter>>,
+    /// 同口升级的活跃 WebSocket 会话计数。
+    pub(super) active_ws_sessions: Arc<AtomicUsize>,
+    /// 活跃 WebSocket 会话归零通知。
+    pub(super) ws_drained: Arc<Notify>,
     /// 测试注入的宿主传输工厂；生产恒为 `None`。
     #[cfg(test)]
     pub(super) voice_host: Option<gateway_voice_worker::HostLauncher>,
@@ -375,6 +483,9 @@ impl GatewayAdapter for HttpGatewayAdapter {
             active_voice_workspaces: Arc::new(Mutex::new(HashSet::new())),
             stop: Arc::clone(&self.stop),
             pairing_store: self.pairing_store.clone(),
+            pair_redeem_limiter: Arc::new(Mutex::new(PairRedeemLimiter::new())),
+            active_ws_sessions: Arc::new(AtomicUsize::new(0)),
+            ws_drained: Arc::new(Notify::new()),
             #[cfg(test)]
             voice_host: self.voice_host.clone(),
         });
@@ -430,18 +541,34 @@ fn run_server(
     };
     let max_body_bytes = state.max_body_bytes;
     let failure_state = Arc::clone(&state);
+    let drain_state = Arc::clone(&state);
     let outcome = runtime.block_on(async move {
         let listener = tokio::net::TcpListener::from_std(listener)
             .map_err(|error| format!("接管监听失败：{error}"))?;
         let router = gateway_http_routes::router(state, max_body_bytes);
         // 带上连接对端地址：直连请求没有转发头，审计行要靠它记下来源 IP。
-        axum::serve(
+        let serve_result = axum::serve(
             listener,
             router.into_make_service_with_connect_info::<SocketAddr>(),
         )
         .with_graceful_shutdown(wait_for_shutdown(shutdown))
         .await
-        .map_err(|error| format!("服务退出：{error}"))
+        .map_err(|error| format!("服务退出：{error}"));
+
+        // 等待已升级的 WebSocket 任务收尾（发送 Close 并 join 流转发线程），超时后再继续。
+        let drain_deadline = tokio::time::Instant::now() + WS_DRAIN_TIMEOUT;
+        while drain_state.active_ws_sessions.load(Ordering::Acquire) > 0 {
+            let notified = drain_state.ws_drained.notified();
+            if drain_state.active_ws_sessions.load(Ordering::Acquire) == 0 {
+                break;
+            }
+            let remaining = drain_deadline.saturating_duration_since(tokio::time::Instant::now());
+            if remaining.is_zero() {
+                break;
+            }
+            let _ = tokio::time::timeout(remaining, notified).await;
+        }
+        serve_result
     });
     if let Err(message) = outcome {
         failure_state.log_access("ERROR", &format!("gateway-http {message}"));

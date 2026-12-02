@@ -404,6 +404,10 @@ pub fn ws_probe_view(outcome: &super::probe::WsProbeOutcome) -> WsProbeView {
                 "事件流端口返回了 HTTP {status}：既不是升级拒绝，也不是 404，无法确认这里是不是 WebSocket 监听。请核对 remote.gateway.websocket_bind 是否为此端口，以及中间层是否改写了响应"
             ),
         },
+        super::probe::WsProbeOutcome::CertificateInvalid(reason) => WsProbeView {
+            conclusion: "certificate",
+            message: format!("事件流端口证书有问题：{reason}"),
+        },
         super::probe::WsProbeOutcome::Unreachable(reason) => WsProbeView {
             conclusion: "unreachable",
             message: format!("事件流端口连不上：{reason}"),

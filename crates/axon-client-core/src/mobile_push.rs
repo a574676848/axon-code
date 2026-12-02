@@ -113,16 +113,6 @@ struct RegisterEnvelope {
     device: MobilePushDeviceSummary,
 }
 
-fn build_agent() -> ureq::Agent {
-    axon_rustls_provider::ensure_rustls_crypto_provider();
-    ureq::Agent::new_with_config(
-        ureq::config::Config::builder()
-            .timeout_global(Some(PUSH_TIMEOUT))
-            .http_status_as_error(false)
-            .build(),
-    )
-}
-
 fn send_push_request(
     method_post: bool,
     base_url: &str,
@@ -131,35 +121,21 @@ fn send_push_request(
     body: Option<&str>,
 ) -> Result<(u16, String), String> {
     let url = format!("{}{path}", base_url.trim().trim_end_matches('/'));
-    let agent = build_agent();
-    let response = if method_post {
-        let mut req = agent
-            .post(&url)
-            .header("accept", "application/json")
-            .header("content-type", "application/json");
-        if let Some(bearer) = token.map(str::trim).filter(|val| !val.is_empty()) {
-            req = req.header("authorization", &format!("Bearer {bearer}"));
-        }
-        req.send(body.unwrap_or("{}"))
+    let bearer = token.map(str::trim).filter(|val| !val.is_empty());
+    let transport = crate::transport::active_transport();
+    let result = if method_post {
+        transport.post_json(&url, bearer, body.unwrap_or("{}"), PUSH_TIMEOUT)
     } else {
-        let mut req = agent.get(&url).header("accept", "application/json");
-        if let Some(bearer) = token.map(str::trim).filter(|val| !val.is_empty()) {
-            req = req.header("authorization", &format!("Bearer {bearer}"));
-        }
-        req.call()
+        transport.get(&url, bearer, PUSH_TIMEOUT)
     };
-
-    match response {
-        Ok(resp) => {
-            let status = resp.status().as_u16();
-            let text = resp
-                .into_body()
-                .read_to_string()
-                .map_err(|error| format!("读取推送网关响应失败：{error}"))?;
-            Ok((status, text))
-        }
-        Err(error) => Err(format!("请求推送网关失败：{error}")),
-    }
+    result.map_err(|error| {
+        let message = match error {
+            crate::transport::TransportError::Timeout { message, .. }
+            | crate::transport::TransportError::Unreachable { message, .. }
+            | crate::transport::TransportError::BodyRead { message } => message,
+        };
+        format!("请求推送网关失败：{message}")
+    })
 }
 
 fn decode_ok_json<T: serde::de::DeserializeOwned>(status: u16, body: &str) -> Result<T, String> {
@@ -258,8 +234,48 @@ pub fn send_test_push(
 mod tests {
     use super::*;
     use std::io::{Read, Write};
-    use std::net::TcpListener;
+    use std::net::{Shutdown, TcpListener, TcpStream};
     use std::thread;
+
+    fn read_http_request(stream: &mut TcpStream) -> String {
+        let mut data = Vec::new();
+        let mut chunk = [0_u8; 1024];
+        let mut header_end = None;
+        let mut expected_total = None;
+
+        loop {
+            let n = stream.read(&mut chunk).unwrap();
+            if n == 0 {
+                break;
+            }
+            data.extend_from_slice(&chunk[..n]);
+            if header_end.is_none()
+                && let Some(pos) = data.windows(4).position(|win| win == b"\r\n\r\n")
+            {
+                let end = pos + 4;
+                header_end = Some(end);
+                let headers_str = String::from_utf8_lossy(&data[..end]);
+                let content_len = headers_str
+                    .lines()
+                    .find_map(|line| {
+                        let (name, val) = line.split_once(':')?;
+                        if name.trim().eq_ignore_ascii_case("content-length") {
+                            val.trim().parse::<usize>().ok()
+                        } else {
+                            None
+                        }
+                    })
+                    .unwrap_or(0);
+                expected_total = Some(end + content_len);
+            }
+            if let Some(total) = expected_total
+                && data.len() >= total
+            {
+                break;
+            }
+        }
+        String::from_utf8_lossy(&data).into_owned()
+    }
 
     #[test]
     fn lists_and_registers_push_devices_against_gateway_http() {
@@ -268,9 +284,7 @@ mod tests {
         let handle = thread::spawn(move || {
             for idx in 0..2 {
                 let (mut stream, _) = listener.accept().unwrap();
-                let mut buf = [0_u8; 4096];
-                let n = stream.read(&mut buf).unwrap();
-                let req = String::from_utf8_lossy(&buf[..n]);
+                let req = read_http_request(&mut stream);
                 assert!(req.contains("Bearer test-key-secret"));
                 let body = if idx == 0 {
                     assert!(req.starts_with("POST /api/v1/mobile/push/register "));
@@ -304,6 +318,8 @@ mod tests {
                     body
                 );
                 stream.write_all(resp.as_bytes()).unwrap();
+                let _ = stream.flush();
+                let _ = stream.shutdown(Shutdown::Write);
             }
         });
 

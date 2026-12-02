@@ -77,7 +77,7 @@ pub fn parse_deep_link(raw: &str) -> Result<DeepLinkTarget, String> {
         return Err("深度链接包含多余路径段".to_owned());
     }
 
-    let session_id = raw_session.to_owned();
+    let session_id = percent_decode_strict(raw_session)?;
     let mut interaction_id = None;
     let mut turn_id = None;
     let mut call_id = None;
@@ -102,6 +102,45 @@ pub fn parse_deep_link(raw: &str) -> Result<DeepLinkTarget, String> {
     })
 }
 
+fn percent_decode_strict(raw: &str) -> Result<String, String> {
+    let bytes = raw.as_bytes();
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut idx = 0;
+    while idx < bytes.len() {
+        if bytes[idx] == b'%' {
+            if idx + 2 >= bytes.len() {
+                return Err("深度链接 sessionId 百分号编码不完整".to_owned());
+            }
+            let hi = hex_nibble(bytes[idx + 1])?;
+            let lo = hex_nibble(bytes[idx + 2])?;
+            decoded.push((hi << 4) | lo);
+            idx += 3;
+        } else {
+            decoded.push(bytes[idx]);
+            idx += 1;
+        }
+    }
+    let text = String::from_utf8(decoded)
+        .map_err(|_| "深度链接 sessionId 包含无效 UTF-8 字节".to_owned())?;
+    if text.chars().any(char::is_control) {
+        return Err("深度链接 sessionId 包含控制字符".to_owned());
+    }
+    let trimmed = text.trim();
+    if trimmed.is_empty() || trimmed.contains('/') || trimmed.contains('\\') {
+        return Err("深度链接 sessionId 包含非法字符".to_owned());
+    }
+    Ok(trimmed.to_owned())
+}
+
+fn hex_nibble(byte: u8) -> Result<u8, String> {
+    match byte {
+        b'0'..=b'9' => Ok(byte - b'0'),
+        b'a'..=b'f' => Ok(byte - b'a' + 10),
+        b'A'..=b'F' => Ok(byte - b'A' + 10),
+        _ => Err("深度链接 sessionId 包含非法十六进制转义".to_owned()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -117,7 +156,7 @@ mod tests {
         let uri = build_session_deep_link(&target);
         assert!(uri.starts_with("axon://session/sess%2001?"));
         let decoded = parse_deep_link(&uri).unwrap();
-        assert_eq!(decoded.session_id, "sess%2001");
+        assert_eq!(decoded.session_id, "sess 01");
         assert_eq!(decoded.interaction_id.as_deref(), Some("int-9"));
         assert_eq!(decoded.turn_id.as_deref(), Some("turn-3"));
         assert_eq!(decoded.call_id.as_deref(), Some("call/a"));
@@ -128,5 +167,8 @@ mod tests {
         assert!(parse_deep_link("https://session/s-1").is_err());
         assert!(parse_deep_link("axon://other/s-1").is_err());
         assert!(parse_deep_link("axon://session/").is_err());
+        assert!(parse_deep_link("axon://session/sess%ZZ").is_err());
+        assert!(parse_deep_link("axon://session/sess%2Fevil").is_err());
+        assert!(parse_deep_link("axon://session/sess%0A").is_err());
     }
 }

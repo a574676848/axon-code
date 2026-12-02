@@ -5,15 +5,16 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use axon_tunnel_protocol::{
-    InitiatorHandshake, PriorityScheduler, RelayControlMessage, StaticKeypair,
-    decode_public_key_b64, decode_relay_data_frame, encode_relay_data_frame, node_id_of_public_key,
-    verify_fingerprint,
+    InitiatorHandshake, MAX_RELAY_PACKET_LEN, PriorityScheduler, RelayControlMessage,
+    StaticKeypair, decode_public_key_b64, decode_relay_data_frame, encode_relay_data_frame,
+    node_id_of_public_key, verify_fingerprint,
 };
 use futures_util::stream::SplitStream;
 use futures_util::{SinkExt as _, StreamExt as _};
 use tokio::net::TcpStream;
 use tokio_tungstenite::tungstenite::Message as WsMessage;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest as _;
+use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 use tokio_tungstenite::{Connector, MaybeTlsStream, WebSocketStream};
 
 use super::TransportError;
@@ -91,9 +92,12 @@ async fn connect_via_single_relay(
         .trim()
         .into_client_request()
         .map_err(|e| closed_transport_err(&format!("Relay 地址非法：{e}")))?;
+    let ws_config = WebSocketConfig::default()
+        .max_message_size(Some(MAX_RELAY_PACKET_LEN))
+        .max_frame_size(Some(MAX_RELAY_PACKET_LEN));
     let (ws_stream, _) = tokio::time::timeout(
         CONNECT_STEP_TIMEOUT,
-        tokio_tungstenite::connect_async_tls_with_config(req, None, false, connector),
+        tokio_tungstenite::connect_async_tls_with_config(req, Some(ws_config), false, connector),
     )
     .await
     .map_err(|_| TransportError::Timeout {
@@ -182,8 +186,10 @@ async fn connect_via_single_relay(
         dgram_rx,
         udp_socket,
         active_p2p_peer: None,
+        last_p2p_rx: None,
         probe_sent_at: None,
         scheduler: PriorityScheduler::default(),
+        pending_send: HashMap::new(),
         pending_http: HashMap::new(),
         open_ws: HashMap::new(),
         recv_windows: HashMap::new(),

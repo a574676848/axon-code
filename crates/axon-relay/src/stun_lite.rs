@@ -23,7 +23,7 @@ pub async fn spawn_udp_reflector(
         .map_err(|error| format!("读取 UDP 反射监听地址失败：{error}"))?;
 
     let handle = tokio::spawn(async move {
-        let mut buf = [0_u8; 256];
+        let mut buf = [0_u8; 9000];
         loop {
             tokio::select! {
                 changed = shutdown.changed() => {
@@ -39,6 +39,7 @@ pub async fn spawn_udp_reflector(
                                 let _ = socket.send_to(&resp, peer).await;
                             }
                         }
+                        Err(error) if is_transient_udp_error(&error) => {}
                         Err(_) => break,
                     }
                 }
@@ -47,4 +48,16 @@ pub async fn spawn_udp_reflector(
     });
 
     Ok((local_addr, handle))
+}
+
+fn is_transient_udp_error(error: &std::io::Error) -> bool {
+    matches!(
+        error.kind(),
+        std::io::ErrorKind::WouldBlock
+            | std::io::ErrorKind::TimedOut
+            | std::io::ErrorKind::Interrupted
+            | std::io::ErrorKind::ConnectionReset
+            | std::io::ErrorKind::ConnectionRefused
+            | std::io::ErrorKind::ConnectionAborted
+    ) || matches!(error.raw_os_error(), Some(10040 | 10054))
 }

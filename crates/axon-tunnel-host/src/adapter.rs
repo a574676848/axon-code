@@ -10,12 +10,14 @@ use std::time::Duration;
 
 use axon_daemon::{GatewayAdapter, GatewayContext};
 use axon_tunnel_protocol::{
-    RelayControlMessage, SeenEphemeralFilter, StaticKeypair, decode_relay_data_frame,
+    MAX_RELAY_PACKET_LEN, RelayControlMessage, SeenEphemeralFilter, StaticKeypair,
+    compute_register_host_proof, decode_public_key_b64, decode_relay_data_frame,
     encode_relay_data_frame,
 };
 use futures_util::{SinkExt as _, StreamExt as _};
 use tokio::sync::{mpsc, watch};
 use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 
 use crate::identity::{load_or_create_tunnel_identity, parse_relay_urls};
 use crate::session_mux::{
@@ -196,7 +198,7 @@ fn run_tunnel_worker(
     let replay_filter = Arc::new(Mutex::new(SeenEphemeralFilter::default()));
     let mut backoff = INITIAL_BACKOFF;
     let mut relay_idx = 0_usize;
-    let mut reconnect_secret: Option<String> = None;
+    let mut reconnect_secrets: HashMap<String, String> = HashMap::new();
 
     runtime.block_on(async move {
         let ctx = RelayConnContext {
@@ -215,9 +217,23 @@ fn run_tunnel_worker(
                 None,
             );
 
-            match run_single_relay_connection(relay_url, &ctx, &mut reconnect_secret, &mut shutdown)
-                .await
-            {
+            let mut secret_slot = reconnect_secrets.get(relay_url).cloned();
+            let mut connected_ok = false;
+            let outcome = run_single_relay_connection(
+                relay_url,
+                &ctx,
+                &mut secret_slot,
+                &mut connected_ok,
+                &mut shutdown,
+            )
+            .await;
+            if let Some(secret) = secret_slot {
+                reconnect_secrets.insert(relay_url.clone(), secret);
+            }
+            if connected_ok {
+                backoff = INITIAL_BACKOFF;
+            }
+            match outcome {
                 Ok(()) => break,
                 Err(error) => {
                     axon_logger::warning(&format!(
@@ -249,17 +265,30 @@ async fn run_single_relay_connection(
     relay_url: &str,
     ctx: &RelayConnContext<'_>,
     reconnect_secret: &mut Option<String>,
+    connected_ok: &mut bool,
     shutdown: &mut watch::Receiver<bool>,
 ) -> Result<(), String> {
     let connector = build_platform_tls_connector()?;
-    let ws_stream = tokio::time::timeout(
+    let ws_config = WebSocketConfig::default()
+        .max_message_size(Some(MAX_RELAY_PACKET_LEN))
+        .max_frame_size(Some(MAX_RELAY_PACKET_LEN));
+    let connect_fut = tokio::time::timeout(
         Duration::from_secs(10),
-        tokio_tungstenite::connect_async_tls_with_config(relay_url, None, false, Some(connector)),
-    )
-    .await
-    .map_err(|_| "连接中继超时".to_owned())?
-    .map_err(|error| format!("握手失败：{error}"))?
-    .0;
+        tokio_tungstenite::connect_async_tls_with_config(
+            relay_url,
+            Some(ws_config),
+            false,
+            Some(connector),
+        ),
+    );
+    let ws_stream = tokio::select! {
+        _ = shutdown.changed() => return Ok(()),
+        res = connect_fut => {
+            res.map_err(|_| "连接中继超时".to_owned())?
+                .map_err(|error| format!("握手失败：{error}"))?
+                .0
+        }
+    };
 
     let (mut ws_tx, mut ws_rx) = ws_stream.split();
     let reg = RelayControlMessage::RegisterHost {
@@ -277,6 +306,7 @@ async fn run_single_relay_connection(
     let writer = tokio::spawn(async move {
         while let Some(item) = out_rx.recv().await {
             let msg = match item {
+                RelayOutbound::KeepalivePing => Message::Ping(Vec::new().into()),
                 RelayOutbound::Control(ctrl) => {
                     let Ok(text) = serde_json::to_string(&ctrl) else {
                         continue;
@@ -309,10 +339,7 @@ async fn run_single_relay_connection(
             }
             _ = ping_tick.tick() => {
                 // 保持中继长连活跃。
-                let _ = out_tx.try_send(RelayOutbound::Control(RelayControlMessage::IceCandidate {
-                    session_id: String::new(),
-                    candidates: Vec::new(),
-                }));
+                let _ = out_tx.try_send(RelayOutbound::KeepalivePing);
             }
             frame = ws_rx.next() => {
                 match frame {
@@ -321,7 +348,34 @@ async fn run_single_relay_connection(
                             continue;
                         };
                         match control {
+                            RelayControlMessage::RegisterChallenge {
+                                node_id,
+                                relay_public_key,
+                                nonce,
+                            } => {
+                                let Ok(relay_pub) = decode_public_key_b64(&relay_public_key) else {
+                                    break Err("中继下发的挑战公钥非法".to_owned());
+                                };
+                                let proof = compute_register_host_proof(
+                                    ctx.keypair.private_bytes(),
+                                    &relay_pub,
+                                    &node_id,
+                                    &nonce,
+                                )
+                                .map_err(|error| format!("计算宿主机认证证明失败：{error}"))?;
+                                if out_tx
+                                    .send(RelayOutbound::Control(RelayControlMessage::RegisterProof {
+                                        node_id,
+                                        proof,
+                                    }))
+                                    .await
+                                    .is_err()
+                                {
+                                    break Err("发送宿主机认证证明失败".to_owned());
+                                }
+                            }
                             RelayControlMessage::HostRegistered { reconnect_secret: sec, .. } => {
+                                *connected_ok = true;
                                 *reconnect_secret = Some(sec);
                                 ctx.status.set_connection(
                                     TunnelConnectionState::Connected,
@@ -347,13 +401,16 @@ async fn run_single_relay_connection(
                                 tokio::spawn(run_encrypted_session(params));
                             }
                             RelayControlMessage::IceCandidate { session_id, candidates } => {
-                                if let Some(tx) = sessions.get(&session_id) {
-                                    let _ = tx.send(SessionRelayInbound::IceCandidates(candidates)).await;
+                                if let Some(tx) = sessions.get(&session_id)
+                                    && tx.try_send(SessionRelayInbound::IceCandidates(candidates)).is_err()
+                                    && let Some(removed) = sessions.remove(&session_id)
+                                {
+                                    let _ = removed.try_send(SessionRelayInbound::Disconnected);
                                 }
                             }
                             RelayControlMessage::PeerDisconnect { session_id, .. } => {
                                 if let Some(tx) = sessions.remove(&session_id) {
-                                    let _ = tx.send(SessionRelayInbound::Disconnected).await;
+                                    let _ = tx.try_send(SessionRelayInbound::Disconnected);
                                 }
                             }
                             RelayControlMessage::RelayError { code, message } => {
@@ -365,8 +422,12 @@ async fn run_single_relay_connection(
                     Some(Ok(Message::Binary(bytes))) => {
                         if let Ok((session_id, ciphertext)) = decode_relay_data_frame(&bytes)
                             && let Some(tx) = sessions.get(&session_id)
+                            && tx
+                                .try_send(SessionRelayInbound::Ciphertext(ciphertext.to_vec()))
+                                .is_err()
+                            && let Some(removed) = sessions.remove(&session_id)
                         {
-                            let _ = tx.send(SessionRelayInbound::Ciphertext(ciphertext.to_vec())).await;
+                            let _ = removed.try_send(SessionRelayInbound::Disconnected);
                         }
                     }
                     Some(Ok(Message::Close(_))) | None => {

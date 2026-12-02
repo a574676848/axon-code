@@ -10,7 +10,7 @@ use axon_daemon::{
     HttpGatewayAdapter, MdnsGatewayAdapter, MobilePushDispatcher, MobilePushDispatcherConfig,
     MobilePushStore, PushPrivacyMode, SessionEventObserver, VoiceFrontBrain, VoiceRuntimeHandle,
     VoiceSessionControl, WebSocketGatewayAdapter,
-    infrastructure::gateway_auth::GatewayPairingStore,
+    infrastructure::gateway_auth::{GatewayKeyStore, GatewayPairingStore},
 };
 use axon_tunnel_host::{
     TunnelConnectionState, TunnelHostAdapter, TunnelHostConfig, TunnelHostStatusHandle,
@@ -82,6 +82,7 @@ pub(super) fn create_mobile_push_wiring(
     axon_root: &Path,
     push_config: &RemotePushConfig,
     stream_bridge: &EventStreamBridge,
+    key_store: Option<Arc<GatewayKeyStore>>,
 ) -> Option<Arc<crate::mobile_push_http_adapter::MobilePushHttpAdapter>> {
     let store = match MobilePushStore::open(axon_root) {
         Ok(store) => Arc::new(store),
@@ -97,22 +98,27 @@ pub(super) fn create_mobile_push_wiring(
         if env_name.is_empty() {
             None
         } else {
-            std::env::var(env_name)
-                .ok()
+            if axon_config::provider_credential(env_name).is_none() {
+                let env_path = axon_root.join(".env");
+                let _ = axon_config::load_provider_credentials_from_env_file(&env_path);
+            }
+            axon_config::provider_credential(env_name)
                 .map(|value| value.trim().to_owned())
                 .filter(|value| !value.is_empty())
         }
     };
     let default_privacy_mode =
         PushPrivacyMode::parse(&push_config.default_privacy_mode).unwrap_or_default();
-    let dispatcher = MobilePushDispatcher::new(
+    let dispatcher = MobilePushDispatcher::new_with_key_store(
         Arc::clone(&store),
         MobilePushDispatcherConfig {
             enabled: push_config.enabled,
             relay_url: push_config.relay_url.trim().to_owned(),
             relay_token,
             default_privacy_mode,
+            allow_insecure_loopback: false,
         },
+        key_store,
     );
     stream_bridge.add_observer(Arc::clone(&dispatcher) as Arc<dyn SessionEventObserver>);
     Some(Arc::new(

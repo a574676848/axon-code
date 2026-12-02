@@ -983,21 +983,23 @@ dependencies = [
 
 [[package]]
 name = "axon-push-relay"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "axon-rustls-provider",
  "axum",
  "clap",
+ "hex",
  "reqwest",
  "serde",
  "serde_json",
+ "sha2 0.11.1",
  "tokio",
  "url",
 ]
 
 [[package]]
 name = "axon-relay"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "axon-tunnel-protocol",
  "axum",
@@ -1114,7 +1116,7 @@ dependencies = [
 
 [[package]]
 name = "axon-tunnel-host"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "axon-client-core",
  "axon-daemon",
@@ -1142,7 +1144,7 @@ dependencies = [
 
 [[package]]
 name = "axon-tunnel-protocol"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "base64 0.23.1",
  "chacha20poly1305",

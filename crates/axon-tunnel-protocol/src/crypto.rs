@@ -10,7 +10,7 @@ use chacha20poly1305::{
 use curve25519_dalek::montgomery::MontgomeryPoint;
 use hmac::{Hmac, Mac as _};
 use sha2::{Digest as _, Sha256};
-use zeroize::{Zeroize, ZeroizeOnDrop};
+use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 use crate::error::ProtocolError;
 
@@ -162,17 +162,34 @@ pub fn verify_fingerprint(pub_key: &[u8; 32], expected: &str) -> Result<(), Prot
     }
 }
 
-/// 常数时间比较两段字节。
+/// 常数时间比较两段字节；长度不等也不提前返回，避免泄露长度。
 #[must_use]
 pub fn constant_time_equal(left: &[u8], right: &[u8]) -> bool {
-    if left.len() != right.len() {
-        return false;
-    }
-    let mut diff = 0_u8;
-    for (&a, &b) in left.iter().zip(right.iter()) {
-        diff |= a ^ b;
+    let max_len = left.len().max(right.len());
+    let mut diff = left.len() ^ right.len();
+    for index in 0..max_len {
+        let left_byte = left.get(index).copied().unwrap_or(0);
+        let right_byte = right.get(index).copied().unwrap_or(0);
+        diff |= usize::from(left_byte ^ right_byte);
     }
     diff == 0
+}
+
+/// 计算 `RegisterHost` 挑战应答 PoP（X25519 DH + HMAC-SHA256）。
+///
+/// # Errors
+///
+/// 对端临时公钥为低阶点或 DH 计算失败时返回错误。
+pub fn compute_register_host_proof(
+    private_key: &[u8; 32],
+    peer_public: &[u8; 32],
+    node_id: &str,
+    nonce: &str,
+) -> Result<String, ProtocolError> {
+    let shared = Zeroizing::new(dh(private_key, peer_public)?);
+    let msg = format!("axon-relay-pop-v1:{}:{}", node_id.trim(), nonce.trim());
+    let mac = hmac_sha256(&shared, msg.as_bytes());
+    Ok(hex::encode(mac))
 }
 
 /// 计算 SHA-256 摘要。
@@ -197,29 +214,27 @@ pub fn dh(private: &[u8; 32], peer_public: &[u8; 32]) -> Result<[u8; 32], Protoc
 /// Noise 协议规范 HKDF-SHA256 双输出（Extract + Expand T1/T2）。
 #[must_use]
 pub fn hkdf2(chaining_key: &[u8; 32], input_key_material: &[u8]) -> ([u8; 32], [u8; 32]) {
-    let temp_key = hmac_sha256(chaining_key, input_key_material);
+    let temp_key = Zeroizing::new(hmac_sha256(chaining_key, input_key_material));
     let out1 = hmac_sha256(&temp_key, &[0x01]);
-    let mut input2 = [0_u8; 33];
+    let mut input2 = Zeroizing::new([0_u8; 33]);
     input2[..32].copy_from_slice(&out1);
     input2[32] = 0x02;
-    let out2 = hmac_sha256(&temp_key, &input2);
-    input2.zeroize();
+    let out2 = hmac_sha256(&temp_key, &*input2);
     (out1, out2)
 }
 
 /// Noise 协议规范 HKDF-SHA256 三输出（Extract + Expand T1/T2/T3）。
 #[must_use]
 pub fn hkdf3(chaining_key: &[u8; 32], input_key_material: &[u8]) -> ([u8; 32], [u8; 32], [u8; 32]) {
-    let temp_key = hmac_sha256(chaining_key, input_key_material);
+    let temp_key = Zeroizing::new(hmac_sha256(chaining_key, input_key_material));
     let out1 = hmac_sha256(&temp_key, &[0x01]);
-    let mut buf = [0_u8; 33];
+    let mut buf = Zeroizing::new([0_u8; 33]);
     buf[..32].copy_from_slice(&out1);
     buf[32] = 0x02;
-    let out2 = hmac_sha256(&temp_key, &buf);
+    let out2 = hmac_sha256(&temp_key, &*buf);
     buf[..32].copy_from_slice(&out2);
     buf[32] = 0x03;
-    let out3 = hmac_sha256(&temp_key, &buf);
-    buf.zeroize();
+    let out3 = hmac_sha256(&temp_key, &*buf);
     (out1, out2, out3)
 }
 

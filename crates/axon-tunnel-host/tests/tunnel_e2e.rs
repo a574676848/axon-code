@@ -115,6 +115,15 @@ impl GatewayHttpRouteHandler for E2eRouteHandler {
         if method == "GET" && path == "/api/v1/keys" {
             return Some(GatewayHttpResponse::json(200, &json!({ "keys": [] })));
         }
+        if method == "POST" && path == "/api/v1/echo-large" {
+            return Some(GatewayHttpResponse::json(
+                200,
+                &json!({
+                    "receivedBytes": _body.len(),
+                    "echo": String::from_utf8_lossy(_body),
+                }),
+            ));
+        }
         None
     }
 }
@@ -444,6 +453,65 @@ async fn e2e_tunnel_tofu_wrong_fingerprint_rejected() {
         }
     ));
 
+    drop(client);
+    env.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn e2e_tunnel_large_http_exceeding_flow_window_and_ws_fragmentation() {
+    let env = E2eHarness::start(false).await;
+    let issued = env.key_store.create("Large-Phone").expect("签发普通 Key");
+    let client = TunnelTransport::new(env.client_config(false));
+    let timeout = Duration::from_secs(10);
+
+    // 1. 发送 320 KiB 请求体（超过默认 256 KiB 单流流控窗口），并接收 > 320 KiB 响应体。
+    let payload = "A".repeat(320 * 1024);
+    let (status, text) = client
+        .request_async(
+            "POST",
+            "/api/v1/echo-large",
+            Some(&issued.plaintext),
+            Some(payload.as_bytes().to_vec()),
+            timeout,
+        )
+        .await
+        .expect("超过 256 KiB 流控窗口的 HTTP 往返必须依赖 WindowUpdate 队列正常完成");
+    assert_eq!(status, 200, "{text}");
+    let parsed: Value = serde_json::from_str(&text).expect("应返回合法 JSON");
+    assert_eq!(parsed["receivedBytes"], Value::from(320 * 1024));
+    assert_eq!(parsed["echo"].as_str().map(str::len), Some(320 * 1024));
+
+    // 2. 发送超过 64 KiB 单帧上限的 WebSocket 大文本，宿主侧必须按 WS_FLAG_FIN 重组为单条完整消息再转交网关。
+    let mut ws = client
+        .open_websocket("/gateway/v1/ws", Some(&issued.plaintext), timeout)
+        .await
+        .expect("打开 WS");
+    let big_non_json = "x".repeat(96 * 1024);
+    ws.send_text(big_non_json)
+        .await
+        .expect("发送 96 KiB WS 消息");
+    let reply = tokio::time::timeout(Duration::from_secs(4), ws.recv())
+        .await
+        .expect("等待 96 KiB WS 回复超时")
+        .expect("收到单条完整 invalid_json 错误帧");
+    match reply {
+        TunnelWsFrame::Text(msg) => assert!(msg.contains("invalid_json"), "{msg}"),
+        other => panic!("期待单条 invalid_json 回复，实际：{other:?}"),
+    }
+    // 第二次 ping 必须仍正常（如果未按 FIN 重组会被拆成两帧，后续还会有多余响应）。
+    ws.send_text(json!({ "type": "ping" }).to_string())
+        .await
+        .expect("发送 ping");
+    let pong = tokio::time::timeout(Duration::from_secs(3), ws.recv())
+        .await
+        .expect("等待 pong 超时")
+        .expect("收到 pong");
+    match pong {
+        TunnelWsFrame::Text(msg) => assert!(msg.contains("pong"), "{msg}"),
+        other => panic!("期待 pong，实际：{other:?}"),
+    }
+
+    ws.close().await;
     drop(client);
     env.shutdown().await;
 }

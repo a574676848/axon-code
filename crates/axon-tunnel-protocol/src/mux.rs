@@ -28,6 +28,14 @@ pub const MAX_MUX_PAYLOAD_LEN: usize = 64 * 1024;
 pub const DEFAULT_STREAM_WINDOW: u32 = 256 * 1024;
 /// 调度器总排队载荷上限（16 MiB），触发背压。
 pub const DEFAULT_SCHEDULER_MAX_QUEUED_BYTES: usize = 16 * 1024 * 1024;
+/// WebSocket 分片标志：二进制帧（否则为 UTF-8 文本帧）。
+pub const WS_FLAG_BINARY: u8 = 0x01;
+/// WebSocket 分片标志：消息结束片（FIN）。
+pub const WS_FLAG_FIN: u8 = 0x80;
+/// 控制优先级队列允许排队的最大帧数，防止控制面消息无界膨胀。
+const MAX_CONTROL_QUEUE_FRAMES: usize = 4096;
+/// 调度器允许跟踪的最大逻辑流窗口数。
+const MAX_TRACKED_WINDOWS: usize = 1024;
 
 /// 隧道逻辑流优先级：控制信令与实时语音高于交互请求与大附件。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -241,6 +249,12 @@ impl MuxFrame {
         let payload = serde_json::to_vec(request).map_err(|error| {
             ProtocolError::InvalidFormat(format!("编码 OpenStream 失败：{error}"))
         })?;
+        if payload.len() > MAX_MUX_PAYLOAD_LEN {
+            return Err(ProtocolError::InvalidFormat(format!(
+                "OpenStream 元数据超过上限：{} > {MAX_MUX_PAYLOAD_LEN}",
+                payload.len()
+            )));
+        }
         Ok(Self {
             kind: FrameKind::OpenStream,
             priority,
@@ -303,6 +317,43 @@ impl MuxFrame {
                 kind: FrameKind::StreamData,
                 priority,
                 flags,
+                stream_id,
+                payload: slice.to_vec(),
+            })
+            .collect()
+    }
+
+    /// 按 `MAX_MUX_PAYLOAD_LEN` 切分 WebSocket 消息并只在最后一个分片设置 `WS_FLAG_FIN`。
+    #[must_use]
+    pub fn chunk_ws_message(
+        stream_id: u32,
+        priority: StreamPriority,
+        is_binary: bool,
+        data: &[u8],
+    ) -> Vec<Self> {
+        let base_flag = if is_binary { WS_FLAG_BINARY } else { 0 };
+        if data.is_empty() {
+            return vec![Self {
+                kind: FrameKind::StreamData,
+                priority,
+                flags: base_flag | WS_FLAG_FIN,
+                stream_id,
+                payload: Vec::new(),
+            }];
+        }
+        let chunks: Vec<&[u8]> = data.chunks(MAX_MUX_PAYLOAD_LEN).collect();
+        let last_idx = chunks.len().saturating_sub(1);
+        chunks
+            .into_iter()
+            .enumerate()
+            .map(|(idx, slice)| Self {
+                kind: FrameKind::StreamData,
+                priority,
+                flags: if idx == last_idx {
+                    base_flag | WS_FLAG_FIN
+                } else {
+                    base_flag
+                },
                 stream_id,
                 payload: slice.to_vec(),
             })
@@ -403,6 +454,9 @@ impl PriorityScheduler {
 
     /// 登记一条新流的发送窗口。
     pub fn register_stream(&mut self, stream_id: u32) {
+        if !self.windows.contains_key(&stream_id) && self.windows.len() >= MAX_TRACKED_WINDOWS {
+            return;
+        }
         self.windows
             .entry(stream_id)
             .or_insert_with(|| FlowControlWindow::new(self.default_window));
@@ -413,27 +467,33 @@ impl PriorityScheduler {
         self.windows.remove(&stream_id);
     }
 
-    /// 为指定流补充发送信用。
+    /// 为已登记的活跃流补充发送信用（忽略未登记或已关闭流的迟到更新，避免分配脏条目）。
     pub fn credit_stream(&mut self, stream_id: u32, delta: u32) {
-        self.windows
-            .entry(stream_id)
-            .or_insert_with(|| FlowControlWindow::new(self.default_window))
-            .grant_send(delta);
+        if let Some(win) = self.windows.get_mut(&stream_id) {
+            win.grant_send(delta);
+        }
     }
 
     /// 尝试入队一帧，检查总缓冲区与对应流流控窗口背压。
     ///
     /// # Errors
     ///
-    /// 总排队字节或该流发送信用不足时返回 [`ProtocolError::BackpressureExceeded`]。
+    /// 总排队字节、控制队列上限或该流发送信用不足时返回 [`ProtocolError::BackpressureExceeded`]。
     pub fn enqueue(&mut self, frame: MuxFrame) -> Result<(), ProtocolError> {
         let frame_bytes = MUX_HEADER_LEN + frame.payload.len();
-        if self.queued_bytes.saturating_add(frame_bytes) > self.max_queued_bytes
-            && frame.priority != StreamPriority::Control
-        {
+        if frame.priority == StreamPriority::Control {
+            if self.queues[0].len() >= MAX_CONTROL_QUEUE_FRAMES {
+                return Err(ProtocolError::BackpressureExceeded);
+            }
+        } else if self.queued_bytes.saturating_add(frame_bytes) > self.max_queued_bytes {
             return Err(ProtocolError::BackpressureExceeded);
         }
         if frame.kind == FrameKind::StreamData {
+            if !self.windows.contains_key(&frame.stream_id)
+                && self.windows.len() >= MAX_TRACKED_WINDOWS
+            {
+                return Err(ProtocolError::BackpressureExceeded);
+            }
             let win = self
                 .windows
                 .entry(frame.stream_id)
@@ -446,6 +506,12 @@ impl PriorityScheduler {
         self.queued_bytes = self.queued_bytes.saturating_add(frame_bytes);
         self.queues[idx].push_back(frame);
         Ok(())
+    }
+
+    /// 是否存在尚未出队的待发帧。
+    #[must_use]
+    pub fn has_pending_frames(&self) -> bool {
+        self.queues.iter().any(|queue| !queue.is_empty())
     }
 
     /// 按 `Control > Voice > Interactive > Bulk` 顺序取出下一待发帧。

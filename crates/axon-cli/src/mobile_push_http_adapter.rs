@@ -273,22 +273,22 @@ impl GatewayHttpRouteHandler for MobilePushHttpAdapter {
 }
 
 fn map_store_error(error: MobilePushStoreError) -> GatewayHttpResponse {
-    let message = error.to_string();
     match error {
-        MobilePushStoreError::InvalidInput(_) => {
+        MobilePushStoreError::InvalidInput(message) => {
             GatewayHttpResponse::error(400, "invalid_request", &message, None)
         }
-        MobilePushStoreError::Forbidden(_) => {
+        MobilePushStoreError::Forbidden(message) => {
             GatewayHttpResponse::error(403, "forbidden", &message, None)
         }
-        MobilePushStoreError::NotFound(_) => {
+        MobilePushStoreError::NotFound(message) => {
             GatewayHttpResponse::error(404, "device_not_found", &message, None)
         }
-        MobilePushStoreError::LimitExceeded(_) => {
-            GatewayHttpResponse::error(429, "device_limit_exceeded", &message, None)
+        MobilePushStoreError::LimitExceeded(message) => {
+            GatewayHttpResponse::error(409, "device_limit_exceeded", &message, None)
         }
-        MobilePushStoreError::Storage(_) => {
-            GatewayHttpResponse::error(500, "push_store_error", &message, None)
+        MobilePushStoreError::Storage(detail) => {
+            axon_logger::warning(&format!("[mobile-push] 设备存储内部错误：{detail}"));
+            GatewayHttpResponse::error(500, "push_store_error", "推送设备存储内部错误", None)
         }
     }
 }

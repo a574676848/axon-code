@@ -12,11 +12,13 @@ use tokio::sync::{mpsc, oneshot, watch};
 use super::tunnel_handshake::connect_tunnel_session;
 use super::tunnel_mux::{
     ActiveTunnelSession, OpenWsState, enqueue_command, flush_outbound, handle_relay_inbound,
-    handle_udp_inbound,
+    handle_udp_inbound, prune_timed_out_http,
 };
+use super::tunnel_p2p::send_path_probes;
 use super::{GatewayTransport, TransportError};
 
-const FLUSH_INTERVAL: Duration = Duration::from_millis(5);
+const P2P_KEEPALIVE_INTERVAL: Duration = Duration::from_secs(15);
+const P2P_LIVENESS_TIMEOUT: Duration = Duration::from_secs(35);
 
 /// 穿透客户端建连配置。
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -345,21 +347,19 @@ impl GatewayTransport for TunnelTransport {
 }
 
 fn tunnel_runtime() -> Result<&'static tokio::runtime::Runtime, String> {
-    static BUILT: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
-    if let Some(rt) = BUILT.get() {
-        return Ok(rt);
-    }
-    let rt = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(2)
-        .thread_name("axon-tunnel-client")
-        .enable_io()
-        .enable_time()
-        .build()
-        .map_err(|e| format!("初始化穿透客户端运行时失败：{e}"))?;
-    let _ = BUILT.set(rt);
+    static BUILT: OnceLock<Result<tokio::runtime::Runtime, String>> = OnceLock::new();
     BUILT
-        .get()
-        .ok_or_else(|| "初始化穿透客户端运行时失败".to_owned())
+        .get_or_init(|| {
+            tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(2)
+                .thread_name("axon-tunnel-client")
+                .enable_io()
+                .enable_time()
+                .build()
+                .map_err(|e| format!("初始化穿透客户端运行时失败：{e}"))
+        })
+        .as_ref()
+        .map_err(Clone::clone)
 }
 
 async fn await_reply<T>(
@@ -427,7 +427,8 @@ async fn driver_loop(
     status_tx: watch::Sender<TunnelLinkStatus>,
 ) {
     let mut active: Option<ActiveTunnelSession> = None;
-    let mut flush_tick = tokio::time::interval(FLUSH_INTERVAL);
+    let mut p2p_keepalive = tokio::time::interval(P2P_KEEPALIVE_INTERVAL);
+    p2p_keepalive.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let mut udp_buf = [0_u8; 65_536];
 
     loop {
@@ -440,7 +441,40 @@ async fn driver_loop(
                 ClientCommand::CloseStream { .. } | ClientCommand::SendWsData { .. } => continue,
                 other => {
                     update_status_mode(&status_tx, TunnelLinkMode::Connecting, None, None, None);
-                    match connect_tunnel_session(&config).await {
+                    let mut queued_cmds = Vec::new();
+                    let connect_outcome = tokio::select! {
+                        res = connect_tunnel_session(&config) => Some(res),
+                        _ = async {
+                            while let Some(next_cmd) = cmd_rx.recv().await {
+                                if matches!(next_cmd, ClientCommand::Shutdown) {
+                                    return;
+                                }
+                                if queued_cmds.len() < 64 {
+                                    queued_cmds.push(next_cmd);
+                                } else {
+                                    fail_single_command(next_cmd, closed_transport_err("隧道建连排队已满"));
+                                }
+                            }
+                        } => None,
+                    };
+                    let Some(connect_res) = connect_outcome else {
+                        fail_single_command(other, closed_transport_err("穿透客户端已关闭"));
+                        for pending_cmd in queued_cmds {
+                            fail_single_command(
+                                pending_cmd,
+                                closed_transport_err("穿透客户端已关闭"),
+                            );
+                        }
+                        update_status_mode(
+                            &status_tx,
+                            TunnelLinkMode::Disconnected,
+                            None,
+                            None,
+                            None,
+                        );
+                        return;
+                    };
+                    match connect_res {
                         Ok(new_session) => {
                             let relay_url = new_session.relay_url.clone();
                             update_status_mode(
@@ -451,10 +485,19 @@ async fn driver_loop(
                                 None,
                             );
                             active = Some(new_session);
-                            if let Some(sess) = active.as_mut()
-                                && let Err(reason) = enqueue_command(sess, other, &cmd_tx)
-                            {
-                                fail_session(&mut active, &status_tx, &reason);
+                            if let Some(sess) = active.as_mut() {
+                                if let Err(reason) = enqueue_command(sess, other, &cmd_tx) {
+                                    fail_session(&mut active, &status_tx, &reason);
+                                } else {
+                                    for pending_cmd in queued_cmds {
+                                        if let Err(reason) =
+                                            enqueue_command(sess, pending_cmd, &cmd_tx)
+                                        {
+                                            fail_session(&mut active, &status_tx, &reason);
+                                            break;
+                                        }
+                                    }
+                                }
                             }
                         }
                         Err(err) => {
@@ -465,7 +508,10 @@ async fn driver_loop(
                                 None,
                                 None,
                             );
-                            fail_single_command(other, err);
+                            fail_single_command(other, err.clone());
+                            for pending_cmd in queued_cmds {
+                                fail_single_command(pending_cmd, err.clone());
+                            }
                         }
                     }
                 }
@@ -473,13 +519,42 @@ async fn driver_loop(
             continue;
         };
 
+        prune_timed_out_http(session);
         if let Err(reason) = flush_outbound(session).await {
             fail_session(&mut active, &status_tx, &reason);
             continue;
         }
 
         let disconnect_reason: Option<String> = tokio::select! {
-            _ = flush_tick.tick() => None,
+            _ = p2p_keepalive.tick(), if session.active_p2p_peer.is_some() => {
+                if let Some(last) = session.last_p2p_rx
+                    && last.elapsed() > P2P_LIVENESS_TIMEOUT
+                {
+                    session.active_p2p_peer = None;
+                    session.last_p2p_rx = None;
+                    update_status_mode(
+                        &status_tx,
+                        TunnelLinkMode::Relay,
+                        Some(session.relay_url.clone()),
+                        None,
+                        None,
+                    );
+                } else if let (Some(sock), Some(peer)) = (session.udp_socket.as_ref(), session.active_p2p_peer) {
+                    let probe_target = [axon_tunnel_protocol::UdpCandidate {
+                        kind: "host".to_owned(),
+                        addr: peer.to_string(),
+                    }];
+                    if let Some(sent_at) = send_path_probes(
+                        sock,
+                        &mut session.dgram_tx,
+                        &probe_target,
+                        &session.session_id,
+                    ).await {
+                        session.probe_sent_at = Some(sent_at);
+                    }
+                }
+                None
+            }
             maybe_cmd = cmd_rx.recv() => {
                 match maybe_cmd {
                     None | Some(ClientCommand::Shutdown) => {
@@ -550,7 +625,7 @@ fn fail_session(
                 OpenWsState::AwaitingHead { reply, .. } => {
                     let _ = reply.send(Err(closed_transport_err(reason)));
                 }
-                OpenWsState::Established { tx } => {
+                OpenWsState::Established { tx, .. } => {
                     let _ = tx.try_send(TunnelWsFrame::Closed);
                 }
             }

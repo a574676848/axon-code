@@ -2,8 +2,8 @@ use std::time::Duration;
 
 use axon_tunnel_protocol::{
     InitiatorHandshake, RelayControlMessage, ResponderHandshake, StaticKeypair,
-    decode_relay_data_frame, decode_udp_reflect_response, encode_relay_data_frame,
-    encode_udp_reflect_request,
+    compute_register_host_proof, decode_public_key_b64, decode_relay_data_frame,
+    decode_udp_reflect_response, encode_relay_data_frame, encode_udp_reflect_request,
 };
 use futures_util::{SinkExt as _, StreamExt as _};
 use tokio::net::UdpSocket;
@@ -24,6 +24,47 @@ async fn next_control(
             return serde_json::from_str(&text).expect("合法控制信令");
         }
     }
+}
+
+async fn register_host_with_pop(
+    kp: &StaticKeypair,
+    tx: &mut futures_util::stream::SplitSink<
+        tokio_tungstenite::WebSocketStream<
+            tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
+        >,
+        Message,
+    >,
+    rx: &mut futures_util::stream::SplitStream<
+        tokio_tungstenite::WebSocketStream<
+            tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
+        >,
+    >,
+    reconnect_secret: Option<String>,
+) -> RelayControlMessage {
+    let reg = serde_json::to_string(&RelayControlMessage::RegisterHost {
+        node_id: kp.node_id(),
+        public_key: kp.public_key_b64(),
+        reconnect_secret,
+    })
+    .expect("序列化");
+    tx.send(Message::Text(reg.into())).await.expect("发送注册");
+    let (node_id, relay_pub_b64, nonce) = match next_control(rx).await {
+        RelayControlMessage::RegisterChallenge {
+            node_id,
+            relay_public_key,
+            nonce,
+        } => (node_id, relay_public_key, nonce),
+        other => panic!("预期 RegisterChallenge，收到 {other:?}"),
+    };
+    let relay_pub = decode_public_key_b64(&relay_pub_b64).expect("合法公钥");
+    let proof = compute_register_host_proof(kp.private_bytes(), &relay_pub, &node_id, &nonce)
+        .expect("计算 PoP");
+    let proof_msg = serde_json::to_string(&RelayControlMessage::RegisterProof { node_id, proof })
+        .expect("序列化证明");
+    tx.send(Message::Text(proof_msg.into()))
+        .await
+        .expect("发送 PoP");
+    next_control(rx).await
 }
 
 #[tokio::test]
@@ -48,41 +89,29 @@ async fn relay_forwards_opaque_noise_ciphertext_and_handles_reconnect() {
     let (host_ws, _) = connect_async(&ws_url).await.expect("Host 接入 Relay");
     let (mut host_tx, mut host_rx) = host_ws.split();
 
-    let reg = serde_json::to_string(&RelayControlMessage::RegisterHost {
-        node_id: host_kp.node_id(),
-        public_key: host_kp.public_key_b64(),
-        reconnect_secret: None,
-    })
-    .expect("序列化");
-    host_tx
-        .send(Message::Text(reg.into()))
-        .await
-        .expect("发送注册");
-    let reconnect_secret = match next_control(&mut host_rx).await {
-        RelayControlMessage::HostRegistered {
-            node_id,
-            reconnect_secret,
-        } => {
-            assert_eq!(node_id, host_kp.node_id());
-            reconnect_secret
-        }
-        other => panic!("预期 HostRegistered，收到 {other:?}"),
-    };
+    let reconnect_secret =
+        match register_host_with_pop(&host_kp, &mut host_tx, &mut host_rx, None).await {
+            RelayControlMessage::HostRegistered {
+                node_id,
+                reconnect_secret,
+            } => {
+                assert_eq!(node_id, host_kp.node_id());
+                reconnect_secret
+            }
+            other => panic!("预期 HostRegistered，收到 {other:?}"),
+        };
 
-    // 2) 未持重连秘钥的重复抢注必须被拒。
+    // 2) 未持重连秘钥的重复抢注必须被拒（即使持有私钥但无重连秘钥也不行）。
     let (intruder_ws, _) = connect_async(&ws_url).await.expect("连接");
     let (mut intruder_tx, mut intruder_rx) = intruder_ws.split();
-    let bad_reg = serde_json::to_string(&RelayControlMessage::RegisterHost {
-        node_id: host_kp.node_id(),
-        public_key: host_kp.public_key_b64(),
-        reconnect_secret: Some("wrong-secret".to_owned()),
-    })
-    .expect("序列化");
-    intruder_tx
-        .send(Message::Text(bad_reg.into()))
-        .await
-        .expect("发送抢注");
-    match next_control(&mut intruder_rx).await {
+    match register_host_with_pop(
+        &host_kp,
+        &mut intruder_tx,
+        &mut intruder_rx,
+        Some("wrong-secret".to_owned()),
+    )
+    .await
+    {
         RelayControlMessage::RelayError { code, .. } => assert_eq!(code, "node_occupied"),
         other => panic!("预期 node_occupied，收到 {other:?}"),
     }
@@ -188,19 +217,19 @@ async fn relay_forwards_opaque_noise_ciphertext_and_handles_reconnect() {
     // 4) Host 携带正确重连秘钥重连，客户端应收到旧会话清理后新客户端可连入。
     let (rehost_ws, _) = connect_async(&ws_url).await.expect("Host 重连");
     let (mut rehost_tx, mut rehost_rx) = rehost_ws.split();
-    let re_reg = serde_json::to_string(&RelayControlMessage::RegisterHost {
-        node_id: host_kp.node_id(),
-        public_key: host_kp.public_key_b64(),
-        reconnect_secret: Some(reconnect_secret),
-    })
-    .expect("序列化");
-    rehost_tx
-        .send(Message::Text(re_reg.into()))
-        .await
-        .expect("发送重连");
     assert!(matches!(
-        next_control(&mut rehost_rx).await,
+        register_host_with_pop(
+            &host_kp,
+            &mut rehost_tx,
+            &mut rehost_rx,
+            Some(reconnect_secret)
+        )
+        .await,
         RelayControlMessage::HostRegistered { .. }
+    ));
+    assert!(matches!(
+        next_control(&mut client_rx).await,
+        RelayControlMessage::PeerDisconnect { .. }
     ));
 
     // 5) 验证 UDP 反射器。
@@ -237,6 +266,108 @@ async fn relay_enforces_ip_connection_quota() {
     let _conn1 = connect_async(&ws_url).await.expect("第一条连接应成功");
     let second = connect_async(&ws_url).await;
     assert!(second.is_err(), "超出单 IP 限额的第二条连接应被 429 拒绝");
+
+    relay.shutdown().await;
+}
+
+#[tokio::test]
+async fn register_rejects_bad_pop_and_rate_limit_closes_session_instead_of_dropping() {
+    let relay = start_relay_server(RelayConfig {
+        bind_addr: "127.0.0.1:0".to_owned(),
+        udp_reflect_bind: None,
+        max_conns_per_ip: 16,
+        max_sessions_per_host: 8,
+        max_bytes_per_sec: 1024,
+        auth_token: None,
+    })
+    .await
+    .expect("启动中继");
+    let ws_url = format!("ws://{}/relay/v1/ws", relay.http_addr);
+
+    let host_kp = StaticKeypair::from_private([0x51; 32]);
+    let wrong_kp = StaticKeypair::from_private([0x52; 32]);
+
+    // 1) PoP 用错误私钥签名时被拒绝。
+    let (bad_ws, _) = connect_async(&ws_url).await.expect("连接");
+    let (mut bad_tx, mut bad_rx) = bad_ws.split();
+    let reg = serde_json::to_string(&RelayControlMessage::RegisterHost {
+        node_id: host_kp.node_id(),
+        public_key: host_kp.public_key_b64(),
+        reconnect_secret: None,
+    })
+    .expect("序列化");
+    bad_tx.send(Message::Text(reg.into())).await.expect("发送");
+    let (relay_pub_b64, nonce) = match next_control(&mut bad_rx).await {
+        RelayControlMessage::RegisterChallenge {
+            relay_public_key,
+            nonce,
+            ..
+        } => (relay_public_key, nonce),
+        other => panic!("预期挑战，收到 {other:?}"),
+    };
+    let relay_pub = decode_public_key_b64(&relay_pub_b64).expect("公钥");
+    let fake_proof = compute_register_host_proof(
+        wrong_kp.private_bytes(),
+        &relay_pub,
+        &host_kp.node_id(),
+        &nonce,
+    )
+    .expect("计算伪造签名");
+    let bad_proof = serde_json::to_string(&RelayControlMessage::RegisterProof {
+        node_id: host_kp.node_id(),
+        proof: fake_proof,
+    })
+    .expect("序列化");
+    bad_tx
+        .send(Message::Text(bad_proof.into()))
+        .await
+        .expect("发送假签名");
+    match next_control(&mut bad_rx).await {
+        RelayControlMessage::RelayError { code, .. } => assert_eq!(code, "proof_invalid"),
+        other => panic!("预期 proof_invalid，收到 {other:?}"),
+    }
+
+    // 2) 真实宿主上线后触发吞吐限额：绝不静默丢包，必须下发 PeerDisconnect 终止会话。
+    let (host_ws, _) = connect_async(&ws_url).await.expect("宿主连接");
+    let (mut host_tx, mut host_rx) = host_ws.split();
+    assert!(matches!(
+        register_host_with_pop(&host_kp, &mut host_tx, &mut host_rx, None).await,
+        RelayControlMessage::HostRegistered { .. }
+    ));
+    let (client_ws, _) = connect_async(&ws_url).await.expect("客户端连接");
+    let (mut client_tx, mut client_rx) = client_ws.split();
+    client_tx
+        .send(Message::Text(
+            serde_json::to_string(&RelayControlMessage::Connect {
+                target_node_id: host_kp.node_id(),
+            })
+            .expect("序列化")
+            .into(),
+        ))
+        .await
+        .expect("connect");
+    let sid = match next_control(&mut client_rx).await {
+        RelayControlMessage::Connected { session_id, .. } => session_id,
+        other => panic!("预期 Connected，收到 {other:?}"),
+    };
+    let _ = next_control(&mut host_rx).await;
+
+    // 连续两包合计超过 max_bytes_per_sec(1024)：第一包转发，第二包触发终止。
+    let payload1 = encode_relay_data_frame(&sid, &[0xAA; 600]).expect("frame1");
+    let payload2 = encode_relay_data_frame(&sid, &[0xBB; 600]).expect("frame2");
+    client_tx
+        .send(Message::Binary(payload1.into()))
+        .await
+        .expect("s1");
+    client_tx
+        .send(Message::Binary(payload2.into()))
+        .await
+        .expect("s2");
+
+    assert!(matches!(
+        next_control(&mut client_rx).await,
+        RelayControlMessage::PeerDisconnect { .. }
+    ));
 
     relay.shutdown().await;
 }

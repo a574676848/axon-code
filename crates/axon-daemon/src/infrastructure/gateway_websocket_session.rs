@@ -31,6 +31,12 @@ pub(crate) const MAX_WS_FRAME_BYTES: usize = 16 * 1024 * 1024;
 pub(crate) const MAX_WS_MESSAGE_BYTES: usize = 64 * 1024 * 1024;
 /// 连接级出站事件队列容量。
 const EVENT_QUEUE_CAPACITY: usize = 64;
+/// 单条 WebSocket 连接允许并存的最大订阅数量。
+pub(crate) const MAX_SUBSCRIPTIONS_PER_CONNECTION: usize = 64;
+/// WebSocket 出站单帧发送超时。
+const WS_SEND_TIMEOUT: Duration = Duration::from_secs(15);
+/// WebSocket Close 握手超时。
+const WS_CLOSE_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// 两条接入路径（独立 WS 端口 / axum HTTP 升级）共用的 WebSocket 连接句柄。
 pub(crate) enum GatewayWsSocket {
@@ -78,40 +84,53 @@ impl GatewayWsSocket {
     }
 
     pub(crate) async fn send_text(&mut self, text: String) -> Result<(), String> {
-        match self {
-            Self::Tungstenite(socket) => socket
-                .send(TungsteniteMessage::Text(text.into()))
-                .await
-                .map_err(|error| error.to_string()),
-            Self::Axum(socket) => socket
-                .send(AxumMessage::Text(text.into()))
-                .await
-                .map_err(|error| error.to_string()),
-        }
+        let send_fut = async {
+            match self {
+                Self::Tungstenite(socket) => socket
+                    .send(TungsteniteMessage::Text(text.into()))
+                    .await
+                    .map_err(|error| error.to_string()),
+                Self::Axum(socket) => socket
+                    .send(AxumMessage::Text(text.into()))
+                    .await
+                    .map_err(|error| error.to_string()),
+            }
+        };
+        tokio::time::timeout(WS_SEND_TIMEOUT, send_fut)
+            .await
+            .map_err(|_| "WebSocket 发送文本超时".to_owned())?
     }
 
     async fn send_pong(&mut self, payload: Vec<u8>) -> Result<(), String> {
-        match self {
-            Self::Tungstenite(socket) => socket
-                .send(TungsteniteMessage::Pong(payload.into()))
-                .await
-                .map_err(|error| error.to_string()),
-            Self::Axum(socket) => socket
-                .send(AxumMessage::Pong(payload.into()))
-                .await
-                .map_err(|error| error.to_string()),
-        }
+        let pong_fut = async {
+            match self {
+                Self::Tungstenite(socket) => socket
+                    .send(TungsteniteMessage::Pong(payload.into()))
+                    .await
+                    .map_err(|error| error.to_string()),
+                Self::Axum(socket) => socket
+                    .send(AxumMessage::Pong(payload.into()))
+                    .await
+                    .map_err(|error| error.to_string()),
+            }
+        };
+        tokio::time::timeout(WS_SEND_TIMEOUT, pong_fut)
+            .await
+            .map_err(|_| "WebSocket 发送 Pong 超时".to_owned())?
     }
 
     async fn close(&mut self) {
-        match self {
-            Self::Tungstenite(socket) => {
-                let _ = socket.close(None).await;
+        let close_fut = async {
+            match self {
+                Self::Tungstenite(socket) => {
+                    let _ = socket.close(None).await;
+                }
+                Self::Axum(socket) => {
+                    let _ = socket.send(AxumMessage::Close(None)).await;
+                }
             }
-            Self::Axum(socket) => {
-                let _ = socket.send(AxumMessage::Close(None)).await;
-            }
-        }
+        };
+        let _ = tokio::time::timeout(WS_CLOSE_TIMEOUT, close_fut).await;
     }
 }
 
@@ -234,6 +253,15 @@ async fn handle_request(
                     .await?;
                 return Ok(true);
             }
+            if subscriptions.len() >= MAX_SUBSCRIPTIONS_PER_CONNECTION {
+                socket
+                    .send_text(subscription_error_json(
+                        "subscription_limit_reached",
+                        Some(&subscribe_id),
+                    ))
+                    .await?;
+                return Ok(true);
+            }
             if let Some(turns_session_id) = gateway_websocket_turns::turns_target(&subscribe_id) {
                 return gateway_websocket_turns::handle_subscribe(
                     context,
@@ -295,8 +323,27 @@ async fn handle_request(
             let shutdown = Arc::new(AtomicBool::new(false));
             let thread_shutdown = Arc::clone(&shutdown);
             let tag = subscribe_id.clone();
-            let thread =
-                thread::spawn(move || forward_events(&tag, stream, thread_sender, thread_shutdown));
+            let thread = match thread::Builder::new()
+                .name(format!(
+                    "axon-ws-sub-{}",
+                    subscribe_id.chars().take(24).collect::<String>()
+                ))
+                .spawn(move || forward_events(&tag, stream, thread_sender, thread_shutdown))
+            {
+                Ok(thread) => thread,
+                Err(error) => {
+                    axon_logger::warning(&format!(
+                        "[gateway-ws] 启动订阅转发线程失败 id={subscribe_id} 原因={error}"
+                    ));
+                    socket
+                        .send_text(subscription_error_json(
+                            "subscription_rejected",
+                            Some(&subscribe_id),
+                        ))
+                        .await?;
+                    return Ok(true);
+                }
+            };
             subscriptions.insert(
                 subscribe_id.clone(),
                 SubscriptionEntry {
@@ -360,14 +407,25 @@ pub(crate) fn forward_events(
         }
         match stream.recv_timeout(Duration::from_millis(100)) {
             Ok(Some(event)) => {
-                if sender
-                    .blocking_send(TaggedEvent {
-                        subscribe_id: subscribe_id.clone(),
-                        event,
-                    })
-                    .is_err()
-                {
+                if shutdown.load(Ordering::Acquire) {
                     break;
+                }
+                let mut item = TaggedEvent {
+                    subscribe_id: subscribe_id.clone(),
+                    event,
+                };
+                loop {
+                    if shutdown.load(Ordering::Acquire) {
+                        return;
+                    }
+                    match sender.try_send(item) {
+                        Ok(()) => break,
+                        Err(mpsc::error::TrySendError::Full(returned)) => {
+                            item = returned;
+                            std::thread::sleep(Duration::from_millis(20));
+                        }
+                        Err(mpsc::error::TrySendError::Closed(_)) => return,
+                    }
                 }
             }
             Ok(None) => {}

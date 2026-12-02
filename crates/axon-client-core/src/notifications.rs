@@ -46,6 +46,20 @@ impl TurnNotice {
     fn is_question(&self) -> bool {
         self.status.starts_with(QUESTION_PREFIX)
     }
+
+    /// 计算与服务端移动端离线推送口径一致的全局去重 `notice_id`。
+    #[must_use]
+    pub fn notice_id(&self, session_id: &str) -> Option<String> {
+        let session_id = session_id.trim();
+        let id = self.id.trim();
+        if session_id.is_empty() || id.is_empty() {
+            return None;
+        }
+        if let Some(q_status) = self.status.strip_prefix(QUESTION_PREFIX) {
+            return Some(format!("question:{session_id}:{id}:{q_status}"));
+        }
+        Some(format!("turn:{session_id}:{id}:{}", self.status))
+    }
 }
 
 /// 一条提示的标题与正文；`None` 表示这条不该弹。

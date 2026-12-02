@@ -57,7 +57,7 @@ impl MdnsAdvertisement {
     #[must_use]
     pub fn from_http_bind(http_bind: &str, instance_name: Option<&str>) -> Self {
         let port = parse_http_port(http_bind);
-        let advertise_ip = resolve_advertise_ip(http_bind);
+        let advertise_ip = resolve_advertise_ip(http_bind).unwrap_or(Ipv4Addr::UNSPECIFIED);
         let host_label = sanitize_dns_label(
             &detect_hostname().unwrap_or_else(|| "axon-host".to_owned()),
             "axon-host",
@@ -156,9 +156,23 @@ impl MdnsGatewayAdapter {
                 .bound_addr()
                 .ok_or_else(|| "mDNS 广播器已处于启动状态".to_owned());
         }
+        if self.multicast_mode
+            && (self.advertisement.advertise_ip.is_unspecified()
+                || self.advertisement.advertise_ip.is_loopback()
+                || self.advertisement.advertise_ip.is_multicast())
+        {
+            return Err(
+                "HTTP 未绑定可路由的局域网 IPv4 地址（仅绑定回环或当前离线），跳过 mDNS 局域网广播"
+                    .to_owned(),
+            );
+        }
         self.stop.store(false, Ordering::SeqCst);
 
-        let socket = bind_mdns_socket(self.bind_addr, self.multicast_mode)?;
+        let socket = bind_mdns_socket(
+            self.bind_addr,
+            self.multicast_mode,
+            self.advertisement.advertise_ip,
+        )?;
         let local_addr = socket
             .local_addr()
             .map_err(|error| format!("读取 mDNS 本地地址失败: {error}"))?;
@@ -224,7 +238,11 @@ impl GatewayAdapter for MdnsGatewayAdapter {
     }
 }
 
-fn bind_mdns_socket(bind_addr: SocketAddr, multicast_mode: bool) -> Result<UdpSocket, String> {
+fn bind_mdns_socket(
+    bind_addr: SocketAddr,
+    multicast_mode: bool,
+    advertise_ip: Ipv4Addr,
+) -> Result<UdpSocket, String> {
     let socket = Socket::new(Domain::IPV4, Type::DGRAM, Some(Protocol::UDP))
         .map_err(|error| format!("创建 UDP 套接字失败: {error}"))?;
     socket
@@ -237,16 +255,53 @@ fn bind_mdns_socket(bind_addr: SocketAddr, multicast_mode: bool) -> Result<UdpSo
     socket
         .bind(&bind_addr.into())
         .map_err(|error| format!("绑定 {bind_addr} 失败: {error}"))?;
+    let iface = if !advertise_ip.is_unspecified()
+        && !advertise_ip.is_loopback()
+        && !advertise_ip.is_multicast()
+    {
+        advertise_ip
+    } else {
+        Ipv4Addr::UNSPECIFIED
+    };
+    if multicast_mode {
+        let _ = socket.set_multicast_if_v4(&iface);
+    }
     let udp: UdpSocket = socket.into();
     udp.set_read_timeout(Some(POLL_READ_TIMEOUT))
         .map_err(|error| format!("设置 UDP 读超时失败: {error}"))?;
     if multicast_mode {
-        udp.join_multicast_v4(&MDNS_MULTICAST_V4, &Ipv4Addr::UNSPECIFIED)
+        udp.join_multicast_v4(&MDNS_MULTICAST_V4, &iface)
             .map_err(|error| format!("加入 mDNS 多播组 {MDNS_MULTICAST_V4} 失败: {error}"))?;
         let _ = udp.set_multicast_loop_v4(true);
         let _ = udp.set_multicast_ttl_v4(255);
     }
     Ok(udp)
+}
+
+fn is_transient_udp_error(error: &std::io::Error) -> bool {
+    matches!(
+        error.kind(),
+        std::io::ErrorKind::WouldBlock
+            | std::io::ErrorKind::TimedOut
+            | std::io::ErrorKind::Interrupted
+            | std::io::ErrorKind::ConnectionReset
+            | std::io::ErrorKind::ConnectionRefused
+            | std::io::ErrorKind::ConnectionAborted
+    ) || matches!(error.raw_os_error(), Some(10040 | 10054))
+}
+
+fn resolve_reply_destination(
+    reply_to_unicast: bool,
+    multicast_mode: bool,
+    peer: SocketAddr,
+    announce_target: SocketAddr,
+) -> SocketAddr {
+    // RFC 6762 §6.7: 源端口不是 5353 的旧式单播查询必须单播直回对端端口，不能仅靠 QU 位判断。
+    if reply_to_unicast || !multicast_mode || peer.port() != MDNS_PORT {
+        peer
+    } else {
+        announce_target
+    }
 }
 
 fn run_responder_loop(
@@ -259,7 +314,7 @@ fn run_responder_loop(
     let announce_packet = build_announcement_packet(advertisement, DEFAULT_MDNS_TTL_SECS);
     let _ = socket.send_to(&announce_packet, announce_target);
     let mut last_announced = Instant::now();
-    let mut buf = [0_u8; 1500];
+    let mut buf = [0_u8; 9000];
 
     while !stop.load(Ordering::SeqCst) {
         if last_announced.elapsed() >= REANNOUNCE_INTERVAL {
@@ -271,17 +326,16 @@ fn run_responder_loop(
                 if let Some((reply_to_unicast, _matched)) =
                     match_mdns_query(&buf[..len], advertisement)
                 {
-                    let destination = if reply_to_unicast || !multicast_mode {
-                        peer
-                    } else {
-                        announce_target
-                    };
+                    let destination = resolve_reply_destination(
+                        reply_to_unicast,
+                        multicast_mode,
+                        peer,
+                        announce_target,
+                    );
                     let _ = socket.send_to(&announce_packet, destination);
                 }
             }
-            Err(error)
-                if error.kind() == std::io::ErrorKind::WouldBlock
-                    || error.kind() == std::io::ErrorKind::TimedOut => {}
+            Err(error) if is_transient_udp_error(&error) => {}
             Err(_) => break,
         }
     }
@@ -502,29 +556,69 @@ fn parse_http_port(http_bind: &str) -> u16 {
         .unwrap_or(3143)
 }
 
-fn resolve_advertise_ip(http_bind: &str) -> Ipv4Addr {
-    if let Ok(SocketAddr::V4(addr)) = http_bind.trim().parse::<SocketAddr>() {
-        let ip = *addr.ip();
-        if !ip.is_unspecified() && !ip.is_loopback() && !ip.is_multicast() {
-            return ip;
-        }
+fn resolve_advertise_ip(http_bind: &str) -> Option<Ipv4Addr> {
+    let trimmed = http_bind.trim();
+    if let Ok(addr) = trimmed.parse::<SocketAddr>() {
+        return match addr {
+            SocketAddr::V4(v4) => {
+                let ip = *v4.ip();
+                if ip.is_unspecified() {
+                    detect_primary_lan_ipv4()
+                } else if !ip.is_loopback() && !ip.is_multicast() {
+                    Some(ip)
+                } else {
+                    None
+                }
+            }
+            SocketAddr::V6(v6) => {
+                if v6.ip().is_unspecified() {
+                    detect_primary_lan_ipv4()
+                } else {
+                    None
+                }
+            }
+        };
     }
-    if let Ok(IpAddr::V4(ip)) = http_bind.trim().parse::<IpAddr>()
-        && !ip.is_unspecified()
-        && !ip.is_loopback()
-        && !ip.is_multicast()
+    if let Ok(ip) = trimmed.parse::<IpAddr>() {
+        return match ip {
+            IpAddr::V4(v4) if v4.is_unspecified() => detect_primary_lan_ipv4(),
+            IpAddr::V4(v4) if !v4.is_loopback() && !v4.is_multicast() => Some(v4),
+            IpAddr::V6(v6) if v6.is_unspecified() => detect_primary_lan_ipv4(),
+            _ => None,
+        };
+    }
+    if trimmed.starts_with("0.0.0.0:") || trimmed.starts_with("[::]:") || trimmed.starts_with("::")
     {
-        return ip;
+        return detect_primary_lan_ipv4();
     }
-    detect_primary_lan_ipv4().unwrap_or(Ipv4Addr::LOCALHOST)
+    None
 }
 
 fn detect_hostname() -> Option<String> {
-    std::env::var("COMPUTERNAME")
+    if let Some(env_host) = std::env::var("COMPUTERNAME")
         .ok()
         .or_else(|| std::env::var("HOSTNAME").ok())
         .map(|value| value.trim().to_owned())
         .filter(|value| !value.is_empty())
+    {
+        return Some(env_host);
+    }
+    if let Ok(etc_host) = std::fs::read_to_string("/etc/hostname") {
+        let trimmed = etc_host.trim();
+        if !trimmed.is_empty() {
+            return Some(trimmed.to_owned());
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    if let Ok(output) = std::process::Command::new("hostname").output()
+        && output.status.success()
+    {
+        let text = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+        if !text.is_empty() {
+            return Some(text);
+        }
+    }
+    None
 }
 
 fn sanitize_dns_label(raw: &str, fallback: &str) -> String {
@@ -548,109 +642,5 @@ fn sanitize_dns_label(raw: &str, fallback: &str) -> String {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn build_ptr_query_packet(service_type: &str) -> Vec<u8> {
-        let mut out = Vec::with_capacity(64);
-        out.extend_from_slice(&0_u16.to_be_bytes());
-        out.extend_from_slice(&0_u16.to_be_bytes());
-        out.extend_from_slice(&1_u16.to_be_bytes());
-        out.extend_from_slice(&0_u16.to_be_bytes());
-        out.extend_from_slice(&0_u16.to_be_bytes());
-        out.extend_from_slice(&0_u16.to_be_bytes());
-        out.extend_from_slice(&encode_dns_name(service_type));
-        out.extend_from_slice(&DNS_TYPE_PTR.to_be_bytes());
-        out.extend_from_slice(&0x8001_u16.to_be_bytes());
-        out
-    }
-
-    #[test]
-    fn announcement_contains_service_type_and_zero_credentials() {
-        let adv = MdnsAdvertisement {
-            instance_name: "StudioMac".to_owned(),
-            host_label: "studiomac".to_owned(),
-            advertise_ip: Ipv4Addr::new(192, 168, 1, 20),
-            http_port: 3143,
-            proto: "http".to_owned(),
-            ws_path: "/gateway/v1/ws".to_owned(),
-        };
-        let packet = build_announcement_packet(&adv, 120);
-        let text = String::from_utf8_lossy(&packet);
-        assert!(text.contains("_axon"));
-        assert!(text.contains("StudioMac"));
-        assert!(text.contains("proto=http"));
-        assert!(text.contains("ws_path=/gateway/v1/ws"));
-        assert!(!text.contains("axon_key_"));
-        assert!(!text.contains("axon_pair_"));
-        assert!(!text.contains("token"));
-    }
-
-    #[test]
-    fn unicast_responder_answers_ptr_query_and_stops_cleanly() {
-        let adv = MdnsAdvertisement {
-            instance_name: "Workstation".to_owned(),
-            host_label: "workstation".to_owned(),
-            advertise_ip: Ipv4Addr::new(10, 0, 0, 5),
-            http_port: 3143,
-            proto: "http".to_owned(),
-            ws_path: "/gateway/v1/ws".to_owned(),
-        };
-        let client_sock = UdpSocket::bind("127.0.0.1:0").expect("绑定客户端测试 UDP");
-        client_sock
-            .set_read_timeout(Some(Duration::from_secs(2)))
-            .expect("设置超时");
-        let client_addr = client_sock.local_addr().expect("客户端地址");
-
-        let adapter = MdnsGatewayAdapter::with_unicast_socket(
-            adv,
-            SocketAddr::from((Ipv4Addr::LOCALHOST, 0)),
-            client_addr,
-        );
-        let responder_addr = adapter.try_start_strict().expect("启动单播 mDNS 测试");
-
-        // 清空初始 announce 报文后主动发一次 PTR 查询并校验应答。
-        let mut buf = [0_u8; 1500];
-        let (first_len, _) = client_sock.recv_from(&mut buf).expect("收到初始广播");
-        assert!(first_len > 12);
-
-        let query = build_ptr_query_packet(AXON_MDNS_SERVICE_TYPE);
-        client_sock
-            .send_to(&query, responder_addr)
-            .expect("发送 PTR 查询");
-        let (reply_len, _) = client_sock.recv_from(&mut buf).expect("收到查询应答");
-        let reply_text = String::from_utf8_lossy(&buf[..reply_len]);
-        assert!(reply_text.contains("Workstation"));
-
-        adapter.stop();
-        assert!(adapter.bound_addr().is_none());
-        let (goodbye_len, _) = client_sock.recv_from(&mut buf).expect("收到 Goodbye 报文");
-        assert!(goodbye_len > 12);
-    }
-
-    #[test]
-    fn port_conflict_degrades_gracefully_without_blocking_gateway_start() {
-        let blocker = UdpSocket::bind("127.0.0.1:0").expect("占用本地 UDP 端口");
-        let occupied_addr = blocker.local_addr().expect("地址");
-        let adv = MdnsAdvertisement {
-            instance_name: "Blocked".to_owned(),
-            host_label: "blocked".to_owned(),
-            advertise_ip: Ipv4Addr::LOCALHOST,
-            http_port: 3143,
-            proto: "http".to_owned(),
-            ws_path: "/gateway/v1/ws".to_owned(),
-        };
-        let mut adapter = MdnsGatewayAdapter::with_unicast_socket(
-            adv,
-            occupied_addr,
-            SocketAddr::from((Ipv4Addr::LOCALHOST, 9)),
-        );
-        adapter.multicast_mode = true;
-        // 端口/多播异常时 strict 返回错误，但 GatewayAdapter::start 必须返回 Ok(()) 不阻塞启动。
-        let strict = adapter.try_start_strict();
-        // 部分平台允许 reuse_address 共享绑定但 join_multicast_v4 至 LOCALHOST 也会报错或成功；
-        // 无论 strict 成败，adapter.stop() 后应可安全释放。
-        let _ = strict;
-        adapter.stop();
-    }
-}
+#[path = "gateway_mdns_tests.rs"]
+mod tests;

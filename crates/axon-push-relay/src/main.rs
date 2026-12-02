@@ -16,8 +16,11 @@ struct Cli {
     #[arg(long, default_value = "0.0.0.0:8444")]
     bind: String,
     /// 承载客户端调用鉴权 Bearer 令牌的环境变量名。
-    #[arg(long, default_value = "")]
+    #[arg(long, default_value = "AXON_PUSH_RELAY_TOKEN")]
     auth_token_env: String,
+    /// 显式允许无鉴权启动（仅限本地调试或可信内网，默认拒绝启动）。
+    #[arg(long, default_value_t = false)]
+    allow_unauthenticated: bool,
     /// 单源 IP 每分钟最大请求数。
     #[arg(long, default_value_t = 120)]
     max_requests_per_minute: usize,
@@ -58,6 +61,7 @@ async fn main() {
     let config = PushRelayConfig {
         bind_addr: cli.bind,
         auth_token: read_nonempty_env(&cli.auth_token_env),
+        allow_unauthenticated: cli.allow_unauthenticated,
         max_requests_per_minute: cli.max_requests_per_minute,
         apns_endpoint: cli.apns_endpoint,
         apns_topic: cli.apns_topic,

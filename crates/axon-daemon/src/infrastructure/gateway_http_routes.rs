@@ -6,16 +6,15 @@
 
 use super::gateway_http_events::{GatewayRoute, audit_submit_rejection, normalized_event};
 use super::gateway_http_response::{
-    accepted, bearer, chunked_transfer, declared_length, from_extension, json_error,
-    json_error_reason, json_ok, media_type, request_head_bytes, request_target, unauthorized,
-    unified_not_found,
+    accepted, bearer, chunked_transfer, close_if_unread_body, declared_length, from_extension,
+    json_error, json_error_reason, json_ok, media_type, request_head_bytes, request_may_have_body,
+    unauthorized, unified_not_found,
 };
 use super::gateway_route_limits::{BodyAdmission, admit_body, body_limit};
 use super::{
-    BlockingClass, GatewayHttpResponse, GatewayHttpState, MAX_HEADER_BYTES, SATURATION_WAIT,
-    SLOW_REQUEST_MS,
+    BlockingClass, GatewayHttpState, MAX_HEADER_BYTES, SATURATION_WAIT, SLOW_REQUEST_MS,
+    WsSessionGuard,
 };
-use crate::infrastructure::gateway_auth::{GatewayIdentity, query_token};
 use crate::infrastructure::gateway_kernel::GatewayKernelError;
 use crate::infrastructure::gateway_websocket::{
     GatewayWsSocket, MAX_WS_FRAME_BYTES, MAX_WS_MESSAGE_BYTES, serve_ws_session,
@@ -37,9 +36,14 @@ use axum::routing::any;
 use std::sync::Arc;
 use std::time::Instant;
 
+/// 路由鉴权与管理面判定子模块。
+#[path = "gateway_http_routes_auth.rs"]
+mod auth;
 /// 会话级固定接口：上下文快照与静默轮次收口。
 #[path = "gateway_session_endpoints.rs"]
 mod session_endpoints;
+
+use auth::{authorize_header_async, authorize_request_async, identify_route_async, peer_address};
 
 /// 构造网关路由。
 pub(super) fn router(state: Arc<GatewayHttpState>, max_body_bytes: usize) -> Router {
@@ -118,7 +122,7 @@ async fn gateway_ws_upgrade(
     headers: HeaderMap,
     upgrade: Result<WebSocketUpgrade, WebSocketUpgradeRejection>,
 ) -> Response {
-    if !state.context.authorize_header(bearer(&headers)) {
+    if !authorize_header_async(&state, &headers).await {
         return unauthorized();
     }
     let upgrade = match upgrade {
@@ -127,10 +131,12 @@ async fn gateway_ws_upgrade(
     };
     let context = state.context.clone();
     let stop = Arc::clone(&state.stop);
+    let session_guard = WsSessionGuard::enter(&state);
     upgrade
         .max_frame_size(MAX_WS_FRAME_BYTES)
         .max_message_size(MAX_WS_MESSAGE_BYTES)
         .on_upgrade(move |socket| async move {
+            let _session_guard = session_guard;
             if let Err(error) = serve_ws_session(GatewayWsSocket::Axum(socket), context, stop).await
             {
                 axon_logger::debug(&format!("[gateway-http-ws] 会话结束 原因={error}"));
@@ -158,32 +164,44 @@ fn unix_now_ms() -> u64 {
 
 /// 移动端扫描配对二维码后，凭一次性 `pairToken` 兑换受限普通 Key。
 async fn pair_redeem(State(state): State<Arc<GatewayHttpState>>, request: Request) -> Response {
+    let socket_ip = request
+        .extensions()
+        .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
+        .map(|axum::extract::ConnectInfo(address)| address.ip());
+    let may_have_body = request_may_have_body(request.headers());
     let permit = match state.context.try_acquire_connection() {
         Ok(permit) => permit,
         Err(GatewayKernelError::ConnectionLimitReached(_)) => {
-            return json_error(429, "gateway_busy");
+            return close_if_unread_body(json_error(429, "gateway_busy"), may_have_body);
         }
-        Err(_) => return json_error(503, "gateway_unavailable"),
+        Err(_) => {
+            return close_if_unread_body(json_error(503, "gateway_unavailable"), may_have_body);
+        }
     };
-    let socket_peer = request
-        .extensions()
-        .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
-        .map(|axum::extract::ConnectInfo(address)| address.ip().to_string());
+    let socket_peer = socket_ip.map(|ip| ip.to_string());
     let (parts, body) = request.into_parts();
     if request_head_bytes(&parts.method, &parts.uri, &parts.headers) > MAX_HEADER_BYTES {
-        return json_error(431, "headers_too_large");
+        return close_if_unread_body(json_error(431, "headers_too_large"), may_have_body);
     }
     if parts.method != Method::POST {
-        return json_error(405, "method_not_allowed");
+        return close_if_unread_body(json_error(405, "method_not_allowed"), may_have_body);
     }
     if !media_type(&parts.headers).eq_ignore_ascii_case("application/json") {
-        return json_error(415, "content_type_required");
+        return close_if_unread_body(json_error(415, "content_type_required"), may_have_body);
     }
     let Some(declared) = declared_length(&parts.headers) else {
-        return json_error(411, "content_length_required");
+        return close_if_unread_body(json_error(411, "content_length_required"), may_have_body);
     };
     if declared > MAX_PAIR_REDEEM_BODY_BYTES {
-        return json_error(413, "body_too_large");
+        return close_if_unread_body(json_error(413, "body_too_large"), may_have_body);
+    }
+    let allowed = state
+        .pair_redeem_limiter
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .check_and_record(socket_ip);
+    if !allowed {
+        return close_if_unread_body(json_error(429, "rate_limited"), may_have_body);
     }
     let bearer_token = bearer(&parts.headers)
         .and_then(|value| value.strip_prefix("Bearer "))
@@ -193,7 +211,7 @@ async fn pair_redeem(State(state): State<Arc<GatewayHttpState>>, request: Reques
     let peer = peer_address(&parts.headers).or(socket_peer);
     let body = match axum::body::to_bytes(body, MAX_PAIR_REDEEM_BODY_BYTES).await {
         Ok(bytes) => bytes,
-        Err(_) => return json_error(413, "body_too_large"),
+        Err(_) => return close_if_unread_body(json_error(413, "body_too_large"), true),
     };
     let job_state = Arc::clone(&state);
     run_blocking(&state, BlockingClass::Submit, move || {
@@ -235,7 +253,11 @@ async fn pair_redeem(State(state): State<Arc<GatewayHttpState>>, request: Reques
                 json_error(401, "pairing_token_invalid")
             }
             Err(error) => {
-                json_error_reason(500, "pairing_failed", "pairing_failed", &error.to_string())
+                job_state.log_access(
+                    "WARNING",
+                    &format!("gateway-http pair_redeem 内部失败：{error}"),
+                );
+                json_error(500, "pairing_failed")
             }
         }
     })
@@ -251,9 +273,10 @@ async fn event_envelope(
     Path(provider): Path<String>,
     request: Request,
 ) -> Response {
+    let may_have_body = request_may_have_body(request.headers());
     match GatewayRoute::provider(&provider, false) {
         Some(route) => serve_route(state, request, route).await,
-        None => json_error(404, "not_found"),
+        None => close_if_unread_body(json_error(404, "not_found"), may_have_body),
     }
 }
 
@@ -262,9 +285,10 @@ async fn event_raw(
     Path(provider): Path<String>,
     request: Request,
 ) -> Response {
+    let may_have_body = request_may_have_body(request.headers());
     match GatewayRoute::provider(&provider, true) {
         Some(route) => serve_route(state, request, route).await,
-        None => json_error(404, "not_found"),
+        None => close_if_unread_body(json_error(404, "not_found"), may_have_body),
     }
 }
 
@@ -273,9 +297,10 @@ async fn interaction(
     Path(interaction_id): Path<String>,
     request: Request,
 ) -> Response {
+    let may_have_body = request_may_have_body(request.headers());
     match GatewayRoute::interaction(&interaction_id) {
         Some(route) => serve_route(state, request, route).await,
-        None => json_error(404, "not_found"),
+        None => close_if_unread_body(json_error(404, "not_found"), may_have_body),
     }
 }
 
@@ -285,17 +310,20 @@ async fn serve_route(
     request: Request,
     route: GatewayRoute,
 ) -> Response {
+    let may_have_body = request_may_have_body(request.headers());
     // 连接名额先于一切：与既有实现一致，拥塞时不会先做鉴权与解析。
     let permit = match state.context.try_acquire_connection() {
         Ok(permit) => permit,
         Err(GatewayKernelError::ConnectionLimitReached(_)) => {
-            return json_error(429, "gateway_busy");
+            return close_if_unread_body(json_error(429, "gateway_busy"), may_have_body);
         }
-        Err(_) => return json_error(503, "gateway_unavailable"),
+        Err(_) => {
+            return close_if_unread_body(json_error(503, "gateway_unavailable"), may_have_body);
+        }
     };
     let (parts, body) = request.into_parts();
     if request_head_bytes(&parts.method, &parts.uri, &parts.headers) > MAX_HEADER_BYTES {
-        return json_error(431, "headers_too_large");
+        return close_if_unread_body(json_error(431, "headers_too_large"), may_have_body);
     }
     // 方法口径与既有实现逐分支一致：GET 只服务交互查询，POST 只服务事件提交，
     // 命中了路由但方法不匹配时按路径族分别给 404 或 405。
@@ -303,22 +331,24 @@ async fn serve_route(
     match parts.method.as_str() {
         "GET" => {
             if is_event {
-                return json_error(404, "not_found");
+                return close_if_unread_body(json_error(404, "not_found"), may_have_body);
             }
         }
         "POST" => {
             if !is_event {
-                return json_error(404, "not_found");
+                return close_if_unread_body(json_error(404, "not_found"), may_have_body);
             }
         }
-        _ => return json_error(405, "method_not_allowed"),
+        _ => return close_if_unread_body(json_error(405, "method_not_allowed"), may_have_body),
     }
-    if let Some(response) = guard_event_request(&state, &parts.method, &parts.uri, &parts.headers) {
-        return response;
+    if let Some(response) =
+        guard_event_request(&state, &parts.method, &parts.uri, &parts.headers).await
+    {
+        return close_if_unread_body(response, may_have_body);
     }
     let body = match axum::body::to_bytes(body, state.max_body_bytes).await {
         Ok(bytes) => bytes,
-        Err(_) => return json_error(413, "body_too_large"),
+        Err(_) => return close_if_unread_body(json_error(413, "body_too_large"), true),
     };
     let job_state = Arc::clone(&state);
     // 交互结果查询是只读，事件提交是写入：两者分池，读数不占提交的名额。
@@ -335,16 +365,13 @@ async fn serve_route(
 }
 
 /// 事件/交互路由的鉴权与报文校验；通过时返回 None。
-fn guard_event_request(
+async fn guard_event_request(
     state: &GatewayHttpState,
     method: &Method,
     uri: &Uri,
     headers: &HeaderMap,
 ) -> Option<Response> {
-    if !state
-        .context
-        .authorize_request(bearer(headers), query_token(request_target(uri)))
-    {
+    if !authorize_request_async(state, headers, uri).await {
         return Some(json_error(401, "unauthorized"));
     }
     if method != Method::POST {
@@ -361,12 +388,15 @@ fn guard_event_request(
 
 /// 自定义扩展路由族：`/api/v1/*` 一律交给注入的处理器，未命中按统一模型 404。
 async fn custom(State(state): State<Arc<GatewayHttpState>>, request: Request) -> Response {
+    let may_have_body = request_may_have_body(request.headers());
     let permit = match state.context.try_acquire_connection() {
         Ok(permit) => permit,
         Err(GatewayKernelError::ConnectionLimitReached(_)) => {
-            return json_error(429, "gateway_busy");
+            return close_if_unread_body(json_error(429, "gateway_busy"), may_have_body);
         }
-        Err(_) => return json_error(503, "gateway_unavailable"),
+        Err(_) => {
+            return close_if_unread_body(json_error(503, "gateway_unavailable"), may_have_body);
+        }
     };
     /*
      * 直连场景的来源 IP：由 `into_make_service_with_connect_info` 注入到请求扩展里。
@@ -379,12 +409,12 @@ async fn custom(State(state): State<Arc<GatewayHttpState>>, request: Request) ->
         .map(|axum::extract::ConnectInfo(address)| address.ip().to_string());
     let (parts, body) = request.into_parts();
     if request_head_bytes(&parts.method, &parts.uri, &parts.headers) > MAX_HEADER_BYTES {
-        return json_error(431, "headers_too_large");
+        return close_if_unread_body(json_error(431, "headers_too_large"), may_have_body);
     }
     // 身份在路由层解析：管理面禁止查询串通道这条规则必须落在这里，适配器拿不到豁免权。
-    let identity = match identify_route(&state, &parts.headers, &parts.uri) {
+    let identity = match identify_route_async(&state, &parts.headers, &parts.uri).await {
         Ok(identity) => identity,
-        Err(response) => return response,
+        Err(response) => return close_if_unread_body(response, may_have_body),
     };
     // 正文上限逐路由取，不跟随 router 级取值：超限与非法分块都在读取正文之前拒绝，
     // 内存占用由路由契约决定，不由对端声明的体积决定。
@@ -395,11 +425,15 @@ async fn custom(State(state): State<Arc<GatewayHttpState>>, request: Request) ->
         chunked_transfer(&parts.headers),
     ) {
         BodyAdmission::Allowed(limit) => limit,
-        BodyAdmission::TooLarge => return json_error(413, "body_too_large"),
-        BodyAdmission::LengthRequired => return json_error(411, "content_length_required"),
+        BodyAdmission::TooLarge => {
+            return close_if_unread_body(json_error(413, "body_too_large"), may_have_body);
+        }
+        BodyAdmission::LengthRequired => {
+            return close_if_unread_body(json_error(411, "content_length_required"), may_have_body);
+        }
     };
     let Some(handler) = state.route_handler.clone() else {
-        return unified_not_found();
+        return close_if_unread_body(unified_not_found(), may_have_body);
     };
     let method = parts.method.as_str().to_owned();
     let blocking_class = BlockingClass::of(&parts.method);
@@ -409,7 +443,7 @@ async fn custom(State(state): State<Arc<GatewayHttpState>>, request: Request) ->
     let peer = peer_address(&parts.headers).or(socket_peer);
     let body = match axum::body::to_bytes(body, limit).await {
         Ok(bytes) => bytes,
-        Err(_) => return json_error(413, "body_too_large"),
+        Err(_) => return close_if_unread_body(json_error(413, "body_too_large"), true),
     };
     run_blocking(&state, blocking_class, move || {
         let _permit = permit;
@@ -427,140 +461,27 @@ async fn custom(State(state): State<Arc<GatewayHttpState>>, request: Request) ->
     .await
 }
 
-/// 管理面路径前缀。
-const MANAGEMENT_PATH: &str = "/api/v1/keys";
-
-/// 取对端地址：优先 `X-Forwarded-For` 的第一段，其次 `X-Real-IP`。
-///
-/// 只在写审计行时使用，**不参与任何鉴权判断**：这些头可以被客户端伪造，
-/// 拿它做准入等于把安全策略交给对端。直连（没有反代）时两者都缺失，返回 None。
-fn peer_address(headers: &HeaderMap) -> Option<String> {
-    if let Some(value) = headers
-        .get("x-forwarded-for")
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.split(',').next())
-    {
-        let trimmed = value.trim();
-        if !trimmed.is_empty() {
-            return Some(trimmed.to_owned());
-        }
-    }
-    headers
-        .get("x-real-ip")
-        .and_then(|value| value.to_str().ok())
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(str::to_owned)
-}
-
-/// 是否命中管理面路由族（`/api/v1/keys` 与 `/api/v1/keys/{id}`）。
-///
-/// 同时按原始路径与百分号解码后的路径判定：`/api/v1/%6beys` 与 `/api/v1/keys` 必须落到
-/// 同一条规则上，否则编码一下就能绕过管理面的通道限制。
-fn is_management_route(path: &str) -> bool {
-    let decoded = percent_decoded(path);
-    let decoded = String::from_utf8_lossy(&decoded);
-    management_prefix(path) || management_prefix(decoded.as_ref())
-}
-
-/// 按前缀比对管理面路径。
-fn management_prefix(path: &str) -> bool {
-    path == MANAGEMENT_PATH || path.starts_with("/api/v1/keys/")
-}
-
-/// 把路径里的百分号转义还原成字节；不做 UTF-8 校验，非法转义按原样保留。
-fn percent_decoded(path: &str) -> Vec<u8> {
-    let bytes = path.as_bytes();
-    let mut decoded = Vec::with_capacity(bytes.len());
-    let mut index = 0;
-    while let Some(byte) = bytes.get(index).copied() {
-        if byte == b'%'
-            && let Some(value) = bytes
-                .get(index + 1)
-                .copied()
-                .and_then(hex_value)
-                .zip(bytes.get(index + 2).copied().and_then(hex_value))
-                .map(|(high, low)| (high << 4) | low)
-        {
-            decoded.push(value);
-            index += 3;
-            continue;
-        }
-        decoded.push(byte);
-        index += 1;
-    }
-    decoded
-}
-
-/// 单个十六进制字符的取值。
-fn hex_value(byte: u8) -> Option<u8> {
-    match byte {
-        b'0'..=b'9' => Some(byte - b'0'),
-        b'a'..=b'f' => Some(byte - b'a' + 10),
-        b'A'..=b'F' => Some(byte - b'A' + 10),
-        _ => None,
-    }
-}
-
-/// 解析本次 `/api/v1/*` 请求的身份；未通过时直接给出响应。
-///
-/// 管理面只认 `Authorization` 头：带 `?api_token=` 的请求即使 token 正确也一律 401，不得先
-/// 按查询串通过再在适配器里拒。理由：各级访问日志与浏览器历史会留下完整 URL，
-/// 超管 token 一旦落到那里就等于后端完全失守。普通 Key 能访问全部业务路由，管理面是 403
-/// 而不是 401：它的凭据本身有效，缺的是权限级别。
-fn identify_route(
-    state: &GatewayHttpState,
-    headers: &HeaderMap,
-    uri: &Uri,
-) -> Result<GatewayIdentity, Response> {
-    if is_management_route(uri.path()) {
-        if query_token(request_target(uri)).is_some() {
-            return Err(unauthorized());
-        }
-        return match state.context.identify_header(bearer(headers)) {
-            Some(GatewayIdentity::SuperAdmin) => Ok(GatewayIdentity::SuperAdmin),
-            Some(GatewayIdentity::Key { .. }) => Err(forbidden()),
-            None => Err(unauthorized()),
-        };
-    }
-    state
-        .context
-        .identify_request(bearer(headers), query_token(request_target(uri)))
-        .ok_or_else(unauthorized)
-}
-
-/// 超管专用面的 403 响应；沿用扩展路由族的统一错误模型。
-fn forbidden() -> Response {
-    from_extension(GatewayHttpResponse::error(
-        403,
-        "FORBIDDEN",
-        "管理面只接受超管凭据，普通 Key 一律拒绝",
-        None,
-    ))
-}
-
 /// 未命中任何路由。
 ///
 /// `/api/v1/` 前缀内一律按自定义路由族处理（鉴权后统一 404），前缀之外按
 /// 既有口径给 404 或 405。
 async fn unknown(State(state): State<Arc<GatewayHttpState>>, request: Request) -> Response {
+    let may_have_body = request_may_have_body(request.headers());
     let (parts, _body) = request.into_parts();
     if request_head_bytes(&parts.method, &parts.uri, &parts.headers) > MAX_HEADER_BYTES {
-        return json_error(431, "headers_too_large");
+        return close_if_unread_body(json_error(431, "headers_too_large"), may_have_body);
     }
     if parts.uri.path().starts_with("/api/v1/") {
-        if !state.context.authorize_request(
-            bearer(&parts.headers),
-            query_token(request_target(&parts.uri)),
-        ) {
-            return unauthorized();
+        if !authorize_request_async(&state, &parts.headers, &parts.uri).await {
+            return close_if_unread_body(unauthorized(), may_have_body);
         }
-        return unified_not_found();
+        return close_if_unread_body(unified_not_found(), may_have_body);
     }
-    match parts.method.as_str() {
+    let response = match parts.method.as_str() {
         "GET" | "POST" => json_error(404, "not_found"),
         _ => json_error(405, "method_not_allowed"),
-    }
+    };
+    close_if_unread_body(response, may_have_body)
 }
 
 /// 交互结果查询。

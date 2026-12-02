@@ -55,6 +55,22 @@ pub enum RelayControlMessage {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reconnect_secret: Option<String>,
     },
+    /// Relay 下发的宿主机私钥持有证明（PoP）挑战。
+    RegisterChallenge {
+        /// 待证明的节点 ID。
+        node_id: String,
+        /// Relay 临时 X25519 公钥（标准 Base64）。
+        relay_public_key: String,
+        /// 本次挑战一次性随机串。
+        nonce: String,
+    },
+    /// Host 返回给 Relay 的私钥持有证明应答。
+    RegisterProof {
+        /// 节点 ID。
+        node_id: String,
+        /// 基于宿主机静态私钥与 Relay 临时公钥计算的十六进制 HMAC-SHA256 证明。
+        proof: String,
+    },
     /// Relay 确认 Host 登记成功。
     HostRegistered {
         /// 已登记的节点 ID。

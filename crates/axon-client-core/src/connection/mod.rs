@@ -77,6 +77,8 @@ struct Inner {
     health: HealthState,
     /// 最近一次成功的探活结论；探测失败或换档即清空。
     last_probe: Option<probe::ProbeReady>,
+    /// 多候选探测胜出的运行时覆盖端点；换档或重置后清空。
+    resolved_override: Option<endpoint::ResolvedEndpoints>,
 }
 
 /// 连接运行态。
@@ -125,7 +127,7 @@ impl Runtime {
             .and_then(|id| document.meta(&id).map(|meta| ProfileEntry::new(id, meta)));
         let token_env = resolve_token_env_name();
         // 生效档案没有凭据时先给「需重新输入」，避免界面把一个空凭据报成连不上。
-        let health = initial_health(active.as_ref());
+        let health = initial_health(active.as_ref(), false);
         Self {
             inner: RwLock::new(Inner {
                 document,
@@ -137,6 +139,7 @@ impl Runtime {
                 notice,
                 health,
                 last_probe: None,
+                resolved_override: None,
             }),
         }
     }
@@ -162,6 +165,7 @@ impl Runtime {
                 notice: None,
                 health: HealthState::idle(),
                 last_probe: None,
+                resolved_override: None,
             }),
         }
     }
@@ -359,7 +363,34 @@ impl Runtime {
 
     /// 记录本次会话内输入的凭据（`SessionOnly` 档案用）。
     pub fn set_session_secret(&self, secret: Option<String>) {
-        self.write().session_secret = secret;
+        let mut inner = self.write();
+        let has_secret = secret
+            .as_deref()
+            .is_some_and(|value| !value.trim().is_empty());
+        inner.session_secret = secret;
+        if let Some(active) = inner.active.as_ref()
+            && matches!(active.profile.credential, CredentialSource::SessionOnly)
+        {
+            if has_secret {
+                if inner.health == HealthState::credential_missing() {
+                    inner.health = HealthState::idle();
+                }
+            } else {
+                inner.health = HealthState::credential_missing();
+            }
+        }
+    }
+
+    pub(crate) fn resolved_endpoints_override(&self) -> Option<endpoint::ResolvedEndpoints> {
+        self.read().resolved_override.clone()
+    }
+
+    pub(crate) fn set_resolved_endpoints(&self, http_base: String, ws_base: String) {
+        self.write().resolved_override = Some(endpoint::ResolvedEndpoints { http_base, ws_base });
+    }
+
+    pub(crate) fn clear_resolved_endpoints(&self) {
+        self.write().resolved_override = None;
     }
 
     /// 生效档案的 HTTP 与 WebSocket 端点。
@@ -534,16 +565,25 @@ fn refresh_active(inner: &mut Inner) {
             .map(|meta| ProfileEntry::new(id, meta))
     });
     inner.last_probe = None;
-    inner.health = initial_health(inner.active.as_ref());
+    inner.resolved_override = None;
+    let has_session_secret = inner
+        .session_secret
+        .as_deref()
+        .is_some_and(|value| !value.trim().is_empty());
+    inner.health = initial_health(inner.active.as_ref(), has_session_secret);
 }
 
 /// 启动期健康结论：没有档案就是未连接，云端档案缺凭据就是需重新输入。
-fn initial_health(active: Option<&ProfileEntry>) -> HealthState {
+fn initial_health(active: Option<&ProfileEntry>, has_session_secret: bool) -> HealthState {
     let Some(entry) = active else {
         return HealthState::idle();
     };
     if entry.profile.credential.needs_user_input() {
-        return HealthState::credential_missing();
+        return if has_session_secret {
+            HealthState::idle()
+        } else {
+            HealthState::credential_missing()
+        };
     }
     if entry
         .profile

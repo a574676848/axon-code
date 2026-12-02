@@ -12,14 +12,15 @@ pub mod noise;
 pub mod relay_wire;
 
 pub use crypto::{
-    FINGERPRINT_PREFIX, StaticKeypair, decode_public_key_b64, fingerprint_of_public_key,
-    node_id_of_public_key, short_fingerprint_of_public_key, verify_fingerprint,
+    FINGERPRINT_PREFIX, StaticKeypair, compute_register_host_proof, constant_time_equal,
+    decode_public_key_b64, fingerprint_of_public_key, node_id_of_public_key,
+    short_fingerprint_of_public_key, verify_fingerprint,
 };
 pub use error::ProtocolError;
 pub use mux::{
     DEFAULT_SCHEDULER_MAX_QUEUED_BYTES, DEFAULT_STREAM_WINDOW, FlowControlWindow, FrameKind,
     MAX_MUX_PAYLOAD_LEN, MuxFrame, PriorityScheduler, StreamHttpResponseHead, StreamKind,
-    StreamOpenRequest, StreamPriority,
+    StreamOpenRequest, StreamPriority, WS_FLAG_BINARY, WS_FLAG_FIN,
 };
 pub use noise::{
     CipherState, DatagramCipherState, InitiatorHandshake, NOISE_IK_PROTOCOL_NAME, NoiseTransport,
