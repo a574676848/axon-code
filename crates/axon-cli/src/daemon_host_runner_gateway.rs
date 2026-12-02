@@ -4,11 +4,13 @@ use std::net::SocketAddr;
 use std::path::Path;
 use std::sync::Arc;
 
-use axon_config::{RemoteGatewayConfig, RemoteTunnelConfig};
+use axon_config::{RemoteGatewayConfig, RemotePushConfig, RemoteTunnelConfig};
 use axon_daemon::{
-    EventProviderRegistry, GatewayHttpRouteHandler, GatewayKernel, HttpGatewayAdapter,
-    MdnsGatewayAdapter, VoiceFrontBrain, VoiceRuntimeHandle, VoiceSessionControl,
-    WebSocketGatewayAdapter, infrastructure::gateway_auth::GatewayPairingStore,
+    EventProviderRegistry, EventStreamBridge, GatewayHttpRouteHandler, GatewayKernel,
+    HttpGatewayAdapter, MdnsGatewayAdapter, MobilePushDispatcher, MobilePushDispatcherConfig,
+    MobilePushStore, PushPrivacyMode, SessionEventObserver, VoiceFrontBrain, VoiceRuntimeHandle,
+    VoiceSessionControl, WebSocketGatewayAdapter,
+    infrastructure::gateway_auth::GatewayPairingStore,
 };
 use axon_tunnel_host::{
     TunnelConnectionState, TunnelHostAdapter, TunnelHostConfig, TunnelHostStatusHandle,
@@ -73,6 +75,49 @@ pub(super) fn create_tunnel_status_handle(
         initial.short_fingerprint = Some(identity.short_fingerprint());
     }
     TunnelHostStatusHandle::new(initial)
+}
+
+/// 打开共享移动端推送设备存储，初始化分发器，并挂载到 `EventStreamBridge`。
+pub(super) fn create_mobile_push_wiring(
+    axon_root: &Path,
+    push_config: &RemotePushConfig,
+    stream_bridge: &EventStreamBridge,
+) -> Option<Arc<crate::mobile_push_http_adapter::MobilePushHttpAdapter>> {
+    let store = match MobilePushStore::open(axon_root) {
+        Ok(store) => Arc::new(store),
+        Err(error) => {
+            axon_logger::warning(&format!(
+                "移动端推送设备存储不可用，推送接口已局部降级不可用（{error}）"
+            ));
+            return None;
+        }
+    };
+    let relay_token = {
+        let env_name = push_config.relay_token_env.trim();
+        if env_name.is_empty() {
+            None
+        } else {
+            std::env::var(env_name)
+                .ok()
+                .map(|value| value.trim().to_owned())
+                .filter(|value| !value.is_empty())
+        }
+    };
+    let default_privacy_mode =
+        PushPrivacyMode::parse(&push_config.default_privacy_mode).unwrap_or_default();
+    let dispatcher = MobilePushDispatcher::new(
+        Arc::clone(&store),
+        MobilePushDispatcherConfig {
+            enabled: push_config.enabled,
+            relay_url: push_config.relay_url.trim().to_owned(),
+            relay_token,
+            default_privacy_mode,
+        },
+    );
+    stream_bridge.add_observer(Arc::clone(&dispatcher) as Arc<dyn SessionEventObserver>);
+    Some(Arc::new(
+        crate::mobile_push_http_adapter::MobilePushHttpAdapter::new(store, dispatcher),
+    ))
 }
 
 pub(super) struct GatewayAdapterWiring {

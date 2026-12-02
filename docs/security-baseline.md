@@ -223,3 +223,10 @@ HTTP 入口已原生承载 `/gateway/v1/ws`，使桌面端与移动端在单端�
 - **TOFU 指纹校验**：配对二维码与 CLI 显式透传宿主机静态公钥及其完整 SHA-256 指纹（`sha256:...`），客户端每次经中继或 P2P 建连均先核对公钥摘要，不一致时按证书/身份异常立即拒绝连接，防止恶意中继替换宿主机。
 - **两级鉴权穿透保持**：宿主机隧道本地代理原样透传客户端提供的 `Authorization` 请求头并路由至 Daemon 网关同一鉴权入口，绝不在代理层自动提权或豁免鉴权；普通 Key 经穿透接入后调 `/api/v1/keys` 仍被拒绝为 403，吊销后对下一次隧道请求立即 401。
 
+## 13. 移动端离线系统推送安全基线
+
+- **默认脱敏（`redacted`）**：`remote.push.default_privacy_mode` 默认取 `redacted`，只向系统推送通道发送事件状态提示与 `axon://session/...` 直达深链，不向 Apple/Google 推送平台或第三方回调暴露对话正文与问题原文；仅在显式设为 `summary` 时附带截断摘要。
+- **跨 Key 设备隔离与脱敏回显**：`/api/v1/mobile/push/*` 接受超管与普通 Key，普通 Key 仅能查看、更新、测试与注销自己名下登记的设备，越权访问其他 Key 设备一律返回 403；`GET /api/v1/mobile/push/devices` 与 `axon gateway push devices` 只返回脱敏预览与签名状态标记，绝不返回原始推送 Token 或 Webhook 密钥。
+- **Webhook HMAC-SHA256 签名**：登记 Webhook 通道并配置 `webhookSecret` 后，Daemon 对每条回调原始 JSON 请求体计算 HMAC-SHA256，并在请求头附带 `X-Axon-Signature-256: sha256=<hex>` 供接收端验签。
+- **无状态推送中继**：`axon-push-relay` 仅在内存中转发 APNs/FCM 请求并按源 IP 执行分钟级限流，支持可选 Bearer 鉴权，不建库也不落盘任何设备令牌与通知正文。
+

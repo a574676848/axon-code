@@ -1,0 +1,28 @@
+[package]
+name = "axon-push-relay"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+axon-rustls-provider = { path = "../axon-rustls-provider" }
+axum.workspace = true
+clap.workspace = true
+reqwest = { workspace = true, features = ["http2", "rustls"] }
+serde.workspace = true
+serde_json.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "net", "sync", "time", "macros", "signal"] }
+url.workspace = true
+
+[lib]
+path = "src/lib.rs"
+doctest = false
+
+[[bin]]
+name = "axon-push-relay"
+path = "src/main.rs"
+
+[lints]
+workspace = true

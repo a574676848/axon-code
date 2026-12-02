@@ -141,6 +141,31 @@ fn validate_remote_policy(config: &AxonConfig) -> AxonResult<()> {
             "remote.gateway.auth_keys 不能包含空字符",
         ));
     }
+    let privacy_mode = config.remote.push.default_privacy_mode.trim();
+    if !matches!(privacy_mode, "redacted" | "summary") {
+        return Err(AxonError::config_invalid(
+            "remote.push.default_privacy_mode 必须为 redacted 或 summary",
+        ));
+    }
+    let relay_url = config.remote.push.relay_url.trim();
+    if !relay_url.is_empty()
+        && !relay_url.starts_with("http://")
+        && !relay_url.starts_with("https://")
+    {
+        return Err(AxonError::config_invalid(
+            "remote.push.relay_url 必须为 http:// 或 https:// 地址",
+        ));
+    }
+    let relay_token_env = config.remote.push.relay_token_env.trim();
+    if !relay_token_env.is_empty()
+        && !relay_token_env
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+    {
+        return Err(AxonError::config_invalid(
+            "remote.push.relay_token_env 只能包含字母、数字和下划线",
+        ));
+    }
     Ok(())
 }
 

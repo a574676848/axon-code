@@ -91,6 +91,12 @@ if (Test-Path -LiteralPath (Join-Path $WorkspaceRoot "crates\axon-relay\Cargo.to
         "axon-domain", "axon-client-core", "tauri", "rusqlite"
     )
 }
+if (Test-Path -LiteralPath (Join-Path $WorkspaceRoot "crates\axon-push-relay\Cargo.toml")) {
+    Assert-NoCargoDependency -Crate "axon-push-relay" -Forbidden @(
+        "axon-daemon", "axon-cli", "axon-session", "axon-session-runtime",
+        "axon-domain", "axon-client-core", "tauri", "rusqlite"
+    )
+}
 if (Test-Path -LiteralPath (Join-Path $WorkspaceRoot "crates\axon-mobile\Cargo.toml")) {
     Assert-NoCargoDependency -Crate "axon-mobile" -Forbidden @(
         "axon-cli", "axon-daemon",

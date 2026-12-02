@@ -26,7 +26,8 @@ pub use daemon_host::{
     SessionAttachSnapshot, primary_session_id_for_interaction, queued_action,
 };
 pub use event_stream_bridge::{
-    EventStreamBridge, EventStreamSubscription, StreamEvent, StreamNotification,
+    EventStreamBridge, EventStreamSubscription, SessionEventObserver, StreamEvent,
+    StreamNotification,
 };
 pub use event_stream_bridge_telemetry::EventStreamBridgeTelemetrySnapshot;
 pub use external_event_ingress::{

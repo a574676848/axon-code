@@ -78,6 +78,18 @@ fn remote_key_detail(key: &str) -> Option<&'static str> {
         "remote.tunnel.udp_reflect_addr" => {
             Some("可选 UDP 反射器地址（host:port），用于 NAT 打洞时收集公网端口映射。")
         }
+        "remote.push.enabled" => Some(
+            "是否启用移动端后台系统推送，在移动端离线时通过 APNs/FCM/UnifiedPush/Webhook 提醒。",
+        ),
+        "remote.push.relay_url" => Some(
+            "可选无状态 axon-push-relay HTTP 地址，例如 https://push-relay.example.com；UnifiedPush 与 Webhook 可留空直投。",
+        ),
+        "remote.push.relay_token_env" => Some(
+            "承载 axon-push-relay Bearer 鉴权令牌的环境变量名；留空时不附带中继 Authorization 头。",
+        ),
+        "remote.push.default_privacy_mode" => Some(
+            "推送通知默认隐私模式：redacted（隐藏正文，仅提示可用事件）或 summary（附带简短安全摘要）。",
+        ),
         _ => None,
     }
 }
@@ -155,6 +167,12 @@ pub(super) fn option_detail(context: &str, value: &str) -> Option<&'static str> 
         }
         ("关闭思考", "默认") => Some("大多数模型用这个"),
         ("关闭思考", "DeepSeek、豆包") => Some("这两家关闭思考要单独选"),
+        ("remote.push.default_privacy_mode", "redacted") => {
+            Some("默认脱敏：只提示事件状态，不向系统推送通道发送对话或问题内容")
+        }
+        ("remote.push.default_privacy_mode", "summary") => {
+            Some("简短摘要：附带截断后的结果或提问摘要，适合私人设备")
+        }
         _ => None,
     }
 }

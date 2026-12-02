@@ -83,6 +83,10 @@ axon mcp logout <server-id>           # 清除本地 token 与待完成会话
 | `remote.tunnel.relay_urls` | 中继节点 WebSocket 地址列表，多个用逗号分隔 |
 | `remote.tunnel.p2p_enabled` | 是否启用并行 UDP P2P 打洞直连升级（默认 `true`） |
 | `remote.tunnel.udp_reflect_addr` | 可选 UDP 地址反射器（`host:port`），空串关闭反射探测 |
+| `remote.push.enabled` | 是否启用移动端后台离线系统推送（默认 `false`） |
+| `remote.push.relay_url` | 无状态 `axon-push-relay` HTTP/HTTPS 地址（APNs/FCM 转发用） |
+| `remote.push.relay_token_env` | 承载推送中继 Bearer 令牌的环境变量名（空串不附带鉴权头） |
+| `remote.push.default_privacy_mode` | 推送通知默认隐私模式：`redacted`（默认）或 `summary` |
 
 ### 语音
 

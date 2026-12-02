@@ -1,0 +1,28 @@
+services:
+  axon-push-relay:
+    build:
+      context: ../..
+      dockerfile: deploy/axon-push-relay/Dockerfile
+    container_name: axon-push-relay
+    restart: unless-stopped
+    ports:
+      - "8444:8444"
+    environment:
+      AXON_PUSH_RELAY_TOKEN: "${AXON_PUSH_RELAY_TOKEN:-}"
+      AXON_PUSH_APNS_TOKEN: "${AXON_PUSH_APNS_TOKEN:-}"
+      AXON_PUSH_FCM_TOKEN: "${AXON_PUSH_FCM_TOKEN:-}"
+    command:
+      - "--bind"
+      - "0.0.0.0:8444"
+      - "--auth-token-env"
+      - "AXON_PUSH_RELAY_TOKEN"
+      - "--apns-topic"
+      - "${AXON_PUSH_APNS_TOPIC:-com.axoncraft.mobile}"
+      - "--apns-token-env"
+      - "AXON_PUSH_APNS_TOKEN"
+      - "--fcm-project-id"
+      - "${AXON_PUSH_FCM_PROJECT_ID:-}"
+      - "--fcm-token-env"
+      - "AXON_PUSH_FCM_TOKEN"
+      - "--max-requests-per-minute"
+      - "120"

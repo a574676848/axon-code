@@ -91,5 +91,7 @@ test = false
 [lints]
 workspace = true
 [dev-dependencies]
+axon-push-relay = { path = "../axon-push-relay" }
 axon-test-support = { path = "../axon-test-support" }
+axum.workspace = true
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }

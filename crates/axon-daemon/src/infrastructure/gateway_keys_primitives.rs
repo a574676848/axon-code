@@ -35,7 +35,7 @@ pub(super) fn resolve_store_path(runtime_root: &Path, configured_path: &str) -> 
 }
 
 /// 现在的时间（毫秒）；系统时间早于纪元时按 0 处理。
-pub(in crate::infrastructure::gateway_auth) fn now_ms() -> u64 {
+pub(crate) fn now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|elapsed| u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX))
@@ -169,10 +169,7 @@ fn base64_value(byte: u8) -> Option<u8> {
 
 /// 以 0600 创建（或截断）文件并写入。
 #[cfg(unix)]
-pub(in crate::infrastructure::gateway_auth) fn write_private_file(
-    path: &Path,
-    bytes: &[u8],
-) -> Result<(), GatewayKeyError> {
+pub(crate) fn write_private_file(path: &Path, bytes: &[u8]) -> Result<(), GatewayKeyError> {
     use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
     let mut file = OpenOptions::new()
         .create(true)
@@ -203,10 +200,7 @@ pub(super) fn open_append_private(path: &Path) -> std::io::Result<File> {
 /// Windows 没有 `std` 层的 0600 等价位：ACL 设置不在 `std` 能力面内，这里如实退化为
 /// 默认权限，差异在交付说明里登记，不写成「已等价保护」。
 #[cfg(not(unix))]
-pub(in crate::infrastructure::gateway_auth) fn write_private_file(
-    path: &Path,
-    bytes: &[u8],
-) -> Result<(), GatewayKeyError> {
+pub(crate) fn write_private_file(path: &Path, bytes: &[u8]) -> Result<(), GatewayKeyError> {
     let mut file = OpenOptions::new()
         .create(true)
         .truncate(true)
@@ -228,7 +222,7 @@ pub(super) fn open_append_private(path: &Path) -> std::io::Result<File> {
 
 /// 已有文件的实际权限若不是 0600 就收紧；失败不影响读盘。
 #[cfg(unix)]
-pub(in crate::infrastructure::gateway_auth) fn enforce_private_permissions(path: &Path) {
+pub(crate) fn enforce_private_permissions(path: &Path) {
     use std::os::unix::fs::PermissionsExt as _;
     let Ok(metadata) = std::fs::metadata(path) else {
         return;
@@ -240,4 +234,4 @@ pub(in crate::infrastructure::gateway_auth) fn enforce_private_permissions(path:
 
 /// 非 Unix 平台没有等价权限位，不做任何动作。
 #[cfg(not(unix))]
-pub(in crate::infrastructure::gateway_auth) fn enforce_private_permissions(_path: &Path) {}
+pub(crate) fn enforce_private_permissions(_path: &Path) {}

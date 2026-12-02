@@ -16,8 +16,8 @@ pub use application::{
     InteractionIngressPolicyError, InteractionIngressReceipt, LeaseLostHook, NoActiveTurnSteerSink,
     PRIMARY_TURN_ACTION_KIND, PrimaryTurnErrorLayer, PrimaryTurnFailure, PrimaryTurnIngress,
     PrimaryTurnRequest, PrimaryTurnRunner, PrimaryTurnRunnerError, PrimaryTurnService,
-    PrimaryTurnServiceError, PrimaryTurnTickReport, SessionAttachSnapshot, StreamEvent,
-    StreamNotification, primary_session_id_for_interaction,
+    PrimaryTurnServiceError, PrimaryTurnTickReport, SessionAttachSnapshot, SessionEventObserver,
+    StreamEvent, StreamNotification, primary_session_id_for_interaction,
 };
 pub use infrastructure::event_scripts::{
     EVENT_SCRIPT_OUTPUT_FIELDS, EVENT_SCRIPT_SCHEMA_JSON, EVENT_SCRIPT_TIMEOUT,
@@ -47,5 +47,14 @@ pub use infrastructure::gateway_kernel::{
 pub use infrastructure::gateway_mdns::{MdnsAdvertisement, MdnsGatewayAdapter};
 pub use infrastructure::gateway_websocket::WebSocketGatewayAdapter;
 pub use infrastructure::log_sink::LogSink;
+pub use infrastructure::mobile_push_dispatcher::{
+    MobilePushDeliveryOutcome, MobilePushDispatcher, MobilePushDispatcherConfig,
+    compute_hmac_sha256_header,
+};
+pub use infrastructure::mobile_push_store::{
+    DEFAULT_MOBILE_PUSH_STORE_RELATIVE_PATH, MAX_PUSH_DEVICES, MobilePushDeviceRecord,
+    MobilePushDeviceSummary, MobilePushStore, MobilePushStoreError, PushPrivacyMode, PushProvider,
+    RegisterMobilePushDeviceInput, mask_push_token,
+};
 pub use model::{DaemonHostStatus, UpgradeAdmission};
 pub use ports::{DaemonClock, ProcessIdentity};

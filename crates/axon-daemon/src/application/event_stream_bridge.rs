@@ -42,8 +42,9 @@ mod telemetry_tests;
 #[path = "event_stream_bridge_tests.rs"]
 mod tests;
 
+use super::event_stream_bridge_notifications::ObserverRegistry;
 pub use super::event_stream_bridge_notifications::{
-    LiveStreamEvent, StreamEvent, StreamNotification,
+    LiveStreamEvent, SessionEventObserver, StreamEvent, StreamNotification,
 };
 
 /// 临时实时订阅桥接；不承担历史恢复或持久化职责。
@@ -52,6 +53,7 @@ pub struct EventStreamBridge {
     subscribers: Arc<Mutex<SubscriberRegistry>>,
     next_subscriber_id: Arc<AtomicU64>,
     telemetry: EventStreamBridgeTelemetry,
+    observers: ObserverRegistry,
 }
 
 impl EventStreamBridge {
@@ -66,7 +68,13 @@ impl EventStreamBridge {
             subscribers: Arc::new(Mutex::new(SubscriberRegistry::default())),
             next_subscriber_id: Arc::new(AtomicU64::new(0)),
             telemetry: EventStreamBridgeTelemetry::new(enabled),
+            observers: ObserverRegistry::default(),
         }
+    }
+
+    /// 注册 Session 事件只读旁路观察器（释放内部锁后回调，绝不阻塞发布锁）。
+    pub fn add_observer(&self, observer: Arc<dyn SessionEventObserver>) {
+        self.observers.add_observer(observer);
     }
 
     /// 订阅一个 Session 的新事件（按 Interaction 过滤）。
@@ -216,6 +224,16 @@ impl EventStreamBridge {
         event: &SessionEventRecord,
         cursor: &ConsumerCursor,
     ) {
+        let active_subscribers = self.publish_matching_locked(event_interaction_id, event, cursor);
+        self.observers.notify(event, active_subscribers);
+    }
+
+    fn publish_matching_locked(
+        &self,
+        event_interaction_id: Option<&str>,
+        event: &SessionEventRecord,
+        cursor: &ConsumerCursor,
+    ) -> usize {
         self.telemetry.record_publish();
         let lock_started_at = self.telemetry.lock_started_at();
         let mut registry = self
@@ -224,7 +242,7 @@ impl EventStreamBridge {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         self.telemetry.record_lock_acquired(lock_started_at);
         let Some(subscribers) = registry.by_session.get_mut(&event.session_id) else {
-            return;
+            return 0;
         };
         let before = subscribers.len();
         subscribers.retain_mut(|subscriber| {
@@ -280,11 +298,13 @@ impl EventStreamBridge {
         });
         let removed = before.saturating_sub(subscribers.len());
         self.telemetry.record_subscribers_removed(removed);
-        let session_is_empty = subscribers.is_empty();
+        let remaining = subscribers.len();
+        let session_is_empty = remaining == 0;
         registry.total = registry.total.saturating_sub(removed);
         if session_is_empty {
             registry.by_session.remove(&event.session_id);
         }
+        remaining
     }
 
     /// 投递一条瞬态实时帧。

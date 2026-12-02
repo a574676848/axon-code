@@ -139,6 +139,15 @@ Authorization: Bearer <token>
 |---|---|
 | `GET /api/v1/tunnel/status` | 返回零配置内网穿透只读快照：`enabled`、`state`、`nodeId`、`publicKey`、`fingerprint`、`shortFingerprint`、`relayUrls`、`activeRelayUrl`、`p2pEnabled`、`activeSessions`、`p2pSessions`、`lastError` |
 
+移动端系统推送管理面（接受超管与普通 Key；普通 Key 严格按自身 Key ID 隔离，跨 Key 写/删/测返回 403；列表与注册回执均脱敏）：
+
+| 方法与路径 | 用途 |
+|---|---|
+| `GET /api/v1/mobile/push/devices` | 返回当前身份可见的脱敏推送设备摘要列表（`devices`、`pushEnabled`、`defaultPrivacyMode`），不含原始令牌与 Webhook 密钥 |
+| `POST /api/v1/mobile/push/register` | 登记或更新推送设备（`deviceId`、`deviceName`、`platform`、`provider`: `apns`/`fcm`/`unifiedpush`/`webhook`、`token`、可选 `webhookSecret` 与 `privacyMode`），返回脱敏 `device` |
+| `POST /api/v1/mobile/push/unregister` | 按 `deviceId` 注销已登记设备，返回 `{"removed":true,"deviceId":"..."}` |
+| `POST /api/v1/mobile/push/test` | 同步发送测试推送（可选 `deviceId`、`title`、`body`），返回 `{"noticeId":"...","results":[...]}` |
+
 工作区与会话：
 
 | 方法与路径 | 用途 |

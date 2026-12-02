@@ -17,6 +17,9 @@ mod gateway_pairing;
 use std::env;
 use std::sync::Arc;
 
+pub(crate) use gateway_keys::gateway_keys_primitives::{
+    enforce_private_permissions, now_ms, write_private_file,
+};
 pub use gateway_keys::{
     DEFAULT_KEY_STORE_RELATIVE_PATH, GatewayKeyError, GatewayKeyStore, IssuedKey, KEY_HASH_ALGO,
     KEY_HASH_ITERATIONS, KeyIdentity, KeyOrigin, KeySummary,

@@ -1,0 +1,420 @@
+//! Gateway 移动端推送管理接口、`axon-push-relay` 与离线分发端到端集成测试。
+
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use axon_daemon::infrastructure::gateway_auth::GatewayIdentity;
+use axon_daemon::{
+    EventStreamBridge, GatewayHttpRouteHandler, MobilePushDispatcher, MobilePushDispatcherConfig,
+    MobilePushStore, PushPrivacyMode, compute_hmac_sha256_header,
+};
+use axon_domain::{ConsumerCursor, DaemonSessionId, InteractionId};
+use axon_push_relay::{PushRelayConfig, start_push_relay_server};
+use axon_session::SessionEventRecord;
+use axum::Router;
+use axum::body::Bytes;
+use axum::extract::State;
+use axum::http::{HeaderMap, StatusCode};
+use axum::routing::post;
+use serde_json::{Value, json};
+use tokio::net::TcpListener;
+
+use super::MobilePushHttpAdapter;
+
+#[derive(Clone, Default)]
+struct ProbeCapture {
+    hits: Arc<Mutex<Vec<CapturedDelivery>>>,
+}
+
+#[derive(Clone)]
+struct CapturedDelivery {
+    route: &'static str,
+    signature: Option<String>,
+    raw_body: Vec<u8>,
+    json: Value,
+}
+
+async fn start_delivery_probes() -> (String, ProbeCapture) {
+    let capture = ProbeCapture::default();
+    let app = Router::new()
+        .route(
+            "/unifiedpush",
+            post(|State(cap): State<ProbeCapture>, body: Bytes| async move {
+                let parsed = serde_json::from_slice::<Value>(&body).unwrap_or(Value::Null);
+                cap.hits.lock().unwrap().push(CapturedDelivery {
+                    route: "unifiedpush",
+                    signature: None,
+                    raw_body: body.to_vec(),
+                    json: parsed,
+                });
+                StatusCode::OK
+            }),
+        )
+        .route(
+            "/webhook",
+            post(
+                |State(cap): State<ProbeCapture>, headers: HeaderMap, body: Bytes| async move {
+                    let parsed = serde_json::from_slice::<Value>(&body).unwrap_or(Value::Null);
+                    let sig = headers
+                        .get("x-axon-signature-256")
+                        .and_then(|v| v.to_str().ok())
+                        .map(str::to_owned);
+                    cap.hits.lock().unwrap().push(CapturedDelivery {
+                        route: "webhook",
+                        signature: sig,
+                        raw_body: body.to_vec(),
+                        json: parsed,
+                    });
+                    StatusCode::OK
+                },
+            ),
+        )
+        .route(
+            "/v1/projects/{project}/messages:send",
+            post(|State(cap): State<ProbeCapture>, body: Bytes| async move {
+                let parsed = serde_json::from_slice::<Value>(&body).unwrap_or(Value::Null);
+                cap.hits.lock().unwrap().push(CapturedDelivery {
+                    route: "fcm_upstream",
+                    signature: None,
+                    raw_body: body.to_vec(),
+                    json: parsed,
+                });
+                (StatusCode::OK, "{\"name\":\"projects/demo/messages/1\"}")
+            }),
+        )
+        .with_state(capture.clone());
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    (format!("http://{addr}"), capture)
+}
+
+async fn wait_for_hits(capture: &ProbeCapture, expected: usize) -> Vec<CapturedDelivery> {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let current = capture.hits.lock().unwrap().clone();
+        if current.len() >= expected {
+            return current;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for {expected} deliveries, got {}",
+            current.len()
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+#[tokio::test]
+async fn gateway_push_routes_and_offline_relay_delivery_e2e() {
+    let (probe_base, capture) = start_delivery_probes().await;
+    let relay = start_push_relay_server(PushRelayConfig {
+        bind_addr: "127.0.0.1:0".to_owned(),
+        auth_token: Some("relay-e2e-token".to_owned()),
+        fcm_endpoint: probe_base.clone(),
+        fcm_project_id: "axon-test".to_owned(),
+        fcm_bearer_token: Some("fcm-bearer".to_owned()),
+        ..PushRelayConfig::default()
+    })
+    .await
+    .unwrap();
+
+    let dir = tempfile::TempDir::new().unwrap();
+    let store = Arc::new(MobilePushStore::open(dir.path()).unwrap());
+    let dispatcher = MobilePushDispatcher::new(
+        Arc::clone(&store),
+        MobilePushDispatcherConfig {
+            enabled: true,
+            relay_url: format!("http://{}", relay.http_addr),
+            relay_token: Some("relay-e2e-token".to_owned()),
+            default_privacy_mode: PushPrivacyMode::Redacted,
+        },
+    );
+    let bridge = EventStreamBridge::new();
+    bridge.add_observer(Arc::clone(&dispatcher) as Arc<dyn axon_daemon::SessionEventObserver>);
+    let store_ref = Arc::clone(&store);
+    let adapter = Arc::new(MobilePushHttpAdapter::new(
+        store_ref,
+        Arc::clone(&dispatcher),
+    ));
+
+    let alice = GatewayIdentity::Key {
+        id: "key-alice".to_owned(),
+        label: "Alice Phone".to_owned(),
+    };
+    let bob = GatewayIdentity::Key {
+        id: "key-bob".to_owned(),
+        label: "Bob Tablet".to_owned(),
+    };
+
+    // 1) 未带认证凭据被拒绝，普通 Key 可注册多平台设备
+    let unauth = adapter
+        .handle_request_as("GET", "/api/v1/mobile/push/devices", None, &[], None, None)
+        .unwrap();
+    assert_eq!(unauth.status, 401);
+
+    let reg_up = json!({
+        "deviceId": "dev-up",
+        "deviceName": "Android UP",
+        "platform": "android",
+        "provider": "unifiedpush",
+        "token": format!("{probe_base}/unifiedpush"),
+    });
+    assert_eq!(
+        adapter
+            .handle_request_as(
+                "POST",
+                "/api/v1/mobile/push/register",
+                None,
+                &serde_json::to_vec(&reg_up).unwrap(),
+                Some(&alice),
+                None,
+            )
+            .unwrap()
+            .status,
+        200
+    );
+
+    let webhook_secret = "wh-secret-2026";
+    let reg_wh = json!({
+        "deviceId": "dev-wh",
+        "deviceName": "Custom Hook",
+        "platform": "webhook",
+        "provider": "webhook",
+        "token": format!("{probe_base}/webhook"),
+        "webhookSecret": webhook_secret,
+        "privacyMode": "summary",
+    });
+    assert_eq!(
+        adapter
+            .handle_request_as(
+                "POST",
+                "/api/v1/mobile/push/register",
+                None,
+                &serde_json::to_vec(&reg_wh).unwrap(),
+                Some(&alice),
+                None,
+            )
+            .unwrap()
+            .status,
+        200
+    );
+
+    let reg_fcm = json!({
+        "deviceId": "dev-fcm",
+        "deviceName": "Pixel FCM",
+        "platform": "android",
+        "provider": "fcm",
+        "token": "fcm-device-token-secret-xyz",
+    });
+    assert_eq!(
+        adapter
+            .handle_request_as(
+                "POST",
+                "/api/v1/mobile/push/register",
+                None,
+                &serde_json::to_vec(&reg_fcm).unwrap(),
+                Some(&alice),
+                None,
+            )
+            .unwrap()
+            .status,
+        200
+    );
+
+    // 2) 列表脱敏且跨 Key 严格隔离（Bob 看不到、覆盖不了、测不了 Alice 设备）
+    let alice_list = adapter
+        .handle_request_as(
+            "GET",
+            "/api/v1/mobile/push/devices",
+            None,
+            &[],
+            Some(&alice),
+            None,
+        )
+        .unwrap();
+    let alice_json: Value = serde_json::from_slice(&alice_list.body).unwrap();
+    assert_eq!(alice_json["devices"].as_array().unwrap().len(), 3);
+    assert!(!String::from_utf8_lossy(&alice_list.body).contains("fcm-device-token-secret-xyz"));
+    assert!(!String::from_utf8_lossy(&alice_list.body).contains(webhook_secret));
+
+    let bob_override = adapter
+        .handle_request_as(
+            "POST",
+            "/api/v1/mobile/push/register",
+            None,
+            &serde_json::to_vec(&json!({
+                "deviceId": "dev-fcm",
+                "provider": "fcm",
+                "token": "hijack"
+            }))
+            .unwrap(),
+            Some(&bob),
+            None,
+        )
+        .unwrap();
+    assert_eq!(bob_override.status, 403);
+
+    // 3) 离线事件流（0 订阅者）触发全部 3 条渠道真实投递 + HMAC 验签 + redacted/summary 校验
+    let session_id = DaemonSessionId::new("sess-e2e").unwrap();
+    let completed = SessionEventRecord {
+        session_id: session_id.clone(),
+        sequence: 1,
+        generation: "gen-1".to_owned(),
+        event_type: "turn_completed".to_owned(),
+        payload_json: json!({
+            "interactionId": "int-42",
+            "status": "completed",
+            "response": "机密总结：WBS 8.2 已就绪。"
+        })
+        .to_string(),
+        emitted_at_ms: 100,
+    };
+    bridge.publish(&completed, &ConsumerCursor::new("gen-1", 1));
+    // 重复发布相同事件应由 notice_id 去重拦下
+    bridge.publish(&completed, &ConsumerCursor::new("gen-1", 2));
+
+    let first_batch = wait_for_hits(&capture, 3).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(capture.hits.lock().unwrap().len(), 3);
+
+    let up_hit = first_batch
+        .iter()
+        .find(|h| h.route == "unifiedpush")
+        .unwrap();
+    assert!(!up_hit.json["body"].as_str().unwrap().contains("机密"));
+    assert_eq!(
+        up_hit.json["deepLink"],
+        json!("axon://session/sess-e2e?interactionId=int-42")
+    );
+
+    let wh_hit = first_batch.iter().find(|h| h.route == "webhook").unwrap();
+    assert!(wh_hit.json["body"].as_str().unwrap().contains("机密总结"));
+    let expected_sig = compute_hmac_sha256_header(webhook_secret, &wh_hit.raw_body);
+    assert_eq!(wh_hit.signature.as_deref(), Some(expected_sig.as_str()));
+
+    let fcm_hit = first_batch
+        .iter()
+        .find(|h| h.route == "fcm_upstream")
+        .unwrap();
+    assert_eq!(
+        fcm_hit.json["message"]["data"]["deep_link"],
+        json!("axon://session/sess-e2e?interactionId=int-42")
+    );
+
+    // 4) 存在活跃实时订阅者时抑制系统推送；订阅断开后再发 userQuestion 恢复送达
+    let sub = bridge
+        .subscribe(
+            session_id.clone(),
+            InteractionId::new("int-99").unwrap(),
+            None,
+        )
+        .unwrap();
+    let suppressed_q = SessionEventRecord {
+        session_id: session_id.clone(),
+        sequence: 3,
+        generation: "gen-1".to_owned(),
+        event_type: "wire_event".to_owned(),
+        payload_json: json!({
+            "interactionId": "int-99",
+            "kind": {
+                "type": "userQuestion",
+                "payload": {
+                    "callId": "call-suppressed",
+                    "status": "pending",
+                    "questions": [{ "question": "要继续吗？" }]
+                }
+            }
+        })
+        .to_string(),
+        emitted_at_ms: 200,
+    };
+    bridge.publish(&suppressed_q, &ConsumerCursor::new("gen-1", 3));
+    tokio::time::sleep(Duration::from_millis(120)).await;
+    assert_eq!(capture.hits.lock().unwrap().len(), 3);
+
+    drop(sub);
+    let live_q = SessionEventRecord {
+        session_id,
+        sequence: 4,
+        generation: "gen-1".to_owned(),
+        event_type: "wire_event".to_owned(),
+        payload_json: json!({
+            "interactionId": "int-100",
+            "kind": {
+                "type": "userQuestion",
+                "payload": {
+                    "callId": "call-offline",
+                    "status": "pending",
+                    "questions": [{ "question": "请确认部署区域" }]
+                }
+            }
+        })
+        .to_string(),
+        emitted_at_ms: 300,
+    };
+    bridge.publish(&live_q, &ConsumerCursor::new("gen-1", 4));
+    let after_q = wait_for_hits(&capture, 6).await;
+    assert!(after_q.iter().skip(3).any(|h| {
+        h.route == "fcm_upstream" && h.json["message"]["data"]["kind"] == json!("question_pending")
+    }));
+
+    // 5) POST /api/v1/mobile/push/test 同步测试推送返回 3 台设备全部成功（spawn_blocking 避免阻塞单线程测试运行时）
+    let adapter_for_test = Arc::clone(&adapter);
+    let test_resp = tokio::task::spawn_blocking(move || {
+        adapter_for_test
+            .handle_request_as(
+                "POST",
+                "/api/v1/mobile/push/test",
+                None,
+                &serde_json::to_vec(&json!({ "title": "连通性测试" })).unwrap(),
+                Some(&GatewayIdentity::SuperAdmin),
+                None,
+            )
+            .unwrap()
+    })
+    .await
+    .unwrap();
+    assert_eq!(test_resp.status, 200);
+    let test_json: Value = serde_json::from_slice(&test_resp.body).unwrap();
+    assert_eq!(test_json["results"].as_array().unwrap().len(), 3);
+    assert!(
+        test_json["results"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|item| item["ok"] == json!(true)),
+        "unexpected test push response: {test_json}"
+    );
+
+    // 6) 跨 Key 注销返回 403，本人 Key 注销成功
+    let bob_unreg = adapter
+        .handle_request_as(
+            "POST",
+            "/api/v1/mobile/push/unregister",
+            None,
+            &serde_json::to_vec(&json!({ "deviceId": "dev-fcm" })).unwrap(),
+            Some(&bob),
+            None,
+        )
+        .unwrap();
+    assert_eq!(bob_unreg.status, 403);
+
+    let alice_unreg = adapter
+        .handle_request_as(
+            "POST",
+            "/api/v1/mobile/push/unregister",
+            None,
+            &serde_json::to_vec(&json!({ "deviceId": "dev-fcm" })).unwrap(),
+            Some(&alice),
+            None,
+        )
+        .unwrap();
+    assert_eq!(alice_unreg.status, 200);
+    assert_eq!(store.list_summaries(None).len(), 2);
+
+    relay.shutdown().await;
+}

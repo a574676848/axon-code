@@ -143,6 +143,15 @@ Axon 使用以下用户级目录布局：
 | `remote.tunnel.p2p_enabled` | 布尔值 | `true`、`false`；是否在 Noise 握手后并行探测 UDP P2P 直连升级 | `true` |
 | `remote.tunnel.udp_reflect_addr` | 字符串 | 可选 UDP 反射器 `host:port`（用于探测公网反射地址，留空关闭） | `""` |
 
+### 移动端离线系统推送
+
+| 配置项 | 类型 | 可选值/范围 | 默认值 |
+| --- | --- | --- | --- |
+| `remote.push.enabled` | 布尔值 | `true`、`false`；开启后移动端无活跃订阅时触发后台离线系统推送 | `false` |
+| `remote.push.relay_url` | 字符串 | 可选无状态 `axon-push-relay` HTTP/HTTPS 地址（APNs 与 FCM 转发使用；UnifiedPush 与 Webhook 可留空直投） | `""` |
+| `remote.push.relay_token_env` | 字符串 | 可选承载推送中继 Bearer 鉴权令牌的环境变量名（字母、数字、下划线） | `""` |
+| `remote.push.default_privacy_mode` | 字符串 | `redacted`（默认，仅提示事件状态，隐藏具体正文）或 `summary`（简短摘要） | `"redacted"` |
+
 Gateway 默认仅监听本机地址；对外提供服务时把 `http_bind`（必要时含 `websocket_bind`）改到需要的网卡并放行端口，推荐令 `websocket_bind` 留空或与 `http_bind` 同址以走单端口接入。开启 `mdns_enabled` 后仅公开主机名、端口与协议版本，不包含任何密钥或令牌。
 
 #### 网关凭据分两级

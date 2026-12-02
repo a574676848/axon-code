@@ -447,6 +447,48 @@ fn voice_front_model_key_roundtrips_clears_and_validates() {
     assert_eq!(config.voice.front_model, None);
 }
 
+#[test]
+fn remote_push_config_roundtrips_and_validates() {
+    let mut config = AxonConfig::default();
+    assert!(!config.remote.push.enabled);
+    assert_eq!(config.remote.push.default_privacy_mode, "redacted");
+    assert!(config.validate().is_ok());
+
+    set_config_value(&mut config, "remote.push.enabled", "true").unwrap();
+    set_config_value(
+        &mut config,
+        "remote.push.relay_url",
+        "https://push-relay.example.com",
+    )
+    .unwrap();
+    set_config_value(
+        &mut config,
+        "remote.push.relay_token_env",
+        "AXON_PUSH_TOKEN",
+    )
+    .unwrap();
+    set_config_value(&mut config, "remote.push.default_privacy_mode", "summary").unwrap();
+
+    assert_eq!(
+        get_config_value(&config, "remote.push.enabled"),
+        Some(ConfigValue::Bool(true))
+    );
+    assert_eq!(
+        get_config_value(&config, "remote.push.relay_url"),
+        Some(ConfigValue::String(
+            "https://push-relay.example.com".to_owned()
+        ))
+    );
+    assert_eq!(
+        get_config_value(&config, "remote.push.default_privacy_mode"),
+        Some(ConfigValue::String("summary".to_owned()))
+    );
+
+    assert!(set_config_value(&mut config, "remote.push.default_privacy_mode", "full").is_err());
+    assert!(set_config_value(&mut config, "remote.push.relay_url", "ftp://invalid").is_err());
+    assert!(set_config_value(&mut config, "remote.push.relay_token_env", "bad-env!").is_err());
+}
+
 fn assert_target_config_keys_removed(specs: &[super::ConfigKeySpec]) {
     assert!(specs.iter().all(|spec| spec.key.starts_with("agent.")
         || spec.key.starts_with("remote.")

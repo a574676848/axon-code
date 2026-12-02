@@ -19,6 +19,8 @@ pub mod config_gateway;
 pub mod connection;
 /// 会话：提交、订阅、历史、问答与附件处理。
 pub mod conversation;
+/// 客户端通知点击直达深链生成与解析。
+pub mod deep_link;
 /// 上游供应商模型列表发现。
 pub mod discovery;
 /// 设置内的 MCP 配置、技能清单与人设/准则文档网关读写。
@@ -35,6 +37,8 @@ pub mod identity;
 pub mod input_history;
 /// MCP 运行态状态查询与重载。
 pub mod mcp_runtime;
+/// 移动端系统推送网关管理客户端。
+pub mod mobile_push;
 /// 跨端共享的纯通知资格判定与摘要文案引擎。
 pub mod notifications;
 /// 人格状态与形象只读透传。

@@ -51,8 +51,9 @@ pub use keys::{
     set_config_value,
 };
 pub use sections::{
-    AgentConfig, ChannelBalancerConfig, MemoryConfig, MemoryEmbeddingConfig, RemoteConfig,
-    RemoteGatewayConfig, RemoteTunnelConfig, SkillsConfig, TuiConfig, VisionConfig,
+    AgentConfig, ChannelBalancerConfig, DEFAULT_REMOTE_PUSH_PRIVACY_MODE, MemoryConfig,
+    MemoryEmbeddingConfig, RemoteConfig, RemoteGatewayConfig, RemotePushConfig, RemoteTunnelConfig,
+    SkillsConfig, TuiConfig, VisionConfig,
 };
 pub use setup::*;
 pub use voice::{VoiceChannelConfig, VoiceConfig, VoiceModelConfig};

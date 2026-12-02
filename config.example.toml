@@ -48,6 +48,16 @@ p2p_enabled = true
 # 可选 UDP 地址反射器（host:port，留空不探测外网反射地址）；默认值：""。
 udp_reflect_addr = ""
 
+[remote.push]
+# 是否启用移动端离线系统推送；可选值：true、false；默认值：false。
+enabled = false
+# 无状态 axon-push-relay HTTP 地址（APNs/FCM 转发用，UnifiedPush 与 Webhook 可留空直投）；默认值：""。
+relay_url = ""
+# 承载 axon-push-relay Bearer 令牌的环境变量名（留空不附带鉴权头）；默认值：""。
+relay_token_env = ""
+# 默认通知文案隐私模式；可选值：redacted（隐藏正文）、summary（简短摘要）；默认值："redacted"。
+default_privacy_mode = "redacted"
+
 [memory.embedding]
 # 是否启用 Memory embedding 检索；可选值：true、false；默认值：false。
 enabled = false

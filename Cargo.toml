@@ -42,6 +42,7 @@ members = [
     "crates/axon-client-core",
     "crates/axon-tunnel-protocol",
     "crates/axon-relay",
+    "crates/axon-push-relay",
     "crates/axon-tunnel-host",
     "crates/axon-desktop",
     "crates/axon-webview2-failure",

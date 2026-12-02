@@ -70,6 +70,7 @@ axon debug realtime-metrics [--window <w>] [--minute-limit <n>]
 axon gateway key list|create --label <LABEL>|revoke <KEY_ID>
 axon gateway pair [--label <LABEL>] [--ttl-secs <TTL_SECS>] [--endpoint <ENDPOINTS>] [--relay <RELAYS>] [--host-name <HOST_NAME>] [--format text|json]
 axon gateway tunnel status [--format text|json]
+axon gateway push devices [--format text|json]
 axon serve [--host <host>] [--port <port>] [--auth-token-file <path>]    # 默认 127.0.0.1:3000，仅接受 GET
 axon usage [--period today|7d|30d|all] [--provider <name>] [--model <name>] [--source all|axon-cli|subagent] [--session <id>] [--run <id>] [--limit <n>] [--refresh] [--format text|json]
 axon usage diagnostics [--period <period>]

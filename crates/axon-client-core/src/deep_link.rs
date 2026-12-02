@@ -1,0 +1,132 @@
+//! 客户端直达深链生成与解析（`axon://session/<sessionId>`）。
+
+use url::Url;
+
+/// 移动端/桌面端通知点击后的目标会话定位信息。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeepLinkTarget {
+    /// 目标会话 ID。
+    pub session_id: String,
+    /// 可选交互 ID。
+    pub interaction_id: Option<String>,
+    /// 可选回合 ID。
+    pub turn_id: Option<String>,
+    /// 可选提问 call ID。
+    pub call_id: Option<String>,
+}
+
+/// 构造规范的 `axon://session/<sessionId>` 直达深链。
+#[must_use]
+pub fn build_session_deep_link(target: &DeepLinkTarget) -> String {
+    let mut url = Url::parse("axon://session").expect("valid static axon scheme");
+    if let Ok(mut segments) = url.path_segments_mut() {
+        segments.push(target.session_id.trim());
+    }
+    {
+        let mut query = url.query_pairs_mut();
+        if let Some(id) = target
+            .interaction_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|val| !val.is_empty())
+        {
+            query.append_pair("interactionId", id);
+        }
+        if let Some(id) = target
+            .turn_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|val| !val.is_empty())
+        {
+            query.append_pair("turnId", id);
+        }
+        if let Some(id) = target
+            .call_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|val| !val.is_empty())
+        {
+            query.append_pair("callId", id);
+        }
+    }
+    if url.query().is_some_and(str::is_empty) {
+        url.set_query(None);
+    }
+    url.into()
+}
+
+/// 解析并校验 `axon://session/<sessionId>` 深链。
+///
+/// # Errors
+///
+/// 协议不是 `axon://session/...` 或缺少有效会话 ID 时返回中文错误说明。
+pub fn parse_deep_link(raw: &str) -> Result<DeepLinkTarget, String> {
+    let parsed = Url::parse(raw.trim()).map_err(|_| "无效的深度链接 URL".to_owned())?;
+    if parsed.scheme() != "axon" || parsed.host_str() != Some("session") {
+        return Err("仅支持 axon://session/... 协议深度链接".to_owned());
+    }
+    let Some(mut segments) = parsed.path_segments() else {
+        return Err("深度链接缺少会话标识".to_owned());
+    };
+    let raw_session = segments
+        .next()
+        .map(str::trim)
+        .filter(|segment| !segment.is_empty())
+        .ok_or_else(|| "深度链接中的 sessionId 不能为空".to_owned())?;
+    if segments.any(|extra| !extra.trim().is_empty()) {
+        return Err("深度链接包含多余路径段".to_owned());
+    }
+
+    let session_id = raw_session.to_owned();
+    let mut interaction_id = None;
+    let mut turn_id = None;
+    let mut call_id = None;
+    for (key, value) in parsed.query_pairs() {
+        let cleaned = value.trim();
+        if cleaned.is_empty() {
+            continue;
+        }
+        match key.as_ref() {
+            "interactionId" => interaction_id = Some(cleaned.to_owned()),
+            "turnId" => turn_id = Some(cleaned.to_owned()),
+            "callId" => call_id = Some(cleaned.to_owned()),
+            _ => {}
+        }
+    }
+
+    Ok(DeepLinkTarget {
+        session_id,
+        interaction_id,
+        turn_id,
+        call_id,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn builds_and_parses_session_deep_link_roundtrip() {
+        let target = DeepLinkTarget {
+            session_id: "sess 01".to_owned(),
+            interaction_id: Some("int-9".to_owned()),
+            turn_id: Some("turn-3".to_owned()),
+            call_id: Some("call/a".to_owned()),
+        };
+        let uri = build_session_deep_link(&target);
+        assert!(uri.starts_with("axon://session/sess%2001?"));
+        let decoded = parse_deep_link(&uri).unwrap();
+        assert_eq!(decoded.session_id, "sess%2001");
+        assert_eq!(decoded.interaction_id.as_deref(), Some("int-9"));
+        assert_eq!(decoded.turn_id.as_deref(), Some("turn-3"));
+        assert_eq!(decoded.call_id.as_deref(), Some("call/a"));
+    }
+
+    #[test]
+    fn rejects_non_axon_schemes_and_missing_session_id() {
+        assert!(parse_deep_link("https://session/s-1").is_err());
+        assert!(parse_deep_link("axon://other/s-1").is_err());
+        assert!(parse_deep_link("axon://session/").is_err());
+    }
+}

@@ -65,6 +65,36 @@ pub struct RemoteConfig {
     pub gateway: RemoteGatewayConfig,
     /// 零配置内网穿透配置。
     pub tunnel: RemoteTunnelConfig,
+    /// 移动端离线系统推送与默认隐私模式配置。
+    pub push: RemotePushConfig,
+}
+
+/// 移动端系统推送默认隐私策略（只显示安全通用文案）。
+pub const DEFAULT_REMOTE_PUSH_PRIVACY_MODE: &str = "redacted";
+
+/// 移动端系统推送配置（`[remote.push]`）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RemotePushConfig {
+    /// 是否启用后台异步系统推送。
+    pub enabled: bool,
+    /// 可选无状态 `axon-push-relay` HTTP 地址（APNs/FCM 转发用）。
+    pub relay_url: String,
+    /// 承载 `axon-push-relay` Bearer 鉴权令牌的环境变量名。
+    pub relay_token_env: String,
+    /// 默认通知文案隐私模式：`redacted` 或 `summary`。
+    pub default_privacy_mode: String,
+}
+
+impl Default for RemotePushConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            relay_url: String::new(),
+            relay_token_env: String::new(),
+            default_privacy_mode: DEFAULT_REMOTE_PUSH_PRIVACY_MODE.to_owned(),
+        }
+    }
 }
 
 /// 零配置内网穿透配置（`[remote.tunnel]`）。

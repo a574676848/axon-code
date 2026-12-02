@@ -84,6 +84,22 @@ const CONFIG_COPY: Record<string, ConfigCopy> = {
     label: 'UDP 地址反射器',
     detail: '可选填写公网反射地址（host:port）辅助穿透对称型 NAT',
   },
+  'remote.push.enabled': {
+    label: '启用移动端推送',
+    detail: '开启后移动端离线时通过系统推送或回调通知回合与提问事件',
+  },
+  'remote.push.relay_url': {
+    label: '推送中继地址',
+    detail: '填写无状态 axon-push-relay 服务地址（APNs 与 FCM 经此转发）',
+  },
+  'remote.push.relay_token_env': {
+    label: '推送中继令牌环境变量',
+    detail: '只保存环境变量名；中继请求时从运行态环境读取 Bearer 令牌',
+  },
+  'remote.push.default_privacy_mode': {
+    label: '推送默认隐私模式',
+    detail: '控制通知默认文案：redacted 隐藏具体内容，summary 附带简短摘要',
+  },
 };
 
 /** 判断文本里是否含中文。 */

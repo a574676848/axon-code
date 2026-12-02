@@ -116,7 +116,11 @@ fn get_non_terminal_config_value(config: &AxonConfig, key: &str) -> Option<Confi
         | "remote.tunnel.enabled"
         | "remote.tunnel.relay_urls"
         | "remote.tunnel.p2p_enabled"
-        | "remote.tunnel.udp_reflect_addr" => get_remote_config_value(config, key),
+        | "remote.tunnel.udp_reflect_addr"
+        | "remote.push.enabled"
+        | "remote.push.relay_url"
+        | "remote.push.relay_token_env"
+        | "remote.push.default_privacy_mode" => get_remote_config_value(config, key),
         "voice.front_model" => Some(ConfigValue::String(
             config.voice.front_model.clone().unwrap_or_default(),
         )),
@@ -151,6 +155,14 @@ fn get_remote_config_value(config: &AxonConfig, key: &str) -> Option<ConfigValue
         "remote.tunnel.p2p_enabled" => Some(ConfigValue::Bool(config.remote.tunnel.p2p_enabled)),
         "remote.tunnel.udp_reflect_addr" => Some(ConfigValue::String(
             config.remote.tunnel.udp_reflect_addr.clone(),
+        )),
+        "remote.push.enabled" => Some(ConfigValue::Bool(config.remote.push.enabled)),
+        "remote.push.relay_url" => Some(ConfigValue::String(config.remote.push.relay_url.clone())),
+        "remote.push.relay_token_env" => Some(ConfigValue::String(
+            config.remote.push.relay_token_env.clone(),
+        )),
+        "remote.push.default_privacy_mode" => Some(ConfigValue::String(
+            config.remote.push.default_privacy_mode.clone(),
         )),
         _ => None,
     }
@@ -251,6 +263,18 @@ fn set_remote_config_value(config: &mut AxonConfig, key: &str, raw_value: &str) 
         }
         "remote.tunnel.udp_reflect_addr" => {
             config.remote.tunnel.udp_reflect_addr = raw_value.trim().to_owned();
+        }
+        "remote.push.enabled" => {
+            config.remote.push.enabled = parse_bool(raw_value)?;
+        }
+        "remote.push.relay_url" => {
+            config.remote.push.relay_url = raw_value.trim().to_owned();
+        }
+        "remote.push.relay_token_env" => {
+            config.remote.push.relay_token_env = raw_value.trim().to_owned();
+        }
+        "remote.push.default_privacy_mode" => {
+            config.remote.push.default_privacy_mode = parse_string(raw_value)?;
         }
         _ => return Err(AxonError::config_invalid("未知配置键")),
     }

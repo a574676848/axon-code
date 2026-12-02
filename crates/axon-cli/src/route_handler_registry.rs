@@ -36,6 +36,8 @@ pub(crate) struct AdapterDeps<'a> {
     pub pairing_store: Option<Arc<GatewayPairingStore>>,
     /// 零配置内网穿透运行态只读句柄。
     pub tunnel_status: TunnelHostStatusHandle,
+    /// 移动端后台系统推送管理面适配器；存储不可用时为 None（整族按 404 处理）。
+    pub mobile_push: Option<Arc<crate::mobile_push_http_adapter::MobilePushHttpAdapter>>,
     /// 当前网关 HTTP 绑定地址，供配对推导候选端点。
     pub http_bind: &'a str,
     /// 配置或密钥变更后的语音运行态热刷新回调。
@@ -128,6 +130,9 @@ pub(crate) fn compose(deps: AdapterDeps<'_>) -> Arc<dyn GatewayHttpRouteHandler>
             keys_adapter = keys_adapter.with_pairing_store(pairing, deps.http_bind);
         }
         handlers.push(Arc::new(keys_adapter));
+    }
+    if let Some(mobile_push) = deps.mobile_push {
+        handlers.push(mobile_push);
     }
     // 工作台最后：它对 `/api/v1` 前缀最宽，必须兜在其余各族之后。
     handlers.push(Arc::new(deps.workbench));

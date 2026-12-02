@@ -583,6 +583,7 @@ dependencies = [
  "axon-process",
  "axon-protocol",
  "axon-provider-transport",
+ "axon-push-relay",
  "axon-rustls-provider",
  "axon-session",
  "axon-session-runtime",
@@ -592,6 +593,7 @@ dependencies = [
  "axon-tunnel-host",
  "axon-tunnel-protocol",
  "axon-turn-view",
+ "axum",
  "base64 0.23.1",
  "chrono",
  "clap",
@@ -698,6 +700,7 @@ dependencies = [
  "chrono",
  "flate2",
  "futures-util",
+ "hex",
  "hmac 0.13.0",
  "interprocess",
  "rusqlite",
@@ -709,6 +712,8 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "tokio-tungstenite 0.30.0",
+ "ureq",
+ "url",
  "uuid",
  "widestring",
 ]
@@ -974,6 +979,20 @@ dependencies = [
  "tokio-tungstenite 0.30.0",
  "url",
  "zstd 0.14.4",
+]
+
+[[package]]
+name = "axon-push-relay"
+version = "0.0.2"
+dependencies = [
+ "axon-rustls-provider",
+ "axum",
+ "clap",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tokio",
+ "url",
 ]
 
 [[package]]

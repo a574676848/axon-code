@@ -73,8 +73,13 @@ axon daemon health      读取当前健康快照
 | `remote.gateway.mdns_enabled` | `false` | 局域网 `_axon._tcp.local.` mDNS 服务发现广播 |
 | `remote.tunnel.enabled` | `false` | 启用后 Daemon 主动向 `remote.tunnel.relay_urls` 注册上线，以端到端加密隧道转发至本机网关 |
 | `remote.tunnel.p2p_enabled` | `true` | 在 Relay 会话建立后并行尝试 UDP P2P 打洞升级（可配 `remote.tunnel.udp_reflect_addr`） |
+| `remote.push.enabled` | `false` | 启用后当会话无活跃在线订阅者时，向已登记的移动设备异步推送回合终态与待答提问提醒 |
+| `remote.push.relay_url` | `""` | 可选无状态 `axon-push-relay` 服务地址，供 APNs 与 FCM 推送转发使用 |
+| `remote.push.default_privacy_mode` | `"redacted"` | 推送默认隐私策略：`redacted` 隐藏正文内容，`summary` 附带简短安全摘要 |
 
 **零配置内网穿透与无状态中继**：启用 `remote.tunnel.enabled` 并配置 `remote.tunnel.relay_urls` 后，Daemon 会在本地数据目录自动生成静态 X25519 身份并主动出站长连 `axon-relay` 中继服务，无需路由器端口映射或公网域名。客户端先经中继完成 1-RTT 握手立即收发 HTTP/WebSocket 与语音帧，同时异步尝试 UDP P2P 升级。运维可通过 `GET /api/v1/tunnel/status`、`axon gateway tunnel status` 或桌面端设置「连接」区查看节点短指纹与实时会话数；独立中继服务可执行 `axon-relay --bind 0.0.0.0:8443 [--udp-reflect-bind 0.0.0.0:3478]` 运行（提供 `/health` 与 `/relay/v1/ws`）。
+
+**移动端离线系统推送与无状态推送中继**：启用 `remote.push.enabled` 后，客户端可通过 `/api/v1/mobile/push/{register,unregister,devices,test}` 管理推送设备（支持 APNs、FCM、UnifiedPush 与 Webhook），运维可通过 `axon gateway push devices` 查看脱敏设备摘要。当会话已有活跃实时订阅者时，Daemon 自动抑制离线系统推送，避免前后台重复提醒；需要 APNs/FCM 转发时可自建无状态 `axon-push-relay`（提供 `GET /health` 与 `POST /push/v1/send`，不落盘设备令牌与消息正文）。
 
 需要跨网段投递时，把 HTTP 入口改为 `0.0.0.0:3143` 并在主机防火墙放行该端口；若 `websocket_bind` 与 `http_bind` 相同或留空，客户端通过同一端口即可同时建立 HTTP 与 `/gateway/v1/ws` WebSocket 连接，`/api/v1/system/status` 的 `webSocketPort` 也会自动指向该端口。开启 `remote.gateway.mdns_enabled` 时若 5353 多播端口被占用，Daemon 会记录告警并局部停用广播，不会阻塞启动。端口一旦暴露到网络上，token 与签发的 Key 就是唯一门槛，务必使用高强度随机值。是否启用 TLS、对外开放到哪一层，由部署方的网络策略决定。
 

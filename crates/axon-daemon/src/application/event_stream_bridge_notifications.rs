@@ -3,6 +3,9 @@
 //! 与 `event_stream_bridge` 的订阅注册表分开成文件，是为了让「通知长什么样」与
 //! 「怎么分发给订阅者」各自独立演进：新增一种帧类型只动这里，不动分发逻辑。
 
+use std::fmt;
+use std::sync::{Arc, Mutex};
+
 use axon_domain::{
     ConsumerCursor, DaemonSessionId, InteractionId, InteractionStatus, RuntimeObservationFrame,
 };
@@ -52,4 +55,52 @@ pub enum StreamNotification {
     InteractionStatus(InteractionStatus),
     /// 运行时非持久观测帧（零落盘、可丢弃、不推进 durable cursor）。
     Observation(RuntimeObservationFrame),
+}
+
+/// Daemon 内 Session 事件的只读旁路观察器（例如后台移动端系统推送分发）。
+///
+/// 回调总在 `EventStreamBridge` 释放内部订阅者锁之后调用，实现方严禁长期阻塞事件循环。
+pub trait SessionEventObserver: Send + Sync {
+    /// 收到已提交的 Session 事件及其当时的实时订阅者计数。
+    fn on_session_event(&self, event: &SessionEventRecord, active_subscribers: usize);
+}
+
+#[derive(Clone, Default)]
+pub(super) struct ObserverRegistry {
+    observers: Arc<Mutex<Vec<Arc<dyn SessionEventObserver>>>>,
+}
+
+impl fmt::Debug for ObserverRegistry {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let count = self.observers.lock().map(|items| items.len()).unwrap_or(0);
+        f.debug_struct("ObserverRegistry")
+            .field("count", &count)
+            .finish()
+    }
+}
+
+impl ObserverRegistry {
+    pub(super) fn add_observer(&self, observer: Arc<dyn SessionEventObserver>) {
+        let mut guard = self
+            .observers
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard.push(observer);
+    }
+
+    pub(super) fn notify(&self, event: &SessionEventRecord, active_subscribers: usize) {
+        let observers = {
+            let guard = self
+                .observers
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if guard.is_empty() {
+                return;
+            }
+            guard.clone()
+        };
+        for observer in observers {
+            observer.on_session_event(event, active_subscribers);
+        }
+    }
 }

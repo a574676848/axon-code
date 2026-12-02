@@ -9,9 +9,11 @@
 //! - 回复为空且本轮成功时不弹，只有标题的通知等于骗人点开；
 //!   失败与中断改为写明状态，必须被看见。
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 
 use crate::conversation::wire::StreamEvent;
+
+const DELIVERED_NOTICE_CAP: usize = 1024;
 
 /// 收口事件类型，与后端一致。
 pub const EVENT_TURN_COMPLETED: &str = "turn_completed";
@@ -237,9 +239,43 @@ fn question_title(status: &str) -> &'static str {
 pub struct NotificationState {
     replies: HashMap<String, String>,
     finished: HashSet<String>,
+    delivered_notices: HashSet<String>,
+    delivered_order: VecDeque<String>,
 }
 
 impl NotificationState {
+    /// 登记一条已由在线前端或离线系统推送送达的通知唯一标识，防止双通道重复弹窗。
+    pub fn mark_delivered(&mut self, notice_id: &str) {
+        let key = notice_id.trim();
+        if key.is_empty() || self.delivered_notices.contains(key) {
+            return;
+        }
+        if self.delivered_order.len() >= DELIVERED_NOTICE_CAP
+            && let Some(oldest) = self.delivered_order.pop_front()
+        {
+            self.delivered_notices.remove(&oldest);
+        }
+        let owned = key.to_owned();
+        self.delivered_notices.insert(owned.clone());
+        self.delivered_order.push_back(owned);
+    }
+
+    /// 判断指定 `notice_id` 是否已投递过。
+    #[must_use]
+    pub fn is_delivered(&self, notice_id: &str) -> bool {
+        let key = notice_id.trim();
+        !key.is_empty() && self.delivered_notices.contains(key)
+    }
+
+    /// 收到在线通知前判定并登记去重：已通过系统推送等途径送达时返回 `false`。
+    pub fn should_emit_online_notification(&mut self, notice_id: &str) -> bool {
+        let key = notice_id.trim();
+        if key.is_empty() || self.is_delivered(key) {
+            return false;
+        }
+        self.mark_delivered(key);
+        true
+    }
     /// 消费一条对话流事件，若触发单轮结束则返回通知载荷。
     pub fn observe(&mut self, event: &StreamEvent) -> Option<TurnNotice> {
         let (subscribe_id, event_type, payload_json) = match event {
@@ -623,3 +659,7 @@ mod tests {
         assert_eq!(notice.body, "选择部署分支？");
     }
 }
+
+#[cfg(test)]
+#[path = "notifications_push_tests.rs"]
+mod push_tests;
