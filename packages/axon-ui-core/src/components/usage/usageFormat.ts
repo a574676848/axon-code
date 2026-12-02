@@ -143,11 +143,13 @@ export function formatRelative(ms: number, now: number): string {
 /** 请求来源的展示名。 */
 export function sourceLabel(source: string | null | undefined): string {
   switch (source) {
-    // 主会话：用户直接发起的一轮（含 tui / cli / desktop / webhook 入口）。
+    // 主会话：用户直接发起的一轮（含 tui / cli / desktop / app / webhook 入口）。
     case 'primary':
       return '主会话';
     // 存量行没有来源列，落库值仍是入口渠道名：它们同样属于主会话。
     case 'axon_cli':
+    case 'app':
+    case 'axon_app':
       return '主会话';
     case 'subagent':
       return '子代理';

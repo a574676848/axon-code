@@ -86,6 +86,78 @@ pub fn connection_keys_create(label: String) -> Result<IssuedKeyView, String> {
     serde_json::from_value(value).map_err(|error| format!("签发回执格式无法识别：{error}"))
 }
 
+/// 一次性扫码配对会话生成参数。
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct CreatePairingInput {
+    /// 预期的设备 Key 标签前缀。
+    #[serde(default)]
+    pub label: Option<String>,
+    /// 过期时长（秒，30..=900）。
+    #[serde(default)]
+    pub ttl_secs: Option<u64>,
+    /// 显式候选端点列表。
+    #[serde(default)]
+    pub endpoints: Vec<String>,
+    /// 展示用的主机名。
+    #[serde(default)]
+    pub host_name: Option<String>,
+}
+
+/// 生成的一次性扫码配对回执。
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct PairingSessionView {
+    /// 配对标识。
+    pub pair_id: String,
+    /// 一次性配对 Token。
+    pub pair_token: String,
+    /// 过期时间戳（Unix 毫秒）。
+    pub expires_at_ms: u64,
+    /// 候选端点列表。
+    pub endpoints: Vec<String>,
+    /// 二维码载荷 URI。
+    pub qr_uri: String,
+}
+
+/// 超管生成一次性移动端扫码配对码。
+///
+/// # Errors
+///
+/// 网关不可达、非超管凭据（403）或回执格式不合法时返回中文原因。
+pub fn create_pairing_session(input: CreatePairingInput) -> Result<PairingSessionView, String> {
+    let mut body = serde_json::Map::new();
+    if let Some(label) = input
+        .label
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())
+    {
+        body.insert("label".to_owned(), serde_json::Value::String(label));
+    }
+    if let Some(ttl) = input.ttl_secs {
+        body.insert("ttlSecs".to_owned(), serde_json::Value::from(ttl));
+    }
+    if !input.endpoints.is_empty() {
+        body.insert(
+            "endpoints".to_owned(),
+            serde_json::Value::from(input.endpoints),
+        );
+    }
+    if let Some(host_name) = input
+        .host_name
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())
+    {
+        body.insert("hostName".to_owned(), serde_json::Value::String(host_name));
+    }
+    let (status, raw) = gateway::post_raw(
+        &format!("{KEYS_PATH}/pair"),
+        &serde_json::Value::Object(body),
+    )?;
+    let value = decode(status, &raw)?;
+    serde_json::from_value(value).map_err(|error| format!("配对回执格式无法识别：{error}"))
+}
+
 /// 吊销一把 Key：对下一次鉴权立即生效。
 ///
 /// # Errors

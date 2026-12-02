@@ -12,6 +12,8 @@ pub enum ClientChannel {
     Cli,
     /// 桌面工作台。
     Desktop,
+    /// 移动端 App。
+    App,
     /// Webhook 车道。
     Webhook,
     /// 定时任务。
@@ -30,6 +32,7 @@ impl ClientChannel {
         match value.map(str::trim).unwrap_or_default() {
             "tui" => Self::Tui,
             "desktop" => Self::Desktop,
+            "app" => Self::App,
             "webhook" => Self::Webhook,
             "cron" => Self::Cron,
             "goal" => Self::Goal,
@@ -42,6 +45,7 @@ impl ClientChannel {
             Self::Tui => "axon-tui",
             Self::Cli => "axon-cli",
             Self::Desktop => "axon-desktop",
+            Self::App => "axon-app",
             Self::Webhook => "axon-webhook",
             Self::Cron => "axon-cron",
             Self::Goal => "axon-goal",
@@ -58,6 +62,7 @@ impl ClientChannel {
             Self::Tui => "tui",
             Self::Cli => "cli",
             Self::Desktop => "desktop",
+            Self::App => "app",
             Self::Webhook => "webhook",
             Self::Cron => "cron",
             Self::Goal => "goal",
@@ -89,6 +94,8 @@ mod tests {
             ClientChannel::parse(Some("desktop")),
             ClientChannel::Desktop
         );
+        assert_eq!(ClientChannel::parse(Some("app")), ClientChannel::App);
+        assert_eq!(ClientChannel::App.as_str(), "app");
         assert_eq!(
             ClientChannel::parse(Some("webhook")),
             ClientChannel::Webhook
@@ -106,6 +113,7 @@ mod tests {
             ClientChannel::Tui.product(),
             ClientChannel::Cli.product(),
             ClientChannel::Desktop.product(),
+            ClientChannel::App.product(),
             ClientChannel::Webhook.product(),
             ClientChannel::Cron.product(),
             ClientChannel::Goal.product(),
@@ -125,6 +133,10 @@ mod tests {
         assert!(value.contains(env!("CARGO_PKG_VERSION")));
         assert!(value.contains(std::env::consts::ARCH));
         assert!(user_agent(ClientChannel::Desktop).starts_with("axon-desktop/"));
+        let app_ua = user_agent(ClientChannel::App);
+        assert!(app_ua.starts_with("axon-app/"), "{app_ua}");
+        assert!(app_ua.contains(env!("CARGO_PKG_VERSION")));
+        assert!(app_ua.contains(std::env::consts::ARCH));
         assert!(user_agent(ClientChannel::Cron).starts_with("axon-cron/"));
         assert!(user_agent(ClientChannel::Goal).starts_with("axon-goal/"));
         assert!(user_agent(ClientChannel::Webhook).starts_with("axon-webhook/"));

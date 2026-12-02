@@ -172,6 +172,16 @@ pub(crate) const CONFIG_KEY_SPECS: &[ConfigKeySpec] = &[
         depends_on: &["remote.gateway.api_token_env"],
     },
     ConfigKeySpec {
+        key: "remote.gateway.mdns_enabled",
+        kind: ConfigValueKind::Bool,
+        editable: true,
+        description: "是否在局域网广播 _axon._tcp.local. mDNS 服务发现，方便移动与桌面端免输入 IP 发现实例",
+        setup_module: "remote",
+        default_value: "false",
+        options: &["true", "false"],
+        depends_on: &[],
+    },
+    ConfigKeySpec {
         key: "voice.front_model",
         kind: ConfigValueKind::String,
         editable: true,

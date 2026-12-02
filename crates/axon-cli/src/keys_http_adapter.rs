@@ -16,12 +16,15 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use axon_daemon::GatewayHttpResponse;
 use axon_daemon::infrastructure::gateway_auth::{
-    GatewayIdentity, GatewayKeyError, GatewayKeyStore, KeyOrigin,
+    GatewayIdentity, GatewayKeyError, GatewayKeyStore, GatewayPairingStore, KeyOrigin,
+    detect_pairing_endpoints, encode_pairing_qr_uri,
 };
 use serde_json::{Value, json};
 
 /// 列出与签发路由。
 const KEYS_PATH: &str = "/api/v1/keys";
+/// 超管生成一次性配对二维码载荷路由。
+const KEYS_PAIR_PATH: &str = "/api/v1/keys/pair";
 /// 吊销路由前缀；其后一段是 Key 的 `id`。
 const KEYS_ID_PREFIX: &str = "/api/v1/keys/";
 /// 方法不匹配的错误码，与网关自身的 405 口径同名。
@@ -41,6 +44,10 @@ const KEY_STORE_ERROR: &str = "key_store_error";
 pub struct KeysHttpAdapter {
     /// 与鉴权层共享的 Key 存储。
     store: Arc<GatewayKeyStore>,
+    /// 一次性扫码配对存储。
+    pairing: Option<Arc<GatewayPairingStore>>,
+    /// 当前网关 HTTP 绑定地址，供推导候选端点。
+    http_bind: String,
 }
 
 impl KeysHttpAdapter {
@@ -50,7 +57,23 @@ impl KeysHttpAdapter {
     /// 会让签发结果对鉴权层不可见。
     #[must_use]
     pub fn new(store: Arc<GatewayKeyStore>) -> Self {
-        Self { store }
+        Self {
+            store,
+            pairing: None,
+            http_bind: String::new(),
+        }
+    }
+
+    /// 注入共享配对存储与 HTTP 绑定地址，启用 `POST /api/v1/keys/pair`。
+    #[must_use]
+    pub fn with_pairing_store(
+        mut self,
+        pairing: Arc<GatewayPairingStore>,
+        http_bind: impl Into<String>,
+    ) -> Self {
+        self.pairing = Some(pairing);
+        self.http_bind = http_bind.into();
+        self
     }
 
     /// 统一入口：路径未命中返回 None，命中后先判身份、再判方法。
@@ -62,20 +85,27 @@ impl KeysHttpAdapter {
         identity: Option<&GatewayIdentity>,
         peer: Option<&str>,
     ) -> Option<GatewayHttpResponse> {
-        // 只认自己这两条精确路径，未命中一律交回组合器：返回统一 404 会截断后续适配器。
-        // 吊销路由的 `{id}` 只匹配一段非空路径（与网关的每路由上限表同一口径），
-        // 因此 `/api/v1/keys/` 与 `/api/v1/keys/abc/def` 都不属于本族。
-        let id = path
-            .strip_prefix(KEYS_ID_PREFIX)
-            .filter(|rest| !rest.is_empty() && !rest.contains('/'));
+        let is_pair = path == KEYS_PAIR_PATH;
+        let id = if is_pair {
+            None
+        } else {
+            path.strip_prefix(KEYS_ID_PREFIX)
+                .filter(|rest| !rest.is_empty() && !rest.contains('/'))
+        };
         let is_collection = path == KEYS_PATH;
-        if !is_collection && id.is_none() {
+        if !is_collection && !is_pair && id.is_none() {
             return None;
         }
         // 身份判定排在方法判定之前：管理面「只接受超管」优先于「这个方法不存在」，
         // 否则普通 Key 能用 405 与 404 的差别把管理面的路由形状探出来。
         if !identity.is_some_and(GatewayIdentity::is_super_admin) {
             return Some(error(403, FORBIDDEN));
+        }
+        if is_pair {
+            return Some(match method {
+                "POST" => self.create_pairing(body),
+                _ => method_not_allowed(),
+            });
         }
         let origin = KeyOrigin::http(
             &identity.map_or_else(String::new, GatewayIdentity::describe),
@@ -100,6 +130,63 @@ impl KeysHttpAdapter {
     /// 这里不再二次拼装，避免两处口径各自演化。
     fn list(&self) -> GatewayHttpResponse {
         GatewayHttpResponse::json(200, &json!({ "keys": self.store.list() }))
+    }
+
+    /// `POST /api/v1/keys/pair`：生成一次性短时配对会话与二维码载荷。
+    fn create_pairing(&self, body: &[u8]) -> GatewayHttpResponse {
+        let Some(pairing) = self.pairing.as_ref() else {
+            return error_with_message(503, "pairing_unavailable", "配对存储尚未初始化");
+        };
+        let request: Value = if body.is_empty() {
+            json!({})
+        } else {
+            let Ok(value) = serde_json::from_slice(body) else {
+                return error(400, INVALID_JSON);
+            };
+            value
+        };
+        let label = request.get("label").and_then(Value::as_str);
+        let ttl_secs = request.get("ttlSecs").and_then(Value::as_u64);
+        let host_name = request.get("hostName").and_then(Value::as_str);
+        let explicit_endpoints: Vec<String> = request
+            .get("endpoints")
+            .and_then(Value::as_array)
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_owned)
+                    .collect()
+            })
+            .unwrap_or_default();
+        let session = match pairing.create(ttl_secs, label) {
+            Ok(session) => session,
+            Err(error) => {
+                return error_with_message(500, "pairing_store_error", &error.to_string());
+            }
+        };
+        let endpoints = detect_pairing_endpoints(&self.http_bind, &explicit_endpoints);
+        let qr_uri = match encode_pairing_qr_uri(
+            host_name,
+            &endpoints,
+            &session.pair_token,
+            session.expires_at_ms,
+        ) {
+            Ok(uri) => uri,
+            Err(error) => {
+                return error_with_message(500, "pairing_encode_error", &error.to_string());
+            }
+        };
+        GatewayHttpResponse::json(
+            200,
+            &json!({
+                "pairId": session.pair_id,
+                "pairToken": session.pair_token,
+                "expiresAtMs": session.expires_at_ms,
+                "endpoints": endpoints,
+                "qrUri": qr_uri,
+            }),
+        )
     }
 
     /// `POST /api/v1/keys`：体为 `{"label":"..."}`，明文只在本回执里出现一次。
@@ -224,3 +311,6 @@ fn store_failure(error: &GatewayKeyError) -> GatewayHttpResponse {
 #[cfg(test)]
 #[path = "keys_http_adapter_tests.rs"]
 mod keys_http_adapter_tests;
+#[cfg(test)]
+#[path = "keys_http_pairing_tests.rs"]
+mod keys_http_pairing_tests;

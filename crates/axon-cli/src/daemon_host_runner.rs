@@ -2,8 +2,7 @@ use crate::runtime_paths::daemon_endpoint_for_root;
 use axon_config::ConfigLoader;
 use axon_daemon::{
     ActiveTurnSteerSink, DaemonGatewayBridge, DaemonHost, EventProviderRegistry, GatewayAuth,
-    GatewayEgress, GatewayEventOptions, GatewayIngress, GatewayKernel, HttpGatewayAdapter,
-    WebSocketGatewayAdapter,
+    GatewayEgress, GatewayEventOptions, GatewayIngress, GatewayKernel,
     infrastructure::{
         gateway_auth::GatewayKeyStore,
         ipc::{IpcDispatch, JsonlIpcServer},
@@ -32,6 +31,8 @@ pub(super) use support::{
     DaemonPidFileGuard, SystemClock, spawn_lease_fence_wake,
 };
 
+#[path = "daemon_host_runner_gateway.rs"]
+mod gateway_adapters;
 #[path = "daemon_host_runner_lease.rs"]
 mod lease;
 
@@ -42,8 +43,6 @@ mod steer_input;
 #[path = "daemon_host_runner_workers.rs"]
 mod workers;
 use steer_input::steer_message;
-
-use support::GatewayAccessLog;
 
 #[path = "daemon_host_runner_answer_ipc.rs"]
 mod answer_ipc;
@@ -266,6 +265,7 @@ fn try_run_daemon_host(
         voice_question_store,
         questions.service.clone(),
     );
+    let pairing_store = gateway_adapters::open_gateway_pairing_store(&axon_root);
     let route_handler =
         crate::route_handler_registry::compose(crate::route_handler_registry::AdapterDeps {
             runtime_root: &axon_root,
@@ -275,27 +275,22 @@ fn try_run_daemon_host(
             startup_snapshots: startup_snapshots.clone(),
             workbench,
             key_store,
+            pairing_store: pairing_store.clone(),
+            http_bind: &gateway_config.http_bind,
             on_voice_changed: voice_wiring.on_voice_changed,
         });
-    gateway_kernel
-        .register_adapter(Arc::new(
-            HttpGatewayAdapter::new(gateway_config.http_bind, Arc::clone(&event_providers))
-                .with_route_handler(route_handler)
-                // 网关访问日志接入统一日志：慢请求与失败按 WARNING 落盘。
-                .with_log_sink(Arc::new(GatewayAccessLog))
-                .with_voice_runtime_handle(voice_runtime_handle)
-                .with_voice_front_brain(voice_wiring.front_brain)
-                .with_voice_session_control(voice_wiring.session_control),
-        ))
-        .map_err(|error| format!("注册 HTTP Gateway Adapter 失败: {error}"))?;
-    gateway_kernel
-        .register_adapter(Arc::new(WebSocketGatewayAdapter::new(
-            gateway_config.websocket_bind,
-        )))
-        .map_err(|error| format!("注册 WebSocket Gateway Adapter 失败: {error}"))?;
-    gateway_kernel
-        .start()
-        .map_err(|error| format!("启动 Gateway Adapter 失败: {error}"))?;
+    gateway_adapters::register_and_start_gateways(
+        &gateway_kernel,
+        gateway_adapters::GatewayAdapterWiring {
+            gateway_config,
+            event_providers,
+            route_handler,
+            pairing_store,
+            voice_runtime_handle,
+            voice_front_brain: voice_wiring.front_brain,
+            voice_session_control: voice_wiring.session_control,
+        },
+    )?;
     if let Some(stop_requested) = stop_requested.clone() {
         // 停止请求通道：调用方只写文件，守护进程自行 drain 退出，不要求同级权限。
         crate::daemon_commands::daemon_stop_request::watch(

@@ -5,7 +5,7 @@
 
 use crate::conversation::wire::{EVENTS_PATH, EventSubmission, SubmissionReceipt};
 use crate::gateway;
-use crate::identity::client_identity;
+use crate::identity::{ClientIdentity, client_identity};
 use crate::workspace::is_draft_id;
 
 /// 提交正文的字符上限。
@@ -63,8 +63,42 @@ pub fn submit_message(
     }
 
     let identity = client_identity();
+    let envelope = build_submission_envelope(
+        &identity,
+        SubmissionInput {
+            workspace_id,
+            session_id,
+            destination,
+            content,
+            attachments,
+            model,
+            reasoning_effort,
+        },
+    );
+    let payload =
+        serde_json::to_value(&envelope).map_err(|error| format!("构造提交载荷失败：{error}"))?;
+    let response = gateway::post_json_at(EVENTS_PATH, &payload)?;
+    serde_json::from_value::<SubmissionReceipt>(response)
+        .map_err(|error| format!("解析提交回执失败：{error}"))
+}
+
+pub(crate) struct SubmissionInput<'a> {
+    pub workspace_id: &'a str,
+    pub session_id: Option<&'a str>,
+    pub destination: &'a str,
+    pub content: &'a str,
+    pub attachments: &'a [String],
+    pub model: Option<&'a str>,
+    pub reasoning_effort: Option<&'a str>,
+}
+
+/// 根据客户端身份构造网关事件提交信封。
+pub(crate) fn build_submission_envelope(
+    identity: &ClientIdentity,
+    input: SubmissionInput<'_>,
+) -> EventSubmission {
     let now_ms = crate::workspace::now_millis();
-    let envelope = EventSubmission {
+    EventSubmission {
         source_channel: identity.session_channel.clone(),
         event_id: format!(
             "{}-{}",
@@ -73,30 +107,28 @@ pub fn submit_message(
         ),
         observed_at_ms: now_ms,
         expires_at_ms: now_ms.saturating_add(EVENT_TTL_MS),
-        workspace_id: workspace_id.to_owned(),
-        session_id: session_id
+        workspace_id: input.workspace_id.to_owned(),
+        session_id: input
+            .session_id
             .map(str::trim)
             .filter(|value| !value.is_empty())
             .map(ToOwned::to_owned),
-        content: content.to_string(),
-        client: Some(identity.client_name),
-        reply_channel: identity.session_channel,
-        reply_destination: destination.to_string(),
-        local_files: attachments.to_vec(),
-        model: model
+        content: input.content.to_string(),
+        client: Some(identity.client_name.clone()),
+        reply_channel: identity.session_channel.clone(),
+        reply_destination: input.destination.to_string(),
+        local_files: input.attachments.to_vec(),
+        model: input
+            .model
             .map(str::trim)
             .filter(|value| !value.is_empty())
             .map(ToOwned::to_owned),
-        reasoning_effort: reasoning_effort
+        reasoning_effort: input
+            .reasoning_effort
             .map(str::trim)
             .filter(|value| !value.is_empty())
             .map(ToOwned::to_owned),
-    };
-    let payload =
-        serde_json::to_value(&envelope).map_err(|error| format!("构造提交载荷失败：{error}"))?;
-    let response = gateway::post_json_at(EVENTS_PATH, &payload)?;
-    serde_json::from_value::<SubmissionReceipt>(response)
-        .map_err(|error| format!("解析提交回执失败：{error}"))
+    }
 }
 
 #[cfg(test)]
@@ -146,6 +178,30 @@ mod tests {
                 None
             )
             .is_err()
+        );
+    }
+
+    #[test]
+    fn app_identity_builds_app_submission_envelope_and_preserves_resumed_session_id() {
+        let envelope = build_submission_envelope(
+            &ClientIdentity::app(),
+            SubmissionInput {
+                workspace_id: "workspace-a",
+                session_id: Some("01J8XQ7K3M4N5P6Q7R8S9T0V1W"),
+                destination: "01J8XQ7K3M4N5P6Q7R8S9T0V1W",
+                content: "手机续聊消息",
+                attachments: &[],
+                model: Some("fast_model"),
+                reasoning_effort: Some("high"),
+            },
+        );
+        assert_eq!(envelope.source_channel, "app");
+        assert_eq!(envelope.reply_channel, "app");
+        assert_eq!(envelope.client.as_deref(), Some("app"));
+        assert!(envelope.event_id.starts_with("app-"));
+        assert_eq!(
+            envelope.session_id.as_deref(),
+            Some("01J8XQ7K3M4N5P6Q7R8S9T0V1W")
         );
     }
 }

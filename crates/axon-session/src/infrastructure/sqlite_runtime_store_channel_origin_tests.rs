@@ -14,13 +14,14 @@ use axon_eventlog::{RuntimeEventKind, TurnMetrics, TurnOutcome};
 use super::SqliteRuntimeStore;
 use crate::ports::{EventLogStore as _, InteractionStore as _, RuntimeStore as _};
 
-/// 四个入口：前三个各自带客户端，外部事件没有客户端、来源就是渠道本身。
+/// 五个入口：前四个各自带客户端，外部事件没有客户端、来源就是渠道本身。
 ///
-/// 第三列是期望落库的来源：客户端优先，没有客户端时退回 `source_channel`。
-const ENTRIES: [(&str, Option<&str>); 4] = [
+/// 第五项后为期望落库的来源：客户端优先，没有客户端时退回 `source_channel`。
+const ENTRIES: [(&str, Option<&str>); 5] = [
     ("desktop", Some("desktop")),
     ("cli", Some("cli")),
     ("tui", Some("tui")),
+    ("app", Some("app")),
     ("jira", None),
 ];
 
@@ -98,12 +99,12 @@ fn record_turn(
         axon_eventlog::read_after(&store.event_log(session_id).path(), 0, 32).expect("读事件日志");
     records
         .iter()
-        .find(|record| record.event_type == RuntimeEventKind::TurnMetrics)
+        .rfind(|record| record.event_type == RuntimeEventKind::TurnMetrics)
         .and_then(|record| record.origin_channel.clone())
 }
 
 #[test]
-fn origin_channel_covers_all_four_inbound_entries() {
+fn origin_channel_covers_all_five_inbound_entries() {
     for (index, (channel, client)) in ENTRIES.into_iter().enumerate() {
         let directory = axon_test_support::test_temp_path(&format!("channel-origin-entry-{index}"));
         let store = SqliteRuntimeStore::new(directory.join("runtime.sqlite3"));
@@ -163,7 +164,7 @@ fn rebuild_restores_the_same_channel_mix_after_real_interactions() {
     store.create_session(&session_id, ".", 10).expect("会话");
 
     let mut expected: BTreeMap<String, u64> = BTreeMap::new();
-    for (index, (channel, client)) in ENTRIES.into_iter().take(3).enumerate() {
+    for (index, (channel, client)) in ENTRIES.into_iter().take(4).enumerate() {
         let interaction = raw_interaction(&session_id, 10 + index, channel, client);
         record_turn(
             &store,
@@ -190,4 +191,43 @@ fn rebuild_restores_the_same_channel_mix_after_real_interactions() {
         .rebuild_session_metrics(&session_id, 300)
         .expect("再次重建");
     assert_eq!(again.channel_mix, expected, "重复重建必须幂等");
+}
+
+#[test]
+fn cross_client_desktop_to_app_resume_preserves_both_channels_on_rebuild() {
+    let directory = axon_test_support::test_temp_path("channel-origin-desktop-app-resume");
+    let store = SqliteRuntimeStore::new(directory.join("runtime.sqlite3"));
+    let host = store
+        .claim_host(
+            &RuntimeHostId::new("channel-origin-host").expect("host"),
+            1,
+            None,
+            10,
+            LEASE_DURATION_MS,
+        )
+        .expect("host 租约");
+    let session_id = DaemonSessionId::new("01J8Z00000000000000004000").expect("会话标识");
+    store.create_session(&session_id, ".", 10).expect("会话");
+
+    let first = raw_interaction(&session_id, 20, "desktop", Some("desktop"));
+    let second = raw_interaction(&session_id, 21, "desktop", Some("app"));
+    assert_eq!(
+        record_turn(&store, &host, &session_id, &first, "turn-desktop", 20).as_deref(),
+        Some("desktop")
+    );
+    assert_eq!(
+        record_turn(&store, &host, &session_id, &second, "turn-app", 30).as_deref(),
+        Some("app")
+    );
+
+    let expected = BTreeMap::from([("desktop".to_owned(), 1), ("app".to_owned(), 1)]);
+    let live = store
+        .session_metrics(&session_id)
+        .expect("读投影")
+        .expect("投影应存在");
+    assert_eq!(live.channel_mix, expected);
+    let rebuilt = store
+        .rebuild_session_metrics(&session_id, 200)
+        .expect("重建投影");
+    assert_eq!(rebuilt.channel_mix, expected);
 }

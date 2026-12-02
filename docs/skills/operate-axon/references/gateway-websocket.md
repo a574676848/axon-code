@@ -5,10 +5,11 @@
 ## 面概览
 
 ```text
+ws://<remote.gateway.http_bind>/gateway/v1/ws
 ws://<remote.gateway.websocket_bind>/gateway/v1/ws
 ```
 
-- 监听地址由 `axon config get remote.gateway.websocket_bind` 决定，与 HTTP 面是**不同端口**。
+- HTTP 入口 `remote.gateway.http_bind` 直接挂载 `/gateway/v1/ws`，单端口即可接入。当 `remote.gateway.websocket_bind` 为空或与 `http_bind` 同址时只监听该单端口；设为不同地址时同时保留独立兼容端口，客户端按 `GET /api/v1/system/status` 返回的 `webSocketPort` 对齐。
 - 由 Daemon 提供，随 Daemon 启动；先用 `axon daemon status` 确认 `running` 再连接。
 - 一条连接可并存多路订阅，各自用 `subscribeId` 标识；断开连接即整体释放全部订阅。
 
@@ -50,7 +51,7 @@ ws://<remote.gateway.websocket_bind>/gateway/v1/ws
 
 订阅目标语义：
 
-- `submit` 帧不携带客户端字段：这一轮的来源按 `sourceChannel` 标注，会话历史里逐轮显示的就是它，因此外部入口不会冒充桌面或 CLI。
+- `submit` 帧支持显式 `client`（如 `app`、`desktop`、`cli`）；省略时按 `sourceChannel` 标注，会话历史里逐轮显示的就是它，因此外部入口不会冒充桌面或 CLI。
 - 正文订阅一律以 `interactionId` 为目标；订阅帧不再接受 `sessionId` 字段（旧帧按未知字段拒为 `invalid_json`），完全不带 `interactionId` 且标识不以 `session-turns:` 开头时回 `subscribe_missing_interaction`，不再按会话整条回放。
 - 子代理会话与目标执行会话的正文也走各自的 Interaction 订阅：`interactionId` 从 `GET /api/v1/sessions/<sessionId>/interactions` 取得。它们不在侧栏清单里，入口是子代理区域与目标看板；发现新轮用 `session-turns:` 订阅，不重放正文。
 - `subscribeId` 由客户端生成，必须在同一连接内唯一；建议直接由目标推导（`interaction:<id>` 或 `session-turns:<id>`）。`session-turns:<id>` 只推 `interaction.created` 与 `interaction.settled` 两类轻帧（`interactionId` 与 `status`），不推正文、不回放历史，用于发现不在侧栏清单里的独立会话新轮与收口。

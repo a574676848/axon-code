@@ -63,6 +63,9 @@ fn remote_key_detail(key: &str) -> Option<&'static str> {
         "remote.gateway.legacy_token_enabled" => Some(
             "是否仍接受全局 token 访问业务路由；关闭后只有签发的 Key 生效，本机连接档案需改用 Key。",
         ),
+        "remote.gateway.mdns_enabled" => Some(
+            "是否在局域网广播 _axon._tcp.local. mDNS 服务发现；开启后仅公开主机名、端口与协议版本，不包含任何密钥。",
+        ),
         _ => None,
     }
 }

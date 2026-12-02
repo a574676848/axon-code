@@ -17,10 +17,16 @@ use super::{
 };
 use crate::infrastructure::gateway_auth::{GatewayIdentity, query_token};
 use crate::infrastructure::gateway_kernel::GatewayKernelError;
+use crate::infrastructure::gateway_websocket::{
+    GatewayWsSocket, MAX_WS_FRAME_BYTES, MAX_WS_MESSAGE_BYTES, serve_ws_session,
+};
 use axum::Router;
+use axum::extract::ws::WebSocketUpgrade;
+use axum::extract::ws::rejection::WebSocketUpgradeRejection;
 use axum::extract::{DefaultBodyLimit, Path, Request, State};
 use axum::http::{HeaderMap, Method, Uri};
 use axum::middleware::{self, Next};
+use axum::response::IntoResponse;
 
 /// 读数之间饱和（读池排队超时）的累计次数。
 static READ_SATURATION_TOTAL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -45,6 +51,8 @@ pub(super) fn router(state: Arc<GatewayHttpState>, max_body_bytes: usize) -> Rou
             "/gateway/v1/interactions/{interaction_id}",
             any(interaction),
         )
+        .route("/gateway/v1/pair/redeem", any(pair_redeem))
+        .route("/gateway/v1/ws", any(gateway_ws_upgrade))
         .route("/api/v1/voice", any(super::gateway_voice::voice_ws))
         .route(
             "/api/v1/voice/status",
@@ -103,6 +111,135 @@ async fn access_log(
         ),
     );
     response
+}
+
+async fn gateway_ws_upgrade(
+    State(state): State<Arc<GatewayHttpState>>,
+    headers: HeaderMap,
+    upgrade: Result<WebSocketUpgrade, WebSocketUpgradeRejection>,
+) -> Response {
+    if !state.context.authorize_header(bearer(&headers)) {
+        return unauthorized();
+    }
+    let upgrade = match upgrade {
+        Ok(upgrade) => upgrade,
+        Err(rejection) => return rejection.into_response(),
+    };
+    let context = state.context.clone();
+    let stop = Arc::clone(&state.stop);
+    upgrade
+        .max_frame_size(MAX_WS_FRAME_BYTES)
+        .max_message_size(MAX_WS_MESSAGE_BYTES)
+        .on_upgrade(move |socket| async move {
+            if let Err(error) = serve_ws_session(GatewayWsSocket::Axum(socket), context, stop).await
+            {
+                axon_logger::debug(&format!("[gateway-http-ws] 会话结束 原因={error}"));
+            }
+        })
+}
+
+const MAX_PAIR_REDEEM_BODY_BYTES: usize = 4 * 1024;
+
+#[derive(serde::Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct PairRedeemBody {
+    #[serde(default)]
+    pair_token: Option<String>,
+    #[serde(default)]
+    device_name: Option<String>,
+}
+
+fn unix_now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|elapsed| u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX))
+        .unwrap_or(0)
+}
+
+/// 移动端扫描配对二维码后，凭一次性 `pairToken` 兑换受限普通 Key。
+async fn pair_redeem(State(state): State<Arc<GatewayHttpState>>, request: Request) -> Response {
+    let permit = match state.context.try_acquire_connection() {
+        Ok(permit) => permit,
+        Err(GatewayKernelError::ConnectionLimitReached(_)) => {
+            return json_error(429, "gateway_busy");
+        }
+        Err(_) => return json_error(503, "gateway_unavailable"),
+    };
+    let socket_peer = request
+        .extensions()
+        .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
+        .map(|axum::extract::ConnectInfo(address)| address.ip().to_string());
+    let (parts, body) = request.into_parts();
+    if request_head_bytes(&parts.method, &parts.uri, &parts.headers) > MAX_HEADER_BYTES {
+        return json_error(431, "headers_too_large");
+    }
+    if parts.method != Method::POST {
+        return json_error(405, "method_not_allowed");
+    }
+    if !media_type(&parts.headers).eq_ignore_ascii_case("application/json") {
+        return json_error(415, "content_type_required");
+    }
+    let Some(declared) = declared_length(&parts.headers) else {
+        return json_error(411, "content_length_required");
+    };
+    if declared > MAX_PAIR_REDEEM_BODY_BYTES {
+        return json_error(413, "body_too_large");
+    }
+    let bearer_token = bearer(&parts.headers)
+        .and_then(|value| value.strip_prefix("Bearer "))
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned);
+    let peer = peer_address(&parts.headers).or(socket_peer);
+    let body = match axum::body::to_bytes(body, MAX_PAIR_REDEEM_BODY_BYTES).await {
+        Ok(bytes) => bytes,
+        Err(_) => return json_error(413, "body_too_large"),
+    };
+    let job_state = Arc::clone(&state);
+    run_blocking(&state, BlockingClass::Submit, move || {
+        let _permit = permit;
+        let (Some(pairing_store), Some(key_store)) = (
+            job_state.pairing_store.as_ref(),
+            job_state.context.key_store(),
+        ) else {
+            return json_error(503, "pairing_unavailable");
+        };
+        let parsed: PairRedeemBody = if body.is_empty() {
+            PairRedeemBody::default()
+        } else {
+            let Ok(parsed) = serde_json::from_slice(&body) else {
+                return json_error(400, "invalid_json");
+            };
+            parsed
+        };
+        let Some(token) = bearer_token
+            .or(parsed.pair_token)
+            .map(|value| value.trim().to_owned())
+            .filter(|value| !value.is_empty())
+        else {
+            return json_error(401, "pairing_token_invalid");
+        };
+        match pairing_store.redeem(
+            &token,
+            &key_store,
+            parsed.device_name.as_deref(),
+            peer.as_deref(),
+        ) {
+            Ok(issued) => json_ok(&serde_json::json!({
+                "id": issued.id,
+                "label": issued.label,
+                "plaintext": issued.plaintext,
+                "createdAtMs": unix_now_ms(),
+            })),
+            Err(super::GatewayPairingError::InvalidOrExpired) => {
+                json_error(401, "pairing_token_invalid")
+            }
+            Err(error) => {
+                json_error_reason(500, "pairing_failed", "pairing_failed", &error.to_string())
+            }
+        }
+    })
+    .await
 }
 
 async fn event_generic(State(state): State<Arc<GatewayHttpState>>, request: Request) -> Response {

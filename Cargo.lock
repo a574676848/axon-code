@@ -600,6 +600,7 @@ dependencies = [
  "hex",
  "image",
  "notify",
+ "qrcode",
  "rusqlite",
  "serde",
  "serde_json",
@@ -631,6 +632,7 @@ dependencies = [
  "rustls-platform-verifier",
  "serde",
  "serde_json",
+ "socket2",
  "tokio",
  "tokio-tungstenite 0.30.0",
  "ureq",
@@ -698,6 +700,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.11.1",
+ "socket2",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
@@ -5936,6 +5939,12 @@ name = "pxfm"
 version = "0.1.30"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d55d956fa96f5ec02be2e13af0e20391a5aa83d6a074e3ad368959d0fab299ea"
+
+[[package]]
+name = "qrcode"
+version = "0.15.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ace1a365f55004297f2cf24acfd96d02966246ca423385273b58a7dc873ee14d"
 
 [[package]]
 name = "quick-error"

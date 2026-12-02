@@ -10,7 +10,7 @@
 | headless server | `axon serve --host <host> --port <port>`（默认 `127.0.0.1:3000`） | 手动启动的前台进程 | 仅 `GET` |
 
 - 两个面互相独立：Gateway 属于 Daemon，Daemon 停止时该面不可达；`axon serve` 是独立进程，不依赖 Daemon。
-- Gateway 的 WebSocket 面在 `remote.gateway.websocket_bind`，与 HTTP 面是不同端口。
+- Gateway 的 WebSocket `/gateway/v1/ws` 已直接挂入 `remote.gateway.http_bind` 同口运行；当 `remote.gateway.websocket_bind` 与 `http_bind` 不同且非空时，另行保留独立兼容端口，真实可用端口以 `GET /api/v1/system/status` 的 `webSocketPort` 为准。
 
 ## 鉴权
 
@@ -22,7 +22,7 @@ Authorization: Bearer <token>
 ```
 
 - token 的环境变量名由 `remote.gateway.api_token_env` 指定（`axon config get remote.gateway.api_token_env`）；Daemon 先读进程环境，再读配置相邻的 env 文件（`axon config env-path`）。
-- **未配置 token 时 Gateway 的全部路由一律返回 401**（fail-closed）；发送方与 Daemon 必须使用同一个 token。
+- **未配置 token 时除 `POST /gateway/v1/pair/redeem` 凭一次性配对令牌兑换外，Gateway 路由一律返回 401**（fail-closed）；发送方与 Daemon 必须使用同一套凭据。
 - 查询串通道不做百分号解码：token 必须由 URL 安全字符构成，否则视为未提供。
 - `axon serve` 用 `--auth-token-file <path>` 指定 token 文件，文件内容为 token 原文，长度 16 到 4096 字节；绑定非 loopback 地址时必须提供该文件；`GET /v1/health` 免鉴权。
 - 只读取认证状态，不打印、不记录 token 原文。
@@ -35,6 +35,7 @@ Authorization: Bearer <token>
 | `POST /gateway/v1/events/<provider>` | 已完成归一化的 provider 信封，报文体即解析脚本的输出契约 |
 | `POST /gateway/v1/events/<provider>/raw` | provider 原生报文，交给该 provider 的解析脚本归一化 |
 | `GET /gateway/v1/interactions/<interactionId>` | 查询指定交互的处理结果 |
+| `POST /gateway/v1/pair/redeem` | 凭一次性 `pairToken`（可选 `deviceName`）兑换普通 Key（`id`、`label`、`plaintext`、`createdAtMs`），免预先 Bearer Token，单次核销即失效 |
 | `/api/v1/...` | 扩展路由族，见下节 |
 
 `POST` 的硬性要求：
@@ -68,7 +69,7 @@ Authorization: Bearer <token>
 - `sourceChannel`、`eventId`、`observedAtMs`、`expiresAtMs`、`content`、`replyChannel`、`replyDestination` 必填；时间戳为毫秒。
 - `workspaceId` 省略或仅空白时由服务端解析默认 Workspace；显式给出时必须已注册，否则整条事件被拒。
 - `sessionId` 可省略；给出时表示这一轮落进该已登记会话，其归属必须与 `workspaceId` 一致。桌面工作台提交时携带当前打开的会话；省略时服务端按 `workspaceId` 新建一条主会话；外部 webhook 两者都不给，落到服务端固定会话。
-- `client` 可省略；给出时表示按下发送的一端（`cli`、`desktop`、`tui`、`cron`、`webhook` 或自定入口名）。省略时按 `sourceChannel` 标注：会话历史逐轮显示的就是这个值，因此第三方 webhook 的事件显示为它自己的渠道名，不会冒充桌面或 CLI。
+- `client` 可省略；给出时表示按下发送的一端（`cli`、`desktop`、`tui`、`app`、`cron`、`webhook` 或自定入口名）。省略时按 `sourceChannel` 标注：会话历史逐轮显示的就是这个值，因此第三方 webhook 的事件显示为它自己的渠道名，不会冒充桌面或 CLI。
 - `localFiles` 为本地附件的绝对路径数组，可省略；单条事件最多 15 个，每个路径必须是真实存在的文件。超限或路径不可读时整条事件被拒（`403 event_rejected`，`reason` 分别为 `attachments_too_many` 与 `attachment_unreadable`）。
 - `model` 可省略；给出时表示这一轮显式使用该模型（引用已配置模型的 `name` 或 `id`）。它优先于「运行中会话最近一轮的模型」与 `agent.default_model`，空白值按未指定处理。桌面工作台在输入坞改过模型时才填它。
 - `reasoningEffort` 可省略；给出时表示这一轮显式使用该思考强度（`none`、`minimal`、`low`、`medium`、`high`、`xhigh`、`max`），优先于「运行中会话最近一轮的强度」与 `agent.reasoning_effort`，空白值按未指定处理。它与 `model` 同源同生命周期：只作用于该轮，不写回配置，桌面工作台与 TUI 在会话内改过档位时才填它。
@@ -82,14 +83,14 @@ Authorization: Bearer <token>
 
 ### 扩展路由族（`/api/v1`，全部需要鉴权）
 
-本前缀下**不存在免鉴权面**：鉴权在路由层无条件执行，adapter 拿不到豁免权。凭据有两个通道，`/api/v1` 业务路由任一命中即通过：`Authorization: Bearer <token>`，或 `?api_token=<token>`。管理面（`/api/v1/keys`）只认 `Authorization` 头，不接受查询串。
+本前缀下**不存在免鉴权面**：鉴权在路由层无条件执行，adapter 拿不到豁免权。凭据有两个通道，`/api/v1` 业务路由任一命中即通过：`Authorization: Bearer <token>`，或 `?api_token=<token>`。管理面（`/api/v1/keys` 与 `/api/v1/keys/pair`）只认 `Authorization` 头，不接受查询串，且只接受超管凭据（普通 Key 返回 403）。
 
 连接与运行态（桌面端的连接档案经此判定可用能力）：
 
 | 方法与路径 | 用途 |
 |---|---|
 | `GET /api/v1/meta` | 协议版本与能力位。顶层恰好五个字段：`protocolVersion`（未识别时客户端应提示升级客户端）、`capabilities`（固定 12 个键：`files`、`dirs`、`attachments`、`config`、`secrets`、`providers`、`mcp`、`skills`、`documents`、`system_status`、`service_control`、`terminal`，缺键或多键都视为协议不合规）、`serverTimeMs`、`uploadLimitBytes`（文件本身上限，64 MiB）、`superAdmin`（本次请求所用凭据是否为全局 token）。不返回构建版本、主机名与路径 |
-| `GET /api/v1/system/status` | 运行态只读快照：`serverTimeMs`（与 `/meta` 同源，二者相差超过 1 秒即判 `/meta` 不可信）、`buildVersion`、`httpPort` 与 `webSocketPort`（后端自报的两条监听端口，取自 `remote.gateway.http_bind` / `remote.gateway.websocket_bind`，解析不出时为 `null`）、`lease`（`active` / `expiresInMs` / `owner`，取不到时为 `null`）、`queueDepth`、`remoteAdapters`、`uptimeMs` |
+| `GET /api/v1/system/status` | 运行态只读快照：`serverTimeMs`（与 `/meta` 同源，二者相差超过 1 秒即判 `/meta` 不可信）、`buildVersion`、`httpPort` 与 `webSocketPort`（后端自报的监听端口；未另设独立 `websocket_bind` 时 `webSocketPort` 自动回退为 `httpPort`，解析不出时为 `null`）、`lease`（`active` / `expiresInMs` / `owner`，取不到时为 `null`）、`queueDepth`、`remoteAdapters`、`uptimeMs` |
 | `GET /api/v1/sessions?workspace=<id>&include_archived=<bool>` | 运行态会话清单，按置顶优先、再按最近活动倒序。字段：`sessionId`、`title`（优先取服务端已生成的会话标题；尚未生成时回落到该会话首条入站消息的首个非空行）、`status`、`pinned`、`archived`、`workspaceId`、`lastActivityAtMs`、`turnCount`、`totalActiveMs`、`ttftP50Ms`、`ttftMaxMs`、`openJobCount`、`pendingQuestionCount`（该会话处于 pending 或 suspended 的待答提问数）。`include_archived` 默认 `false` |
 | `POST /api/v1/sessions` | 新建空会话。报文体 `{"workspaceId":"<id>","cwd":"<dir>","title":"<标题>"}`（后两项可省），返回 `{"sessionId":"session-<uuid>","workspaceId":...,"createdAtMs":...}`。只登记运行态行，第一条消息到来才产生事件 |
 | `PATCH /api/v1/sessions/<sessionId>` | 更新置顶与归档。报文体 `{"pinned":<bool>,"archived":<bool>}`，字段均可省但不可全空（全空 400 `empty_patch`）；会话不存在 404 `session_not_found` |
@@ -129,6 +130,7 @@ Authorization: Bearer <token>
 |---|---|
 | `GET /api/v1/keys` | `keys`：`id`、`label`、`createdAtMs`、`lastUsedAtMs`、`fingerprint`（前 6 位），不含明文与哈希 |
 | `POST /api/v1/keys` | 体 `{"label":"..."}`，回执 `id`、`label`、`plaintext`、`createdAtMs`；明文只出现一次 |
+| `POST /api/v1/keys/pair` | 创建一次性扫码配对会话（可选 `label`、`ttlSecs`、`endpoints`），返回 `pairId`、`pairToken`、`expiresAtMs`、`endpoints`、`qrUri` |
 | `DELETE /api/v1/keys/{id}` | 吊销该 Key；不存在 404 `key_not_found` |
 
 工作区与会话：

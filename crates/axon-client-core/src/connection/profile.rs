@@ -161,7 +161,7 @@ impl CapsState {
 pub enum EndpointSpec {
     /// 本机：从 `config.toml` 的 `http_bind` / `websocket_bind` 派生，缺失时兜底。
     Local,
-    /// 云端：显式地址。
+    /// 云端：显式地址（支持同档案多候选地址回退）。
     Cloud {
         /// HTTP 根地址，形如 `https://axon.example.com`。
         #[serde(rename = "httpBase")]
@@ -169,6 +169,13 @@ pub enum EndpointSpec {
         /// WebSocket 根地址，形如 `wss://axon.example.com`。
         #[serde(rename = "wsBase")]
         ws_base: String,
+        /// 同主机的备用 HTTP 候选列表（例如 LAN IP + 公网域名）。
+        #[serde(
+            rename = "candidateHttpBases",
+            default,
+            skip_serializing_if = "Vec::is_empty"
+        )]
+        candidate_http_bases: Vec<String>,
     },
 }
 
@@ -180,6 +187,59 @@ impl Default for EndpointSpec {
 }
 
 impl EndpointSpec {
+    /// 构造单地址云端规格。
+    #[must_use]
+    pub fn cloud(http_base: impl Into<String>, ws_base: impl Into<String>) -> Self {
+        Self::Cloud {
+            http_base: http_base.into(),
+            ws_base: ws_base.into(),
+            candidate_http_bases: Vec::new(),
+        }
+    }
+
+    /// 构造带多候选地址的云端规格。
+    #[must_use]
+    pub fn cloud_with_candidates(
+        http_base: impl Into<String>,
+        ws_base: impl Into<String>,
+        candidates: Vec<String>,
+    ) -> Self {
+        let primary = http_base.into();
+        let mut deduped = Vec::new();
+        for item in candidates {
+            let trimmed = item.trim().trim_end_matches('/').to_owned();
+            if !trimmed.is_empty() && trimmed != primary && !deduped.contains(&trimmed) {
+                deduped.push(trimmed);
+            }
+        }
+        Self::Cloud {
+            http_base: primary,
+            ws_base: ws_base.into(),
+            candidate_http_bases: deduped,
+        }
+    }
+
+    /// 列出主地址与全部去重后的 HTTP 候选地址。
+    #[must_use]
+    pub fn candidate_http_bases(&self) -> Vec<String> {
+        match self {
+            Self::Local => Vec::new(),
+            Self::Cloud {
+                http_base,
+                candidate_http_bases,
+                ..
+            } => {
+                let mut all = vec![http_base.clone()];
+                for item in candidate_http_bases {
+                    if !item.is_empty() && !all.contains(item) {
+                        all.push(item.clone());
+                    }
+                }
+                all
+            }
+        }
+    }
+
     /// 是否为云端档案。
     #[must_use]
     pub const fn is_cloud(&self) -> bool {
@@ -273,10 +333,24 @@ impl BackendProfile {
     ) -> Self {
         Self {
             label: label.into(),
-            spec: EndpointSpec::Cloud {
-                http_base: http_base.into(),
-                ws_base: ws_base.into(),
-            },
+            spec: EndpointSpec::cloud(http_base, ws_base),
+            credential,
+            caps: CapsState::Unknown,
+        }
+    }
+
+    /// 带多候选地址列表的云端档案。
+    #[must_use]
+    pub fn cloud_with_candidates(
+        label: impl Into<String>,
+        http_base: impl Into<String>,
+        ws_base: impl Into<String>,
+        candidates: Vec<String>,
+        credential: CredentialSource,
+    ) -> Self {
+        Self {
+            label: label.into(),
+            spec: EndpointSpec::cloud_with_candidates(http_base, ws_base, candidates),
             credential,
             caps: CapsState::Unknown,
         }

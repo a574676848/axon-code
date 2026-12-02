@@ -128,12 +128,13 @@ Axon 使用以下用户级目录布局：
 | 配置项 | 类型 | 可选值/范围 | 默认值 |
 | --- | --- | --- | --- |
 | `remote.gateway.api_token_env` | 字符串 | 仅含字母、数字、下划线的非空名称 | `"AXON_GATEWAY_API_TOKEN"` |
-| `remote.gateway.http_bind` | 字符串 | 有效的 IP:端口地址 | `"127.0.0.1:3143"` |
-| `remote.gateway.websocket_bind` | 字符串 | 有效的 IP:端口地址 | `"127.0.0.1:3144"` |
+| `remote.gateway.http_bind` | 字符串 | 有效的 IP:端口地址（同时挂载 `/gateway/v1/ws`） | `"127.0.0.1:3143"` |
+| `remote.gateway.websocket_bind` | 字符串 | 有效的 IP:端口地址，或留空；为空或与 `http_bind` 相同时复用 HTTP 单端口，不再另起监听 | `"127.0.0.1:3144"` |
 | `remote.gateway.auth_keys` | 字符串 | 多 Key 存储文件路径；空串表示后端运行时根下 `data/gateway/auth-keys.json` | `""` |
 | `remote.gateway.legacy_token_enabled` | 布尔值 | `true`、`false`；关闭后全局 token 不再对业务路由生效，只有签发的 Key 生效 | `true` |
+| `remote.gateway.mdns_enabled` | 布尔值 | `true`、`false`；是否在局域网广播 `_axon._tcp.local.` 服务发现 | `false` |
 
-Gateway 默认仅监听本机地址；对外提供服务时把两个 bind 改到需要的网卡，并按部署方的运维策略放行端口。
+Gateway 默认仅监听本机地址；对外提供服务时把 `http_bind`（必要时含 `websocket_bind`）改到需要的网卡并放行端口，推荐令 `websocket_bind` 留空或与 `http_bind` 同址以走单端口接入。开启 `mdns_enabled` 后仅公开主机名、端口与协议版本，不包含任何密钥或令牌。
 
 #### 网关凭据分两级
 

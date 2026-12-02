@@ -99,7 +99,10 @@ use connection::commands::{
     connection_retry_probe, connection_save_profile, connection_set_session_secret,
     connection_skip_onboarding, connection_state, connection_switch_profile, connection_test,
 };
-use connection::keys::{connection_keys_create, connection_keys_list, connection_keys_revoke};
+use connection::keys::{
+    connection_keys_create, connection_keys_create_pair, connection_keys_list,
+    connection_keys_revoke,
+};
 use conversation::{
     attachment_pick, attachment_preview, attachment_stage, conversation_answer_question,
     conversation_context_snapshot, conversation_history, conversation_history_events,
@@ -286,6 +289,7 @@ pub fn run() {
             connection_complete_onboarding,
             connection_skip_onboarding,
             connection_keys_create,
+            connection_keys_create_pair,
             connection_keys_list,
             connection_keys_revoke,
             open_external_url,

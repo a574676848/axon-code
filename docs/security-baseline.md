@@ -20,14 +20,16 @@
 
 解析顺序固定为「先按同一端口试，再用自报端口校正」：两者共用一条监听时第一步就成立；分成两条监听时第一步在 HTTP 端口上取不到 `/gateway/v1/ws`，随即用自报端口重试。两步都失败才报「事件流端口不对」，并且「测试连接」与「保存档案」都会拦住，不会落下一份「配置能连、事件收不到」的档案。
 
-### 1.2 两个协议面是两条独立监听
+### 1.2 单端口收敛与独立兼容监听
 
 | 配置键 | 默认值 | 承担的路由 |
 |---|---|---|
-| `remote.gateway.http_bind` | `127.0.0.1:3143` | `/api/v1/*`、`/gateway/v1/events*`、`/gateway/v1/interactions/*`、`/api/v1/voice`（语音上行的 WebSocket 与 HTTP 同口） |
-| `remote.gateway.websocket_bind` | `127.0.0.1:3144` | `/gateway/v1/ws` |
+| `remote.gateway.http_bind` | `127.0.0.1:3143` | `/api/v1/*`、`/gateway/v1/events*`、`/gateway/v1/interactions/*`、`/gateway/v1/pair/redeem`、`/api/v1/voice` 与同口 `/gateway/v1/ws` |
+| `remote.gateway.websocket_bind` | `127.0.0.1:3144` | 可选独立 `/gateway/v1/ws` 监听；留空或与 `http_bind` 相同时跳过单独绑定 |
 
-两个端口由配置决定，因此客户端**不能**从 HTTP 地址推出 WebSocket 端口，只能由后端在 `GET /api/v1/system/status` 的 `webSocketPort` 里自报。这也意味着运维改端口不需要改客户端。
+HTTP 入口已原生承载 `/gateway/v1/ws`，使桌面端与移动端在单端口穿透、反向代理或局域网直连下只需一个端口即可收发消息与订阅事件流。当运维显式保留独立的 `websocket_bind` 时，客户端仍通过 `GET /api/v1/system/status` 返回的 `webSocketPort` 自动对齐真实事件流端口（单端口模式下该字段等于 `httpPort`）。
+
+若启用 `remote.gateway.mdns_enabled`，Daemon 在局域网广播 `_axon._tcp.local.`，仅包含实例名、主机名、HTTP 端口、`proto` 与 `ws_path`，绝不包含任何凭据、token 或配对令牌；5353 端口冲突时只降级告警，不阻塞主服务。
 
 ### 1.3 失败必须分三类判定
 
@@ -71,9 +73,11 @@
 
 鉴权层返回身份而不是布尔值：路由据此分级，管理面只接受超管。`/meta` 的 `superAdmin` 字段告诉客户端本次请求所用凭据是不是超管，客户端据此决定是否渲染密钥管理入口。
 
-### 3.2 没有免鉴权面
+### 3.2 没有免鉴权业务面
 
 `/api/v1/*` 全部经同一条分派入口处理，鉴权在路由层无条件执行，adapter 拿不到豁免权。因此 `/meta` 同样需要鉴权，不存在「探活免鉴权」的口子。
+
+唯一无需预先持有 Bearer Token 的入口是一次性扫码配对兑换路由 `POST /gateway/v1/pair/redeem`：它只接受尚未过期、且未曾消耗的一次性 `pairToken`（有效窗口 30 秒至 900 秒，默认 300 秒，核销一次立即作废），并仅签发普通 Key，不具备任何超管权限。
 
 ### 3.3 管理面禁止查询串通道
 
@@ -95,7 +99,7 @@
 - **客户端存储走操作系统凭据库**；凭据库不可用时显式失败并退化为 `SessionOnly`（仅本次会话内存），严禁明文落盘。
 - **审计**：每次签发与吊销记一行，包含时间、label、来源 IP 与发起方身份；不记明文与哈希。
 
-密钥管理有三条入口，围绕同一套两级身份：CLI（`axon gateway key create/list/revoke`，供运维在服务器上直接操作）、HTTP（`/api/v1/keys`）、桌面端「连接」分区（仅超管凭据时渲染，普通 Key 连接时整块不渲染）。
+密钥管理与扫码配对围绕同一套两级身份：CLI（`axon gateway key create/list/revoke`、`axon gateway pair`，供运维在服务器上直接操作）、HTTP（`/api/v1/keys` 与 `/api/v1/keys/pair`）、桌面端「连接」分区（仅超管凭据时渲染，普通 Key 连接时整块不渲染）。配对令牌仅以加盐哈希存盘（同 Key 口径），客户端解析 `axon://pair/v1?payload=...` 后向候选地址依次兑换普通 Key，并将兑换结果写入系统凭据库。
 
 ## 5. 超管凭据的高危性
 

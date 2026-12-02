@@ -1,0 +1,417 @@
+//! Gateway 一次性扫码配对会话：短时配对码生成、原子核销与普通 Key 签发。
+//!
+//! 安全边界：
+//! 1. 配对存储文件（`data/gateway/pairing-tokens.json`）只存每条配对码独立的盐与 PBKDF2 摘要，
+//!    不写明文；Unix 下以 0600 权限原子写盘。
+//! 2. 一次性明文（`axon_pair_<id>_<secret>`）只在生成配对码时出现一次；承载它的回执结构不实现 `Debug`。
+//! 3. 核销在写锁内先重载磁盘并完成常数时间比对与消费标记落盘，确保单次有效、防并发重放，
+//!    且 CLI `axon gateway pair` 生成的配对码对运行中的守护进程立即可见。
+
+use std::collections::HashSet;
+use std::fs::{self, File};
+use std::io::Read as _;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, RwLock};
+
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+
+use super::gateway_keys::gateway_keys_primitives::{
+    base64_decode, base64_encode, base64_encode_url, enforce_private_permissions, now_ms,
+    pbkdf2_hmac_sha256, write_private_file,
+};
+use super::gateway_keys::{HASH_BYTES, MAX_PAIRING_ITERATIONS, SALT_BYTES, SECRET_BYTES};
+use super::{
+    GatewayKeyError, GatewayKeyStore, IssuedKey, KEY_HASH_ALGO, KEY_HASH_ITERATIONS, KeyOrigin,
+    constant_time_equal,
+};
+
+/// 配对存储文件相对运行时根的默认路径。
+pub const DEFAULT_PAIRING_STORE_RELATIVE_PATH: &str = "data/gateway/pairing-tokens.json";
+/// 配对二维码 URI 前缀。
+pub const PAIRING_URI_PREFIX: &str = "axon://pair/v1?payload=";
+/// 配对 Token 明文前缀。
+pub const PLAINTEXT_PAIR_PREFIX: &str = "axon_pair_";
+/// 配对默认有效期（秒）。
+pub const DEFAULT_PAIRING_TTL_SECS: u64 = 300;
+/// 允许的最短有效期（秒）。
+pub const MIN_PAIRING_TTL_SECS: u64 = 30;
+/// 允许的最长有效期（秒）。
+pub const MAX_PAIRING_TTL_SECS: u64 = 900;
+/// 未过期配对记录上限。
+const MAX_PENDING_PAIRINGS: usize = 16;
+/// 已消费记录保留时长（24 小时），超过即随写入清理。
+const CONSUMED_RETENTION_MS: u64 = 24 * 60 * 60 * 1_000;
+/// 配对存储结构版本。
+const PAIRING_STORE_VERSION: u32 = 1;
+/// 二维码载荷版本号。
+const PAIRING_PAYLOAD_VERSION: u32 = 1;
+
+/// 一次配对操作失败。
+#[derive(Debug, thiserror::Error, PartialEq, Eq)]
+pub enum GatewayPairingError {
+    /// 配对存储文件或目录不可用。
+    #[error("配对存储不可用：{0}")]
+    Storage(String),
+    /// 存储文件格式损坏。
+    #[error("配对存储文件格式无效")]
+    Malformed,
+    /// 随机源或摘要派生失败。
+    #[error("配对摘要派生失败")]
+    Derivation,
+    /// 配对 Token 无效、已过期或已被消费。
+    #[error("pairing_token_invalid")]
+    InvalidOrExpired,
+    /// 兑换签发普通 Key 失败。
+    #[error("签发普通 Key 失败：{0}")]
+    KeyIssue(#[from] GatewayKeyError),
+}
+
+/// 已签发的一次性配对会话；不实现 `Debug`，防止误打明文入日志。
+pub struct IssuedPairingSession {
+    /// 配对标识。
+    pub pair_id: String,
+    /// 一次性配对明文。
+    pub pair_token: String,
+    /// 过期时间戳（Unix 毫秒）。
+    pub expires_at_ms: u64,
+    /// 预设的设备 Key 标签（若兑换时指定了 `deviceName`，则优先按设备名派生）。
+    pub label: String,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PairingRecord {
+    id: String,
+    label: String,
+    salt: String,
+    hash: String,
+    hash_algo: String,
+    iterations: u32,
+    created_at_ms: u64,
+    expires_at_ms: u64,
+    #[serde(default)]
+    consumed_at_ms: Option<u64>,
+    #[serde(default)]
+    issued_key_id: Option<String>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PairingStoreFile {
+    version: u32,
+    #[serde(default)]
+    pairings: Vec<PairingRecord>,
+}
+
+/// 一次性配对 Token 存储句柄。
+pub struct GatewayPairingStore {
+    path: PathBuf,
+    inner: RwLock<Vec<PairingRecord>>,
+}
+
+impl GatewayPairingStore {
+    /// 打开或初始化运行时根下的配对存储。
+    pub fn open(runtime_root: &Path) -> Result<Arc<Self>, GatewayPairingError> {
+        let path = runtime_root.join(DEFAULT_PAIRING_STORE_RELATIVE_PATH);
+        let records = read_pairing_file(&path)?;
+        Ok(Arc::new(Self {
+            path,
+            inner: RwLock::new(records),
+        }))
+    }
+
+    /// 创建一次短期一次性配对会话。
+    pub fn create(
+        &self,
+        ttl_secs: Option<u64>,
+        label: Option<&str>,
+    ) -> Result<IssuedPairingSession, GatewayPairingError> {
+        let now = now_ms();
+        let ttl = ttl_secs
+            .unwrap_or(DEFAULT_PAIRING_TTL_SECS)
+            .clamp(MIN_PAIRING_TTL_SECS, MAX_PAIRING_TTL_SECS);
+        let expires_at_ms = now.saturating_add(ttl.saturating_mul(1_000));
+        let clean_label = label
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .unwrap_or("axon-app")
+            .to_owned();
+
+        let id = uuid::Uuid::new_v4().to_string();
+        let salt = axon_crypto::random_bytes::<SALT_BYTES>()
+            .map_err(|_| GatewayPairingError::Derivation)?;
+        let secret = axon_crypto::random_bytes::<SECRET_BYTES>()
+            .map_err(|_| GatewayPairingError::Derivation)?;
+        let mut hash = [0_u8; HASH_BYTES];
+        pbkdf2_hmac_sha256(&secret, &salt, KEY_HASH_ITERATIONS, &mut hash)
+            .map_err(|_| GatewayPairingError::Derivation)?;
+        let pair_token = format!(
+            "{PLAINTEXT_PAIR_PREFIX}{id}_{}",
+            base64_encode_url(secret.as_slice())
+        );
+
+        let record = PairingRecord {
+            id: id.clone(),
+            label: clean_label.clone(),
+            salt: base64_encode(salt.as_slice()),
+            hash: base64_encode(hash.as_slice()),
+            hash_algo: KEY_HASH_ALGO.to_owned(),
+            iterations: KEY_HASH_ITERATIONS,
+            created_at_ms: now,
+            expires_at_ms,
+            consumed_at_ms: None,
+            issued_key_id: None,
+        };
+
+        let mut guard = self
+            .inner
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        // 写前重载一次磁盘：CLI 与守护进程可能各自打开同一份文件，必须保留双方写入的未过期会话。
+        if let Ok(disk_records) = read_pairing_file(&self.path) {
+            *guard = disk_records;
+        }
+        prune_records(&mut guard, now);
+        enforce_pending_limit(&mut guard);
+        guard.push(record);
+        write_pairing_file(&self.path, &guard)?;
+
+        Ok(IssuedPairingSession {
+            pair_id: id,
+            pair_token,
+            expires_at_ms,
+            label: clean_label,
+        })
+    }
+
+    /// 核销一次性配对明文并经共享 Key 存储签发一把受限普通 Key。
+    pub fn redeem(
+        &self,
+        pair_token: &str,
+        key_store: &GatewayKeyStore,
+        device_name: Option<&str>,
+        peer: Option<&str>,
+    ) -> Result<IssuedKey, GatewayPairingError> {
+        self.redeem_at(pair_token, key_store, device_name, peer, now_ms())
+    }
+
+    /// 按显式当前时间执行一次性配对核销，供精确边界测试与生产入口共用。
+    pub fn redeem_at(
+        &self,
+        pair_token: &str,
+        key_store: &GatewayKeyStore,
+        device_name: Option<&str>,
+        peer: Option<&str>,
+        now: u64,
+    ) -> Result<IssuedKey, GatewayPairingError> {
+        let token = pair_token.trim();
+        let (id, encoded_secret) = token
+            .strip_prefix(PLAINTEXT_PAIR_PREFIX)
+            .and_then(|rest| rest.split_once('_'))
+            .ok_or(GatewayPairingError::InvalidOrExpired)?;
+        let secret = base64_decode(encoded_secret).ok_or(GatewayPairingError::InvalidOrExpired)?;
+
+        let mut guard = self
+            .inner
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *guard = read_pairing_file(&self.path)?;
+
+        let Some(index) = guard.iter().position(|record| record.id == id) else {
+            return Err(GatewayPairingError::InvalidOrExpired);
+        };
+        let record = &guard[index];
+        if record.consumed_at_ms.is_some()
+            || record.expires_at_ms <= now
+            || record.hash_algo != KEY_HASH_ALGO
+            || record.iterations == 0
+            || record.iterations > MAX_PAIRING_ITERATIONS
+        {
+            return Err(GatewayPairingError::InvalidOrExpired);
+        }
+        let salt = base64_decode(&record.salt).ok_or(GatewayPairingError::InvalidOrExpired)?;
+        let hash = base64_decode(&record.hash).ok_or(GatewayPairingError::InvalidOrExpired)?;
+        if hash.is_empty() || hash.len() > 64 {
+            return Err(GatewayPairingError::InvalidOrExpired);
+        }
+        let mut derived = vec![0_u8; hash.len()];
+        pbkdf2_hmac_sha256(&secret, &salt, record.iterations, &mut derived)
+            .map_err(|_| GatewayPairingError::Derivation)?;
+        if !constant_time_equal(&derived, &hash) {
+            return Err(GatewayPairingError::InvalidOrExpired);
+        }
+
+        let key_label = resolve_issued_key_label(&record.label, device_name);
+        let origin = KeyOrigin::http(&format!("pairing:{id}"), peer);
+        let issued = key_store.create_as(&key_label, &origin)?;
+
+        if let Some(slot) = guard.get_mut(index) {
+            slot.consumed_at_ms = Some(now);
+            slot.issued_key_id = Some(issued.id.clone());
+        }
+        prune_records(&mut guard, now);
+        write_pairing_file(&self.path, &guard)?;
+        Ok(issued)
+    }
+}
+
+fn resolve_issued_key_label(preset_label: &str, device_name: Option<&str>) -> String {
+    let device = device_name.map(str::trim).filter(|value| !value.is_empty());
+    match device {
+        Some(name) if name.starts_with("axon-app-") => name.to_owned(),
+        Some(name) => format!("axon-app-{name}"),
+        None => preset_label.to_owned(),
+    }
+}
+
+fn prune_records(records: &mut Vec<PairingRecord>, now: u64) {
+    records.retain(|record| match record.consumed_at_ms {
+        Some(consumed) => now.saturating_sub(consumed) <= CONSUMED_RETENTION_MS,
+        None => record.expires_at_ms > now,
+    });
+}
+
+fn enforce_pending_limit(records: &mut Vec<PairingRecord>) {
+    let active_indices: Vec<usize> = records
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, record)| record.consumed_at_ms.is_none().then_some(idx))
+        .collect();
+    if active_indices.len() >= MAX_PENDING_PAIRINGS {
+        let drop_count = active_indices.len() - MAX_PENDING_PAIRINGS + 1;
+        let to_remove: HashSet<usize> = active_indices.into_iter().take(drop_count).collect();
+        let mut pos = 0_usize;
+        records.retain(|_| {
+            let keep = !to_remove.contains(&pos);
+            pos += 1;
+            keep
+        });
+    }
+}
+
+fn read_pairing_file(path: &Path) -> Result<Vec<PairingRecord>, GatewayPairingError> {
+    if !path.exists() {
+        return Ok(Vec::new());
+    }
+    let mut file = File::open(path)
+        .map_err(|error| GatewayPairingError::Storage(format!("{}：{error}", path.display())))?;
+    let mut text = String::new();
+    file.read_to_string(&mut text)
+        .map_err(|error| GatewayPairingError::Storage(format!("{}：{error}", path.display())))?;
+    enforce_private_permissions(path);
+    if text.trim().is_empty() {
+        return Ok(Vec::new());
+    }
+    let parsed: PairingStoreFile =
+        serde_json::from_str(&text).map_err(|_| GatewayPairingError::Malformed)?;
+    if parsed.version != PAIRING_STORE_VERSION {
+        return Err(GatewayPairingError::Malformed);
+    }
+    Ok(parsed.pairings)
+}
+
+fn write_pairing_file(path: &Path, records: &[PairingRecord]) -> Result<(), GatewayPairingError> {
+    let payload = PairingStoreFile {
+        version: PAIRING_STORE_VERSION,
+        pairings: records.to_vec(),
+    };
+    let json = serde_json::to_vec_pretty(&payload).map_err(|_| GatewayPairingError::Malformed)?;
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|error| {
+            GatewayPairingError::Storage(format!("{}：{error}", parent.display()))
+        })?;
+    }
+    let temp = path.with_extension("json.tmp");
+    write_private_file(&temp, &json)
+        .map_err(|error| GatewayPairingError::Storage(error.to_string()))?;
+    fs::rename(&temp, path)
+        .map_err(|error| GatewayPairingError::Storage(format!("{}：{error}", path.display())))?;
+    enforce_private_permissions(path);
+    Ok(())
+}
+
+/// 编码标准配对二维码载荷（`axon://pair/v1?payload=<base64url>`）。
+pub fn encode_pairing_qr_uri(
+    host_name: Option<&str>,
+    endpoints: &[String],
+    pair_token: &str,
+    expires_at_ms: u64,
+) -> Result<String, GatewayPairingError> {
+    let mut payload = json!({
+        "v": PAIRING_PAYLOAD_VERSION,
+        "endpoints": endpoints,
+        "pairToken": pair_token,
+        "expiresAtMs": expires_at_ms,
+    });
+    if let Some(name) = host_name.map(str::trim).filter(|value| !value.is_empty()) {
+        payload["name"] = serde_json::Value::String(name.to_owned());
+    }
+    let raw = serde_json::to_vec(&payload).map_err(|_| GatewayPairingError::Malformed)?;
+    Ok(format!("{PAIRING_URI_PREFIX}{}", base64_encode_url(&raw)))
+}
+
+/// 根据 `http_bind` 与调用方显式候选推导扫码使用的 HTTP 候选端点列表。
+#[must_use]
+pub fn detect_pairing_endpoints(http_bind: &str, explicit_endpoints: &[String]) -> Vec<String> {
+    let mut result = Vec::new();
+    let mut seen = HashSet::new();
+    for endpoint in explicit_endpoints {
+        let trimmed = endpoint.trim().trim_end_matches('/').to_owned();
+        if !trimmed.is_empty() && seen.insert(trimmed.clone()) {
+            result.push(trimmed);
+        }
+    }
+    if result.is_empty() {
+        let trimmed_bind = http_bind.trim();
+        let port = trimmed_bind
+            .rsplit_once(':')
+            .and_then(|(_, port)| port.parse::<u16>().ok())
+            .unwrap_or(3143);
+        let is_wildcard = trimmed_bind.starts_with("0.0.0.0:")
+            || trimmed_bind.starts_with("[::]:")
+            || trimmed_bind.starts_with("::");
+        if is_wildcard {
+            if let Some(lan_ip) = detect_primary_lan_ipv4() {
+                let lan_url = format!("http://{lan_ip}:{port}");
+                if seen.insert(lan_url.clone()) {
+                    result.push(lan_url);
+                }
+            }
+            if result.is_empty() {
+                result.push(format!("http://127.0.0.1:{port}"));
+            }
+        } else if let Ok(addr) = trimmed_bind.parse::<SocketAddr>() {
+            let formatted = match addr.ip() {
+                IpAddr::V6(ip) => format!("http://[{ip}]:{}", addr.port()),
+                IpAddr::V4(ip) => format!("http://{ip}:{}", addr.port()),
+            };
+            result.push(formatted);
+        } else if !trimmed_bind.is_empty() {
+            result.push(format!("http://{trimmed_bind}"));
+        }
+    }
+    result
+}
+
+/// 探测本机主出接口的局域网非回环 IPv4（通过 UDP `connect` 获取系统选路结果，不发真实网络包）。
+#[must_use]
+pub fn detect_primary_lan_ipv4() -> Option<Ipv4Addr> {
+    let socket = UdpSocket::bind("0.0.0.0:0").ok()?;
+    for target in ["192.0.2.1:80", "10.255.255.254:80"] {
+        if socket.connect(target).is_ok()
+            && let Ok(SocketAddr::V4(local)) = socket.local_addr()
+        {
+            let ip = *local.ip();
+            if !ip.is_loopback() && !ip.is_unspecified() && !ip.is_multicast() {
+                return Some(ip);
+            }
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+#[path = "gateway_pairing_tests.rs"]
+mod gateway_pairing_tests;

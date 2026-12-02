@@ -11,7 +11,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use axon_daemon::GatewayHttpRouteHandler;
-use axon_daemon::infrastructure::gateway_auth::GatewayKeyStore;
+use axon_daemon::infrastructure::gateway_auth::{GatewayKeyStore, GatewayPairingStore};
 
 use crate::workbench_http_adapter::{CompositeHttpAdapter, WorkbenchHttpAdapter};
 
@@ -31,6 +31,10 @@ pub(crate) struct AdapterDeps<'a> {
     pub workbench: WorkbenchHttpAdapter,
     /// 多 Key 存储；打不开时为 None，管理面整族不注册（按 404 呈现而不是 500）。
     pub key_store: Option<Arc<GatewayKeyStore>>,
+    /// 一次性配对存储；与 HTTP 网关兑换路由共用同一份。
+    pub pairing_store: Option<Arc<GatewayPairingStore>>,
+    /// 当前网关 HTTP 绑定地址，供配对推导候选端点。
+    pub http_bind: &'a str,
     /// 配置或密钥变更后的语音运行态热刷新回调。
     pub on_voice_changed: Arc<dyn Fn() + Send + Sync>,
 }
@@ -111,9 +115,11 @@ pub(crate) fn compose(deps: AdapterDeps<'_>) -> Arc<dyn GatewayHttpRouteHandler>
     ];
     // 多 Key 管理面：同样必须在工作台之前；存储缺失时整族不注册。
     if let Some(store) = deps.key_store {
-        handlers.push(Arc::new(crate::keys_http_adapter::KeysHttpAdapter::new(
-            store,
-        )));
+        let mut keys_adapter = crate::keys_http_adapter::KeysHttpAdapter::new(store);
+        if let Some(pairing) = deps.pairing_store {
+            keys_adapter = keys_adapter.with_pairing_store(pairing, deps.http_bind);
+        }
+        handlers.push(Arc::new(keys_adapter));
     }
     // 工作台最后：它对 `/api/v1` 前缀最宽，必须兜在其余各族之后。
     handlers.push(Arc::new(deps.workbench));

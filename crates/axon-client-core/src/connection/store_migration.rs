@@ -283,6 +283,18 @@ impl ClientStateDocument {
         ws_base: &str,
         credential: crate::connection::profile::CredentialSource,
     ) -> String {
+        self.upsert_cloud_profile_with_candidates(label, http_base, ws_base, Vec::new(), credential)
+    }
+
+    /// 登记带多候选端点列表的云档案，已有同主址档案时覆盖更新其候选列表与凭据。
+    pub fn upsert_cloud_profile_with_candidates(
+        &mut self,
+        label: &str,
+        http_base: &str,
+        ws_base: &str,
+        candidates: Vec<String>,
+        credential: crate::connection::profile::CredentialSource,
+    ) -> String {
         for (id, section) in &mut self.profiles {
             if let EndpointSpec::Cloud {
                 http_base: existing,
@@ -291,6 +303,8 @@ impl ClientStateDocument {
                 && existing == http_base
             {
                 section.meta.label = label.to_owned();
+                section.meta.spec =
+                    EndpointSpec::cloud_with_candidates(http_base, ws_base, candidates.clone());
                 section.meta.credential = credential;
                 return id.clone();
             }
@@ -299,7 +313,9 @@ impl ClientStateDocument {
         self.profiles.insert(
             id.clone(),
             ProfileSection {
-                meta: BackendProfile::cloud(label, http_base, ws_base, credential),
+                meta: BackendProfile::cloud_with_candidates(
+                    label, http_base, ws_base, candidates, credential,
+                ),
                 projection: ProfileProjection::default(),
             },
         );

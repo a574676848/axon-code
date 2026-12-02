@@ -8,12 +8,12 @@
 //! `subscribeId` 标识，事件帧、订阅确认与订阅级错误一律回显该标识；每条订阅
 //! 独立持有游标与投影线程，任一放慢或断开都不影响同一连接上的其它订阅。
 
-use super::gateway_kernel::{
-    GatewayAdapter, GatewayContext, GatewayEvent, GatewayEventStream, GatewayReplayReport,
-};
+#[cfg(test)]
+use super::gateway_kernel::GatewayEventStream;
+use super::gateway_kernel::{GatewayAdapter, GatewayContext, GatewayEvent, GatewayReplayReport};
+#[cfg(test)]
 use futures_util::{SinkExt, StreamExt};
-use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use serde::Serialize;
 use std::net::TcpListener;
 use std::sync::{
     Arc, Mutex,
@@ -22,22 +22,22 @@ use std::sync::{
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 use tokio::net::TcpStream;
-use tokio::sync::mpsc;
 use tokio_tungstenite::{accept_hdr_async_with_config, tungstenite};
 use tungstenite::handshake::server::{ErrorResponse, Request, Response};
 use tungstenite::http::Response as HttpResponse;
-use tungstenite::protocol::{Message, WebSocketConfig};
+use tungstenite::protocol::WebSocketConfig;
+
+#[path = "gateway_websocket_session.rs"]
+mod gateway_websocket_session;
+#[cfg(test)]
+use gateway_websocket_session::WsClientRequest;
+pub(crate) use gateway_websocket_session::{
+    GatewayWsSocket, MAX_WS_FRAME_BYTES, MAX_WS_MESSAGE_BYTES, SubscriptionEntry, Subscriptions,
+    forward_events, serve_ws_session,
+};
 
 const ADAPTER_ID: &str = "gateway-websocket";
 const WS_PATH: &str = "/gateway/v1/ws";
-/// 上行帧上限：只用来挡住失控的对端，不用来限制正常业务帧。
-///
-/// 64 KiB 会误伤正常用法（一条稍长的提交正文就能顶到上限），因此取 WebSocket 的
-/// 常规档位：单帧 16 MiB、整条消息 64 MiB。超限仍回 `message_too_large` 并保持连接。
-const MAX_FRAME_BYTES: usize = 16 * 1024 * 1024;
-const MAX_MESSAGE_BYTES: usize = 64 * 1024 * 1024;
-/// 事件队列容量。
-const EVENT_QUEUE_CAPACITY: usize = 64;
 const ACCEPT_POLL_INTERVAL: Duration = Duration::from_millis(50);
 /// 兜底帧：一条常量，不会挤掉正常事件帧。
 const EVENT_PROJECTION_FAILED_FRAME: &str = r#"{"type":"error","error":"event_projection_failed"}"#;
@@ -142,21 +142,20 @@ fn run_server(listener: TcpListener, stop: Arc<AtomicBool>, context: GatewayCont
             let connection_context = context.clone();
             let connection_stop = Arc::clone(&stop);
             tokio::spawn(async move {
-                if let Err(error) =
-                    handle_connection(stream, connection_context, connection_stop).await
-                {
-                    // 客户端只看到一句「连接被重置」：服务端必须留下对端地址与原因，
-                    // 否则分不清是进程退出、写不动还是链路被拆。安装态的 stderr 不进任何
-                    // 文件（Windows 计划任务把子进程输出交给 `Out-Host`），因此走 logger，
-                    // 日志落在 data/logs 的当日文件里。
-                    //
-                    // 对端主动走人（桌面端刷新、进程退出、端口探测）只记 debug：那是最
-                    // 常见的连接终点，按 error 记会把真正的服务端故障埋掉。
-                    let message = format!("[gateway-ws] 连接级失败 peer={peer} 原因={error}");
-                    if is_peer_disconnect(&error) {
-                        axon_logger::debug(&message);
-                    } else {
-                        axon_logger::error(&message);
+                match handle_connection(stream, connection_context, connection_stop).await {
+                    Ok(()) => {}
+                    Err(WsConnectionError::Handshake(error)) => {
+                        let message = format!("[gateway-ws] 连接级失败 peer={peer} 原因={error}");
+                        if is_peer_disconnect(&error) {
+                            axon_logger::debug(&message);
+                        } else {
+                            axon_logger::error(&message);
+                        }
+                    }
+                    Err(WsConnectionError::Session(error)) => {
+                        axon_logger::debug(&format!(
+                            "[gateway-ws] 会话结束 peer={peer} 原因={error}"
+                        ));
                     }
                 }
             });
@@ -164,11 +163,16 @@ fn run_server(listener: TcpListener, stop: Arc<AtomicBool>, context: GatewayCont
     });
 }
 
+enum WsConnectionError {
+    Handshake(tungstenite::Error),
+    Session(String),
+}
+
 async fn handle_connection(
     stream: TcpStream,
     context: GatewayContext,
     stop: Arc<AtomicBool>,
-) -> Result<(), tungstenite::Error> {
+) -> Result<(), WsConnectionError> {
     let handshake_context = context.clone();
     let callback =
         move |request: &Request, response: Response| -> Result<Response, ErrorResponse> {
@@ -187,339 +191,23 @@ async fn handle_connection(
     let config = WebSocketConfig::default()
         .read_buffer_size(8 * 1024)
         .write_buffer_size(8 * 1024)
-        .max_write_buffer_size(MAX_FRAME_BYTES)
-        .max_message_size(Some(MAX_MESSAGE_BYTES))
-        .max_frame_size(Some(MAX_FRAME_BYTES));
-    let mut socket = accept_hdr_async_with_config(stream, callback, Some(config)).await?;
-    let permit = match context.try_acquire_connection() {
-        Ok(permit) => permit,
-        Err(_) => {
-            socket
-                .send(Message::Text(error_json("gateway_busy").into()))
-                .await?;
-            let _ = socket.close(None).await;
-            return Ok(());
-        }
-    };
-    // 连接级事件队列：每条订阅的投影线程按 `subscribeId` 打标签后写入，socket 循环统一取走。
-    let (event_sender, mut event_receiver) = mpsc::channel::<TaggedEvent>(EVENT_QUEUE_CAPACITY);
-    let mut subscriptions: Subscriptions = HashMap::new();
-    loop {
-        if stop.load(Ordering::Acquire) {
-            let _ = socket.close(None).await;
-            break;
-        }
-        tokio::select! {
-            incoming = socket.next() => {
-                let Some(incoming) = incoming else { break; };
-                match incoming? {
-                    Message::Text(text) => {
-                        if text.len() > MAX_FRAME_BYTES {
-                            socket.send(Message::Text(error_json("message_too_large").into())).await?;
-                            continue;
-                        }
-                        if !handle_request(&mut socket, &context, &event_sender, &mut subscriptions, &text).await? {
-                            break;
-                        }
-                    }
-                    Message::Binary(_) => {
-                        socket.send(Message::Text(error_json("text_message_required").into())).await?;
-                    }
-                    Message::Ping(payload) => socket.send(Message::Pong(payload)).await?,
-                    Message::Pong(_) => {}
-                    Message::Close(_) => break,
-                    _ => {}
-                }
-            }
-            event = event_receiver.recv() => {
-                let Some(event) = event else { break; };
-                socket.send(Message::Text(event_json(&event).into())).await?;
-            }
-            _ = tokio::time::sleep(Duration::from_millis(100)) => {}
-        }
-    }
-    // 断开连接即按连接整体释放：丢弃订阅表会让每条订阅的生命周期哨兵一并释放，
-    // 各自的投影线程随之收口。
-    let threads = subscriptions
-        .drain()
-        .filter_map(|(_, mut entry)| entry.take_thread())
-        .collect::<Vec<_>>();
-    drop(event_sender);
-    // 先关闭接收端，投影线程才能观察到收口信号；顺序颠倒会让 `join` 永久等待。
-    drop(event_receiver);
-    drop(permit);
-    if !threads.is_empty() {
-        // 投影线程最多再等一次 100ms 轮询；放进阻塞池，避免 runtime 线程被同步 join 拖住。
-        let _ = tokio::task::spawn_blocking(move || {
-            for thread in threads {
-                let _ = thread.join();
-            }
-        })
-        .await;
-    }
-    Ok(())
-}
-
-async fn handle_request(
-    socket: &mut tokio_tungstenite::WebSocketStream<TcpStream>,
-    context: &GatewayContext,
-    event_sender: &mpsc::Sender<TaggedEvent>,
-    subscriptions: &mut Subscriptions,
-    text: &str,
-) -> Result<bool, tungstenite::Error> {
-    let request = match serde_json::from_str::<WsClientRequest>(text) {
-        Ok(request) => request,
-        Err(_) => {
-            socket
-                .send(Message::Text(error_json("invalid_json").into()))
-                .await?;
-            return Ok(true);
-        }
-    };
-    match request {
-        WsClientRequest::Submit(event) => {
-            let response = gateway_websocket_submit::submit_response(context, event).await;
-            socket.send(Message::Text(response.into())).await?;
-        }
-        WsClientRequest::Subscribe {
-            subscribe_id,
-            workspace_id,
-            interaction_id,
-            resume_cursor,
-            ..
-        } => {
-            let subscribe_id = subscribe_id.unwrap_or_default().trim().to_owned();
-            if subscribe_id.is_empty() {
-                socket
-                    .send(Message::Text(error_json("subscribe_missing_id").into()))
-                    .await?;
-                return Ok(true);
-            }
-            // 同一连接内标识重复即拒绝，但**不关闭连接**：其它订阅仍在服务。
-            // 错误帧照例回显标识，客户端才知道被拒的是哪一路。
-            if subscriptions.contains_key(&subscribe_id) {
-                socket
-                    .send(Message::Text(
-                        subscription_error_json("subscribe_duplicate_id", Some(&subscribe_id))
-                            .into(),
-                    ))
-                    .await?;
-                return Ok(true);
-            }
-            // 轮次头订阅：`session-turns:<sessionId>` 只推新轮与收口两类轻帧，
-            // 与 `interaction:` 前缀清晰分开，互不串台。
-            if let Some(turns_session_id) = gateway_websocket_turns::turns_target(&subscribe_id) {
-                return gateway_websocket_turns::handle_subscribe(
-                    context,
-                    &subscribe_id,
-                    &workspace_id,
-                    turns_session_id,
-                    event_sender,
-                    subscriptions,
-                    socket,
-                )
-                .await;
-            }
-            // 正文订阅一律以 Interaction 为目标；裸会话目标已并入轮次头，缺目标
-            // 必须回可读错误码，不能退化成空串 Interaction 再报「不存在」。
-            let interaction_id = interaction_id.unwrap_or_default();
-            if interaction_id.trim().is_empty() {
-                socket
-                    .send(Message::Text(
-                        subscription_error_json(
-                            "subscribe_missing_interaction",
-                            Some(&subscribe_id),
-                        )
-                        .into(),
-                    ))
-                    .await?;
-                return Ok(true);
-            }
-
-            // 订阅要读 durable 尾游标并分页重放，同样是同步 IO，必须离开 runtime 线程。
-            let subscription = super::gateway_kernel::GatewaySubscriptionRequest {
-                workspace_id,
-                interaction_id,
-                resume_cursor,
-            };
-            let subscribe_context = context.clone();
-            let stream = match tokio::task::spawn_blocking(move || {
-                subscribe_context.subscribe(subscription)
-            })
-            .await
-            {
-                Ok(Ok(stream)) => stream,
-                Ok(Err(error)) => {
-                    // 只回可读错误码，但后端要留下可诊断的原因：被拒的三种口径
-                    // （目标不存在 / 工作区不匹配 / 不是子代理会话）修复动作完全不同。
-                    axon_logger::warning(&format!(
-                        "[gateway-ws] 订阅被拒 id={subscribe_id} 原因={error:?}"
-                    ));
-                    socket
-                        .send(Message::Text(
-                            subscription_error_json("subscription_rejected", Some(&subscribe_id))
-                                .into(),
-                        ))
-                        .await?;
-                    return Ok(true);
-                }
-                Err(_) => {
-                    socket
-                        .send(Message::Text(
-                            subscription_error_json("subscription_rejected", Some(&subscribe_id))
-                                .into(),
-                        ))
-                        .await?;
-                    return Ok(true);
-                }
-            };
-            // 回放缺口在把流交给转发线程之前取出来：确认帧必须与这条流的建立事实同源。
-            let replay_report = stream.replay_report();
-            // 线程持一份发送端用于投递；订阅表持收口标志，条目摘除即要求线程退出。
-            let thread_sender = event_sender.clone();
-            let shutdown = Arc::new(AtomicBool::new(false));
-            let thread_shutdown = Arc::clone(&shutdown);
-            let tag = subscribe_id.clone();
-            let thread =
-                thread::spawn(move || forward_events(&tag, stream, thread_sender, thread_shutdown));
-            subscriptions.insert(
-                subscribe_id.clone(),
-                SubscriptionEntry {
-                    thread: Some(thread),
-                    shutdown,
-                },
-            );
-            let receipt = subscription_receipt(&subscribe_id, &replay_report);
-            socket
-                .send(Message::Text(receipt.to_string().into()))
-                .await?;
-        }
-        WsClientRequest::Unsubscribe { subscribe_id } => {
-            // 丢弃条目即置位该订阅的收口标志，投影线程随之退出；其余订阅不受影响。
-            // 针对不存在的标识取消订阅是幂等的：不报错、不影响其它订阅。
-            subscriptions.remove(subscribe_id.trim());
-            socket
-                .send(Message::Text(
-                    serde_json::json!({ "type": "unsubscribed", "subscribeId": subscribe_id })
-                        .to_string()
-                        .into(),
-                ))
-                .await?;
-        }
-        WsClientRequest::Ping {} => {
-            socket
-                .send(Message::Text(
-                    serde_json::json!({ "type": "pong" }).to_string().into(),
-                ))
-                .await?;
-        }
-    }
-    Ok(true)
-}
-
-/// 一条订阅在连接内的资源。
-///
-/// 投影线程空闲时阻塞在自己的事件流上，而**丢弃 `JoinHandle` 并不会停掉线程**；
-/// 又因为 tokio 有界通道的 `Sender::is_closed()` 只反映「接收端已丢弃」，
-/// 拿它当收口信号是错的（接收端一直握在 socket 循环里）。因此这里给每条订阅
-/// 一个显式的收口标志：条目一被摘除就置位，线程在下一轮询里自行退出并释放事件流。
-pub(super) struct SubscriptionEntry {
-    /// 投影线程句柄；交出一次后为空。
-    pub(super) thread: Option<JoinHandle<()>>,
-    pub(super) shutdown: Arc<AtomicBool>,
-}
-
-impl SubscriptionEntry {
-    /// 交出投影线程句柄；调用方负责 join。
-    fn take_thread(&mut self) -> Option<JoinHandle<()>> {
-        self.thread.take()
-    }
-}
-
-impl Drop for SubscriptionEntry {
-    fn drop(&mut self) {
-        // 只置位不 join：join 会让 socket 循环空等一轮 100ms 级轮询，
-        // 收口统一交给连接收尾处理。
-        self.shutdown.store(true, Ordering::Release);
-    }
-}
-
-/// 一条连接上并存的全部订阅，按 `subscribeId` 索引。
-pub(super) type Subscriptions = HashMap<String, SubscriptionEntry>;
-
-pub(super) fn forward_events(
-    subscribe_id: &str,
-    mut stream: Box<dyn GatewayEventStream>,
-    sender: mpsc::Sender<TaggedEvent>,
-    shutdown: Arc<AtomicBool>,
-) {
-    let subscribe_id = subscribe_id.to_owned();
-    loop {
-        // 收口只有一个来源：订阅表条目被摘除（取消订阅、或连接整体收尾）置位的标志。
-        // 事件流空闲时 `recv_timeout` 只返回 `Ok(None)`，永远不会给出「该退出了」的信号，
-        // 因此这里必须显式检查，否则线程会一直陪跑到进程结束。
-        if shutdown.load(Ordering::Acquire) {
-            break;
-        }
-        match stream.recv_timeout(Duration::from_millis(100)) {
-            Ok(Some(event)) => {
-                if sender
-                    .blocking_send(TaggedEvent {
-                        subscribe_id: subscribe_id.clone(),
-                        event,
-                    })
-                    .is_err()
-                {
-                    break;
-                }
-            }
-            Ok(None) => {}
-            Err(_) => break,
-        }
-    }
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(tag = "type", rename_all = "camelCase", deny_unknown_fields)]
-enum WsClientRequest {
-    Submit(WsEventRequest),
-    /// 建立一条订阅。
-    ///
-    /// `subscribeId` **必填**：客户端与 daemon 同仓同装同发，版本由 launcher 的版本
-    /// 目录统一，因此这里不保留旧形态、不做版本协商与字段别名。旧客户端缺该字段会
-    /// 收到可读的 `subscribe_missing_id`（因此声明为 `Option` 并在此显式校验，
-    /// 而不是依赖 serde 的裸报错文案），旧 daemon 会因 `deny_unknown_fields` 明确
-    /// 拒绝新帧：两者都以可见的协议错误暴露，不会静默降级成单订阅。
-    ///
-    /// 帧字段与 `Submit` 内层信封同为 camelCase：枚举级 `rename_all` 只作用于
-    /// 变体标签，结构体变体的字段必须单独声明，否则同一协议两套命名并存。
-    #[serde(rename_all = "camelCase")]
-    Subscribe {
-        /// 单连接内唯一的订阅标识，由客户端生成（建议用目标的稳定串）。
-        #[serde(default)]
-        subscribe_id: Option<String>,
-        workspace_id: String,
-        /// 目标 Interaction；正文订阅必填。
-        #[serde(default)]
-        interaction_id: Option<String>,
-        resume_cursor: Option<String>,
-    },
-    /// 取消一条订阅；只影响该标识对应的那一路。
-    #[serde(rename_all = "camelCase")]
-    Unsubscribe {
-        subscribe_id: String,
-    },
-    Ping {},
+        .max_write_buffer_size(MAX_WS_FRAME_BYTES)
+        .max_message_size(Some(MAX_WS_MESSAGE_BYTES))
+        .max_frame_size(Some(MAX_WS_FRAME_BYTES));
+    let socket = accept_hdr_async_with_config(stream, callback, Some(config))
+        .await
+        .map_err(WsConnectionError::Handshake)?;
+    serve_ws_session(GatewayWsSocket::Tungstenite(socket), context, stop)
+        .await
+        .map_err(WsConnectionError::Session)
 }
 
 #[path = "gateway_websocket_event.rs"]
 mod gateway_websocket_event;
-use super::gateway_websocket_turns;
-use gateway_websocket_event::*;
 #[path = "gateway_websocket_frames.rs"]
 mod gateway_websocket_frames;
 use gateway_websocket_frames::*;
-pub(super) use gateway_websocket_frames::{TaggedEvent, subscription_error_json};
+pub(crate) use gateway_websocket_frames::{TaggedEvent, subscription_error_json};
 #[path = "gateway_websocket_peer.rs"]
 mod gateway_websocket_peer;
 #[path = "gateway_websocket_submit.rs"]

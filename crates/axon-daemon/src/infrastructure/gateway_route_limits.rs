@@ -70,6 +70,7 @@ const ROUTE_LIMITS: &[RouteLimit] = &[
     route("PUT", "/api/v1/documents/agents", DOCUMENT_BODY_LIMIT),
     route("POST", "/api/v1/attachments", ATTACHMENT_BODY_LIMIT),
     route("POST", "/api/v1/keys", KEY_BODY_LIMIT),
+    route("POST", "/api/v1/keys/pair", KEY_BODY_LIMIT),
     route("GET", "/api/v1/keys", NO_BODY_LIMIT),
     route("DELETE", "/api/v1/keys/{id}", NO_BODY_LIMIT),
     // 会话级固定接口：快照是纯读，收口只带一个交互标识。

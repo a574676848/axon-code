@@ -24,6 +24,9 @@ pub mod endpoint;
 /// 健康结论与「探活到档位」的唯一映射。
 mod health;
 pub mod keys;
+pub mod mdns;
+pub mod multi_probe;
+pub mod pairing;
 pub mod probe;
 pub mod profile;
 pub mod secret_store;

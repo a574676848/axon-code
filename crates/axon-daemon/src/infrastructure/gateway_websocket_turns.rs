@@ -7,17 +7,14 @@
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
-use futures_util::SinkExt;
-use tokio::net::TcpStream;
 use tokio::sync::mpsc;
-use tokio_tungstenite::WebSocketStream;
-use tokio_tungstenite::tungstenite::Error as WsError;
-use tokio_tungstenite::tungstenite::protocol::Message;
 
 use super::gateway_kernel::{GatewayContext, GatewaySessionTurnsRequest};
 use super::gateway_session_turns_stream::session_turns_target;
-use super::gateway_websocket::{SubscriptionEntry, Subscriptions, forward_events};
-use super::gateway_websocket::{TaggedEvent, subscription_error_json};
+use super::gateway_websocket::{
+    GatewayWsSocket, SubscriptionEntry, Subscriptions, TaggedEvent, forward_events,
+    subscription_error_json,
+};
 
 /// 命中轮次头前缀时返回目标会话标识；其它订阅前缀一律不命中。
 pub(super) fn turns_target(subscribe_id: &str) -> Option<&str> {
@@ -34,8 +31,8 @@ pub(super) async fn handle_subscribe(
     session_id: &str,
     event_sender: &mpsc::Sender<TaggedEvent>,
     subscriptions: &mut Subscriptions,
-    socket: &mut WebSocketStream<TcpStream>,
-) -> Result<bool, WsError> {
+    socket: &mut GatewayWsSocket,
+) -> Result<bool, String> {
     let request = GatewaySessionTurnsRequest {
         workspace_id: workspace_id.to_owned(),
         session_id: session_id.to_owned(),
@@ -52,16 +49,18 @@ pub(super) async fn handle_subscribe(
                 "[gateway-ws] 轮次头订阅被拒 id={subscribe_id} 原因={error:?}"
             ));
             socket
-                .send(Message::Text(
-                    subscription_error_json("subscription_rejected", Some(subscribe_id)).into(),
+                .send_text(subscription_error_json(
+                    "subscription_rejected",
+                    Some(subscribe_id),
                 ))
                 .await?;
             return Ok(true);
         }
         Err(_) => {
             socket
-                .send(Message::Text(
-                    subscription_error_json("subscription_rejected", Some(subscribe_id)).into(),
+                .send_text(subscription_error_json(
+                    "subscription_rejected",
+                    Some(subscribe_id),
                 ))
                 .await?;
             return Ok(true);
@@ -86,8 +85,6 @@ pub(super) async fn handle_subscribe(
     if let Some(baseline) = baseline {
         receipt["baseline"] = baseline;
     }
-    socket
-        .send(Message::Text(receipt.to_string().into()))
-        .await?;
+    socket.send_text(receipt.to_string()).await?;
     Ok(true)
 }

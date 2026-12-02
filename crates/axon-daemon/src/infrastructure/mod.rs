@@ -7,6 +7,7 @@ pub mod gateway_debounce;
 pub mod gateway_http;
 pub mod gateway_http_handler;
 pub mod gateway_kernel;
+pub mod gateway_mdns;
 pub mod gateway_replay;
 pub mod gateway_session_turns_stream;
 pub mod gateway_websocket;

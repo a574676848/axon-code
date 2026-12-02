@@ -35,7 +35,7 @@ pub(super) fn resolve_store_path(runtime_root: &Path, configured_path: &str) -> 
 }
 
 /// 现在的时间（毫秒）；系统时间早于纪元时按 0 处理。
-pub(super) fn now_ms() -> u64 {
+pub(in crate::infrastructure::gateway_auth) fn now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|elapsed| u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX))
@@ -62,7 +62,7 @@ pub(super) fn fingerprint(id: &str, hash_text: &str) -> String {
 ///
 /// 只实现本项目需要的固定 PRF，不做通用化：`hmac` 与 `sha2` 是唯一新增依赖，SHA-256 由
 /// 库实现，本函数只负责 PBKDF2 的块编号、迭代链与多块输出。
-pub(super) fn pbkdf2_hmac_sha256(
+pub(in crate::infrastructure::gateway_auth) fn pbkdf2_hmac_sha256(
     password: &[u8],
     salt: &[u8],
     iterations: u32,
@@ -99,12 +99,12 @@ pub(super) fn pbkdf2_hmac_sha256(
 }
 
 /// 标准 base64 编码（带填充）。
-pub(super) fn base64_encode(bytes: &[u8]) -> String {
+pub(in crate::infrastructure::gateway_auth) fn base64_encode(bytes: &[u8]) -> String {
     encode_base64(bytes, BASE64_ALPHABET, true)
 }
 
 /// URL 安全 base64 编码（不带填充）。
-pub(super) fn base64_encode_url(bytes: &[u8]) -> String {
+pub(in crate::infrastructure::gateway_auth) fn base64_encode_url(bytes: &[u8]) -> String {
     encode_base64(bytes, BASE64_URL_ALPHABET, false)
 }
 
@@ -136,7 +136,7 @@ fn encode_base64(bytes: &[u8], alphabet: &[u8; 64], padded: bool) -> String {
 }
 
 /// base64 解码；同时接受标准与 URL 安全字母表，忽略填充，遇到非法字符返回 `None`。
-pub(super) fn base64_decode(text: &str) -> Option<Vec<u8>> {
+pub(in crate::infrastructure::gateway_auth) fn base64_decode(text: &str) -> Option<Vec<u8>> {
     let mut accumulator: u32 = 0;
     let mut bits: u32 = 0;
     let mut bytes = Vec::with_capacity(text.len() * 3 / 4 + 3);
@@ -169,7 +169,10 @@ fn base64_value(byte: u8) -> Option<u8> {
 
 /// 以 0600 创建（或截断）文件并写入。
 #[cfg(unix)]
-pub(super) fn write_private_file(path: &Path, bytes: &[u8]) -> Result<(), GatewayKeyError> {
+pub(in crate::infrastructure::gateway_auth) fn write_private_file(
+    path: &Path,
+    bytes: &[u8],
+) -> Result<(), GatewayKeyError> {
     use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
     let mut file = OpenOptions::new()
         .create(true)
@@ -200,7 +203,10 @@ pub(super) fn open_append_private(path: &Path) -> std::io::Result<File> {
 /// Windows 没有 `std` 层的 0600 等价位：ACL 设置不在 `std` 能力面内，这里如实退化为
 /// 默认权限，差异在交付说明里登记，不写成「已等价保护」。
 #[cfg(not(unix))]
-pub(super) fn write_private_file(path: &Path, bytes: &[u8]) -> Result<(), GatewayKeyError> {
+pub(in crate::infrastructure::gateway_auth) fn write_private_file(
+    path: &Path,
+    bytes: &[u8],
+) -> Result<(), GatewayKeyError> {
     let mut file = OpenOptions::new()
         .create(true)
         .truncate(true)
@@ -222,7 +228,7 @@ pub(super) fn open_append_private(path: &Path) -> std::io::Result<File> {
 
 /// 已有文件的实际权限若不是 0600 就收紧；失败不影响读盘。
 #[cfg(unix)]
-pub(super) fn enforce_private_permissions(path: &Path) {
+pub(in crate::infrastructure::gateway_auth) fn enforce_private_permissions(path: &Path) {
     use std::os::unix::fs::PermissionsExt as _;
     let Ok(metadata) = std::fs::metadata(path) else {
         return;
@@ -234,4 +240,4 @@ pub(super) fn enforce_private_permissions(path: &Path) {
 
 /// 非 Unix 平台没有等价权限位，不做任何动作。
 #[cfg(not(unix))]
-pub(super) fn enforce_private_permissions(_path: &Path) {}
+pub(in crate::infrastructure::gateway_auth) fn enforce_private_permissions(_path: &Path) {}

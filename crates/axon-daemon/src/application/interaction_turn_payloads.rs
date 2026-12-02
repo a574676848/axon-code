@@ -398,4 +398,25 @@ mod tests {
             "语音委派虽然带 external: 来源，也不得误标为 webhook"
         );
     }
+
+    #[test]
+    fn app_client_origin_works_for_fresh_and_cross_client_desktop_resume_turns() {
+        let mut fresh = interaction(None);
+        fresh.source = InteractionSource::new("app", "app-msg-1")
+            .and_then(|source| source.with_client("app"))
+            .expect("合法 app 来源");
+        let fresh_ctx = interaction_transport_context(&fresh);
+        assert_eq!(fresh_ctx["channel"], serde_json::json!("app"));
+        assert_eq!(fresh_ctx["originChannel"], serde_json::json!("app"));
+        assert!(fresh_ctx.get("userAgentChannel").is_none());
+
+        let mut resumed = interaction(None);
+        resumed.source = InteractionSource::new("desktop", "app-msg-2")
+            .and_then(|source| source.with_client("app"))
+            .expect("合法跨端续聊来源");
+        let resumed_ctx = interaction_transport_context(&resumed);
+        assert_eq!(resumed_ctx["channel"], serde_json::json!("desktop"));
+        assert_eq!(resumed_ctx["originChannel"], serde_json::json!("app"));
+        assert!(resumed_ctx.get("userAgentChannel").is_none());
+    }
 }

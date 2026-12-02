@@ -68,10 +68,11 @@ axon daemon health      读取当前健康快照
 
 | 配置项 | 默认值 | 说明 |
 | --- | --- | --- |
-| `remote.gateway.http_bind` | `127.0.0.1:3143` | HTTP 与外部事件入口 |
-| `remote.gateway.websocket_bind` | `127.0.0.1:3144` | 事件流订阅 |
+| `remote.gateway.http_bind` | `127.0.0.1:3143` | HTTP、外部事件、`POST /gateway/v1/pair/redeem` 扫码兑换与同口 `/gateway/v1/ws` 入口 |
+| `remote.gateway.websocket_bind` | `127.0.0.1:3144` | 独立兼容事件流监听；留空或与 `http_bind` 相同时跳过独立绑定 |
+| `remote.gateway.mdns_enabled` | `false` | 局域网 `_axon._tcp.local.` mDNS 服务发现广播 |
 
-需要跨网段投递时，把 HTTP 入口改为 `0.0.0.0:3143` 并在主机防火墙放行该端口；事件流同理改 `websocket_bind` 并放行 3144。端口一旦暴露到网络上，token 就是唯一门槛，务必使用高强度随机值。是否启用 TLS、对外开放到哪一层，由部署方的网络策略决定。
+需要跨网段投递时，把 HTTP 入口改为 `0.0.0.0:3143` 并在主机防火墙放行该端口；若 `websocket_bind` 与 `http_bind` 相同或留空，客户端通过同一端口即可同时建立 HTTP 与 `/gateway/v1/ws` WebSocket 连接，`/api/v1/system/status` 的 `webSocketPort` 也会自动指向该端口。开启 `remote.gateway.mdns_enabled` 时若 5353 多播端口被占用，Daemon 会记录告警并局部停用广播，不会阻塞启动。端口一旦暴露到网络上，token 与签发的 Key 就是唯一门槛，务必使用高强度随机值。是否启用 TLS、对外开放到哪一层，由部署方的网络策略决定。
 
 桌面端只需要填一个 HTTP 地址：它先用该地址询问服务信息，再从状态接口拿到事件流端口，因此两个协议面绑在不同端口时客户端不需要额外配置。
 

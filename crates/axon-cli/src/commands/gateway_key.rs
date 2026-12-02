@@ -10,8 +10,12 @@
 use super::*;
 use std::{fmt::Write as _, sync::Arc};
 
+#[path = "gateway_pair.rs"]
+mod gateway_pair;
+
 use axon_daemon::infrastructure::gateway_auth::{GatewayKeyStore, KeySummary};
 use chrono::TimeZone as _;
+pub use gateway_pair::GatewayPairCommand;
 use unicode_width::UnicodeWidthStr;
 
 /// `axon gateway` 顶层参数。
@@ -27,6 +31,8 @@ pub struct GatewayCommand {
 pub enum GatewaySubcommand {
     /// 管理 Gateway 多 Key。
     Key(GatewayKeyCommand),
+    /// 生成移动端一次性扫码配对二维码。
+    Pair(GatewayPairCommand),
 }
 
 /// `axon gateway key` 参数。
@@ -83,19 +89,20 @@ pub(crate) fn run_gateway(
     format: OutputFormat,
     config_path: Option<&Path>,
 ) -> CliRunResult {
-    let Some(GatewaySubcommand::Key(key)) = &command.command else {
-        return cli_error("请指定子命令：axon gateway key <create|list|revoke>");
-    };
-    match &key.command {
-        GatewayKeySubcommand::Create(command) => {
-            run_key_create(command.format.unwrap_or(format), config_path, command)
-        }
-        GatewayKeySubcommand::List(command) => {
-            run_key_list(command.format.unwrap_or(format), config_path)
-        }
-        GatewayKeySubcommand::Revoke(command) => {
-            run_key_revoke(command.format.unwrap_or(format), config_path, command)
-        }
+    match &command.command {
+        Some(GatewaySubcommand::Key(key)) => match &key.command {
+            GatewayKeySubcommand::Create(command) => {
+                run_key_create(command.format.unwrap_or(format), config_path, command)
+            }
+            GatewayKeySubcommand::List(command) => {
+                run_key_list(command.format.unwrap_or(format), config_path)
+            }
+            GatewayKeySubcommand::Revoke(command) => {
+                run_key_revoke(command.format.unwrap_or(format), config_path, command)
+            }
+        },
+        Some(GatewaySubcommand::Pair(pair)) => gateway_pair::run_pair(format, config_path, pair),
+        None => cli_error("请指定子命令：axon gateway <key|pair>"),
     }
 }
 

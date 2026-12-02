@@ -74,8 +74,11 @@ axon mcp logout <server-id>           # 清除本地 token 与待完成会话
 | `memory.embedding.enabled` | 是否启用长期记忆 embedding 检索 |
 | `memory.embedding.model` | Memory 嵌入向量模型，引用顶层 model catalog 的 name 或 id |
 | `remote.gateway.api_token_env` | Gateway API token 的环境变量名 |
-| `remote.gateway.http_bind` | Gateway HTTP 面监听地址 |
-| `remote.gateway.websocket_bind` | Gateway WebSocket 面监听地址 |
+| `remote.gateway.http_bind` | Gateway HTTP 面监听地址（同时承载 `/gateway/v1/ws`） |
+| `remote.gateway.websocket_bind` | Gateway 独立 WebSocket 监听地址（为空或与 `http_bind` 同址时复用 HTTP 单端口） |
+| `remote.gateway.auth_keys` | Gateway 多 Key 存储文件路径（空串表示运行时根下 `data/gateway/auth-keys.json`） |
+| `remote.gateway.legacy_token_enabled` | 是否保留全局 token 访问业务路由；关闭后只有签发的 Key 生效 |
+| `remote.gateway.mdns_enabled` | 是否在局域网广播 `_axon._tcp.local.` mDNS 服务发现（默认 `false`） |
 
 ### 语音
 

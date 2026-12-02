@@ -287,6 +287,10 @@ fn question_event_registration(
 }
 
 #[cfg(test)]
+#[path = "run_app_channel_e2e_tests.rs"]
+mod run_app_channel_e2e_tests;
+
+#[cfg(test)]
 mod tests {
     use super::client_channel_of;
     use axon_client_identity::ClientChannel;
@@ -296,6 +300,9 @@ mod tests {
         // 车道是 desktop，这一轮由 CLI 续聊：User-Agent 必须跟着续聊那一端走。
         let context = serde_json::json!({"channel": "desktop", "originChannel": "cli"});
         assert_eq!(client_channel_of(Some(&context)), ClientChannel::Cli);
+        // 车道是 desktop，这一轮由移动端 App 续聊：User-Agent 必须跟着换成 axon-app。
+        let app_context = serde_json::json!({"channel": "desktop", "originChannel": "app"});
+        assert_eq!(client_channel_of(Some(&app_context)), ClientChannel::App);
     }
 
     #[test]
@@ -306,6 +313,7 @@ mod tests {
             ("goal", ClientChannel::Goal),
             ("tui", ClientChannel::Tui),
             ("desktop", ClientChannel::Desktop),
+            ("app", ClientChannel::App),
             ("cli", ClientChannel::Cli),
         ] {
             let context = serde_json::json!({"channel": "desktop", "originChannel": token});

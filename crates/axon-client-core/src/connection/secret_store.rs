@@ -99,6 +99,15 @@ impl PendingCredential {
     pub fn persist(&self, key_id: &str) -> Result<(), String> {
         store(key_id, &self.secret)
     }
+
+    /// 把明文交给指定的凭据存储端口；用于可隔离测试与自定义凭据后端。
+    ///
+    /// # Errors
+    ///
+    /// 凭据库不可用或写入失败。
+    pub fn persist_with(&self, port: &dyn SecretStorePort, key_id: &str) -> Result<(), String> {
+        port.store(key_id, &self.secret)
+    }
 }
 
 impl fmt::Debug for PendingCredential {

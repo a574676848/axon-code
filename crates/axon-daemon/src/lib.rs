@@ -44,6 +44,7 @@ pub use infrastructure::gateway_kernel::{
     GatewayEgress, GatewayEvent, GatewayEventStream, GatewayIngress, GatewayKernel,
     GatewayKernelError, GatewayLifecycle, GatewayMailbox, GatewaySubscriptionRequest,
 };
+pub use infrastructure::gateway_mdns::{MdnsAdvertisement, MdnsGatewayAdapter};
 pub use infrastructure::gateway_websocket::WebSocketGatewayAdapter;
 pub use infrastructure::log_sink::LogSink;
 pub use model::{DaemonHostStatus, UpgradeAdmission};

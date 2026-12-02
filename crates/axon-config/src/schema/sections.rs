@@ -79,6 +79,8 @@ pub struct RemoteGatewayConfig {
     pub auth_keys: String,
     /// 是否保留启动时那把全局 token 的旧通道。
     pub legacy_token_enabled: bool,
+    /// 是否在局域网广播 mDNS 服务发现（`_axon._tcp.local.`）。
+    pub mdns_enabled: bool,
 }
 
 impl Default for RemoteGatewayConfig {
@@ -89,6 +91,7 @@ impl Default for RemoteGatewayConfig {
             websocket_bind: DEFAULT_GATEWAY_WEBSOCKET_BIND.to_owned(),
             auth_keys: String::new(),
             legacy_token_enabled: true,
+            mdns_enabled: false,
         }
     }
 }

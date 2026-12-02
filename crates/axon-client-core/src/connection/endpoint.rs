@@ -114,7 +114,9 @@ pub fn fallback_endpoints() -> ResolvedEndpoints {
 pub fn resolve(spec: &EndpointSpec) -> ResolvedEndpoints {
     match spec {
         EndpointSpec::Local => local_endpoints(),
-        EndpointSpec::Cloud { http_base, ws_base } => ResolvedEndpoints {
+        EndpointSpec::Cloud {
+            http_base, ws_base, ..
+        } => ResolvedEndpoints {
             http_base: http_base.clone(),
             ws_base: ws_base.clone(),
         },

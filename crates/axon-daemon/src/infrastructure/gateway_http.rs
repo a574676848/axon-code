@@ -73,10 +73,12 @@ pub use voice_tts_dashscope::DashscopeTtsConfig;
 pub use voice_tts_volc::VolcTtsConfig;
 
 use super::event_scripts::EventProviderRegistry;
+use super::gateway_auth::{GatewayPairingError, GatewayPairingStore};
 use super::gateway_kernel::{GatewayAdapter, GatewayContext};
 use super::log_sink::LogSink;
 use std::collections::HashSet;
 use std::net::{SocketAddr, TcpListener};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
@@ -156,6 +158,10 @@ pub(super) struct GatewayHttpState {
     pub(super) voice_session_control: Option<Arc<dyn VoiceSessionControl>>,
     /// 当前持有活跃语音连接的工作区锁集合（同工作区同一时刻只允许一路语音）。
     pub(super) active_voice_workspaces: Arc<Mutex<HashSet<String>>>,
+    /// 同口挂载 WebSocket 会话共享的停机标志。
+    pub(super) stop: Arc<AtomicBool>,
+    /// 一次性扫码配对存储；未装配时 `/gateway/v1/pair/redeem` 返回 503。
+    pub(super) pairing_store: Option<Arc<GatewayPairingStore>>,
     /// 测试注入的宿主传输工厂；生产恒为 `None`。
     #[cfg(test)]
     pub(super) voice_host: Option<gateway_voice_worker::HostLauncher>,
@@ -193,6 +199,8 @@ pub struct HttpGatewayAdapter {
     local_addr: Mutex<Option<SocketAddr>>,
     route_handler: Option<Arc<dyn GatewayHttpRouteHandler>>,
     log_sink: Option<Arc<dyn LogSink>>,
+    stop: Arc<AtomicBool>,
+    pairing_store: Option<Arc<GatewayPairingStore>>,
     voice_timeouts: gateway_voice::VoiceTimeouts,
     voice_runtime: gateway_voice_provider::VoiceRuntimeHandle,
     voice_front_brain: Option<Arc<dyn VoiceFrontBrain>>,
@@ -225,6 +233,8 @@ impl HttpGatewayAdapter {
             local_addr: Mutex::new(None),
             route_handler: None,
             log_sink: None,
+            stop: Arc::new(AtomicBool::new(false)),
+            pairing_store: None,
             voice_timeouts: gateway_voice::VoiceTimeouts::production(),
             voice_runtime: gateway_voice_provider::VoiceRuntimeHandle::default(),
             voice_front_brain: None,
@@ -245,6 +255,13 @@ impl HttpGatewayAdapter {
     #[must_use]
     pub fn with_log_sink(mut self, sink: Arc<dyn LogSink>) -> Self {
         self.log_sink = Some(sink);
+        self
+    }
+
+    /// 注入共享的一次性扫码配对存储。
+    #[must_use]
+    pub fn with_pairing_store(mut self, store: Arc<GatewayPairingStore>) -> Self {
+        self.pairing_store = Some(store);
         self
     }
 
@@ -305,6 +322,7 @@ impl HttpGatewayAdapter {
 
     /// 发出停机信号：`drain` 与 `stop` 共用，重复发出是幂等的。
     fn signal_stop(&self) {
+        self.stop.store(true, Ordering::Release);
         let guard = self
             .shutdown
             .lock()
@@ -321,6 +339,7 @@ impl GatewayAdapter for HttpGatewayAdapter {
     }
 
     fn start(&self, context: GatewayContext) -> Result<(), String> {
+        self.stop.store(false, Ordering::Release);
         let listener = TcpListener::bind(&self.bind_addr)
             .map_err(|error| format!("HTTP Gateway 监听 {} 失败：{error}", self.bind_addr))?;
         listener
@@ -354,6 +373,8 @@ impl GatewayAdapter for HttpGatewayAdapter {
             voice_front_brain: self.voice_front_brain.clone(),
             voice_session_control: self.voice_session_control.clone(),
             active_voice_workspaces: Arc::new(Mutex::new(HashSet::new())),
+            stop: Arc::clone(&self.stop),
+            pairing_store: self.pairing_store.clone(),
             #[cfg(test)]
             voice_host: self.voice_host.clone(),
         });
@@ -439,6 +460,9 @@ async fn wait_for_shutdown(mut shutdown: watch::Receiver<bool>) {
 #[cfg(test)]
 #[path = "gateway_http_tests.rs"]
 mod gateway_http_tests;
+#[cfg(test)]
+#[path = "gateway_http_ws_tests.rs"]
+mod gateway_http_ws_tests;
 #[cfg(test)]
 #[path = "gateway_voice_closed_loop_tests.rs"]
 mod gateway_voice_closed_loop_tests;

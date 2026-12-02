@@ -33,8 +33,10 @@ telemetry_persistence_enabled = false
 api_token_env = "AXON_GATEWAY_API_TOKEN"
 # HTTP Webhook 监听地址；可选值：有效的 IP:端口；默认值："127.0.0.1:3143"。
 http_bind = "127.0.0.1:3143"
-# 通用 WebSocket 监听地址；可选值：有效的 IP:端口；默认值："127.0.0.1:3144"。
+# 通用 WebSocket 监听地址；留空或与 http_bind 相同时复用单端口 /gateway/v1/ws；默认值："127.0.0.1:3144"。
 websocket_bind = "127.0.0.1:3144"
+# 是否在局域网广播 _axon._tcp.local. mDNS 服务发现；可选值：true、false；默认值：false。
+mdns_enabled = false
 
 [memory.embedding]
 # 是否启用 Memory embedding 检索；可选值：true、false；默认值：false。

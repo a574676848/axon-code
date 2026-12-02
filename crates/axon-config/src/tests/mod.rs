@@ -118,6 +118,7 @@ fn config_key_registry_exposes_editability() {
         "remote.gateway.websocket_bind",
         "remote.gateway.auth_keys",
         "remote.gateway.legacy_token_enabled",
+        "remote.gateway.mdns_enabled",
     ];
 
     for key in editable_keys {

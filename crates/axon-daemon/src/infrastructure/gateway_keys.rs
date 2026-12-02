@@ -15,7 +15,7 @@
 //! （ACL 不在 `std` 能力面内），该平台的差异在注释与交付说明里如实登记，不做假装。
 
 #[path = "gateway_keys_primitives.rs"]
-mod gateway_keys_primitives;
+pub(super) mod gateway_keys_primitives;
 
 use std::fs::{self, File};
 use std::io::{Read, Write};
@@ -42,11 +42,11 @@ pub const KEY_HASH_ITERATIONS: u32 = 200_000;
 /// 可信迭代次数的上界：防止被篡改的存储文件把一次鉴权拖成 CPU 事故。
 const MAX_TRUSTED_ITERATIONS: u32 = 10_000_000;
 /// 每把 Key 独立盐的字节数。
-const SALT_BYTES: usize = 16;
+pub(super) const SALT_BYTES: usize = 16;
 /// 明文秘密部分的字节数。
-const SECRET_BYTES: usize = 32;
+pub(super) const SECRET_BYTES: usize = 32;
 /// 摘要输出字节数。
-const HASH_BYTES: usize = 32;
+pub(super) const HASH_BYTES: usize = 32;
 /// 明文前缀；后面依次是 Key 的 `id` 与秘密部分，用下划线分隔。
 const PLAINTEXT_PREFIX: &str = "axon_key_";
 /// 指纹长度（十六进制字符数）。
@@ -57,6 +57,8 @@ const LAST_USED_FLUSH_INTERVAL_MS: u64 = 60_000;
 const AUDIT_SOURCE_CLI: &str = "cli";
 /// 审计日志里超管的身份名。
 const AUDIT_ACTOR_SUPER_ADMIN: &str = "superadmin";
+/// 可信迭代次数的上界：防止被篡改的存储文件把一次鉴权拖成 CPU 事故。
+pub(super) const MAX_PAIRING_ITERATIONS: u32 = MAX_TRUSTED_ITERATIONS;
 
 /// 多 Key 存储错误。
 ///

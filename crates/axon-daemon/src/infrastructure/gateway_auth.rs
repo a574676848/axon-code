@@ -11,6 +11,8 @@
 
 #[path = "gateway_keys.rs"]
 mod gateway_keys;
+#[path = "gateway_pairing.rs"]
+mod gateway_pairing;
 
 use std::env;
 use std::sync::Arc;
@@ -18,6 +20,11 @@ use std::sync::Arc;
 pub use gateway_keys::{
     DEFAULT_KEY_STORE_RELATIVE_PATH, GatewayKeyError, GatewayKeyStore, IssuedKey, KEY_HASH_ALGO,
     KEY_HASH_ITERATIONS, KeyIdentity, KeyOrigin, KeySummary,
+};
+pub use gateway_pairing::{
+    DEFAULT_PAIRING_STORE_RELATIVE_PATH, DEFAULT_PAIRING_TTL_SECS, GatewayPairingError,
+    GatewayPairingStore, IssuedPairingSession, PAIRING_URI_PREFIX, PLAINTEXT_PAIR_PREFIX,
+    detect_pairing_endpoints, detect_primary_lan_ipv4, encode_pairing_qr_uri,
 };
 
 const BEARER_PREFIX: &str = "Bearer ";

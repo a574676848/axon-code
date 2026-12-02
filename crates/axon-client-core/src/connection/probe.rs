@@ -39,14 +39,14 @@ impl Deadline {
     }
 
     /// 剩余预算；已耗尽返回 `None`。
-    fn remaining(&self) -> Option<Duration> {
+    pub(crate) fn remaining(&self) -> Option<Duration> {
         let now = Instant::now();
         (self.at > now).then(|| self.at - now)
     }
 }
 
 /// 预算耗尽时的统一失败结论。
-fn budget_exhausted() -> ProbeFailure {
+pub(crate) fn budget_exhausted() -> ProbeFailure {
     ProbeFailure::Unreachable("探活预算已用尽，请求未能在上限内发出".to_owned())
 }
 
@@ -160,11 +160,27 @@ impl ProbeOutcome {
     }
 }
 
-/// 对当前生效档案发起一次探活。
+/// 对当前生效档案发起一次探活（若云档案配置了多候选且主地址不可达则自动回退）。
 #[must_use]
 pub fn probe() -> ProbeOutcome {
-    let base = endpoint::http_base();
     let token = endpoint::api_token();
+    if let Some(entry) = crate::connection::runtime().active() {
+        let candidates = entry.profile.spec.candidate_http_bases();
+        if candidates.len() > 1 {
+            let outcome = super::multi_probe::probe_candidates_within(
+                &candidates,
+                token.as_deref(),
+                Deadline::after(endpoint::PROBE_TIMEOUT),
+            );
+            if let Some(winner) = outcome.winner {
+                return ProbeOutcome::Ready(winner.ready);
+            }
+            if let Some(failure) = outcome.failure {
+                return ProbeOutcome::Failed(failure);
+            }
+        }
+    }
+    let base = endpoint::http_base();
     probe_base_with_token(&base, token.as_deref())
 }
 
@@ -338,7 +354,7 @@ fn fetch_status(base: &str, token: Option<&str>, deadline: Deadline) -> Option<S
 }
 
 /// 把传输层错误分成「证书有问题」与「连不上」。
-fn classify_transport_failure(error: &ureq::Error) -> ProbeFailure {
+pub(crate) fn classify_transport_failure(error: &ureq::Error) -> ProbeFailure {
     match error {
         ureq::Error::Tls(reason) => ProbeFailure::CertificateInvalid((*reason).to_owned()),
         ureq::Error::TlsRequired => {

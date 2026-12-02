@@ -145,16 +145,16 @@ impl SystemHttpAdapter {
             &self.config_path,
             &["remote.gateway.http_bind", "remote.gateway.websocket_bind"],
         );
-        (
-            values
-                .first()
-                .and_then(Clone::clone)
-                .and_then(|bind| bind_port(&bind)),
-            values
-                .get(1)
-                .and_then(Clone::clone)
-                .and_then(|bind| bind_port(&bind)),
-        )
+        let http_port = values
+            .first()
+            .and_then(Clone::clone)
+            .and_then(|bind| bind_port(&bind));
+        let web_socket_port = values
+            .get(1)
+            .and_then(Clone::clone)
+            .and_then(|bind| bind_port(&bind))
+            .or(http_port);
+        (http_port, web_socket_port)
     }
 
     /// 守护进程租约读数。

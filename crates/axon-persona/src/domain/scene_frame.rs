@@ -12,6 +12,8 @@ use crate::{constants::INCIDENT_FAILURE_STREAK, domain::persona_state::PersonaSt
 pub enum Channel {
     /// 桌面端。
     Desktop,
+    /// 移动端 App。
+    App,
     /// 终端 TUI。
     Tui,
     /// 一次性 CLI 调用。
@@ -27,6 +29,7 @@ impl Channel {
     pub fn parse(token: &str) -> Self {
         match token.trim().to_ascii_lowercase().as_str() {
             "desktop" => Self::Desktop,
+            "app" => Self::App,
             "tui" => Self::Tui,
             "cli" => Self::Cli,
             _ => Self::Other,
@@ -38,6 +41,7 @@ impl Channel {
     pub const fn as_token(self) -> &'static str {
         match self {
             Self::Desktop => "desktop",
+            Self::App => "app",
             Self::Tui => "tui",
             Self::Cli => "cli",
             Self::Other => "other",
@@ -273,10 +277,17 @@ mod tests {
 
     #[test]
     fn channel_tokens_round_trip_and_unknown_falls_to_other() {
-        for channel in [Channel::Desktop, Channel::Tui, Channel::Cli, Channel::Other] {
+        for channel in [
+            Channel::Desktop,
+            Channel::App,
+            Channel::Tui,
+            Channel::Cli,
+            Channel::Other,
+        ] {
             assert_eq!(Channel::parse(channel.as_token()), channel);
         }
         assert_eq!(Channel::parse("CLI"), Channel::Cli);
+        assert_eq!(Channel::parse("APP"), Channel::App);
         assert_eq!(Channel::parse("web"), Channel::Other);
     }
 }
