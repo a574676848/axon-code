@@ -686,3 +686,4 @@ export const desktopSetComposerReasoningEffort = (
 ): Promise<DesktopPreferences> => call('desktop_set_composer_reasoning_effort', { effort });
 
 export * from './ipcService';
+export * from './ipcTunnel';

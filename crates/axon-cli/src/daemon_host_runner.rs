@@ -266,6 +266,8 @@ fn try_run_daemon_host(
         questions.service.clone(),
     );
     let pairing_store = gateway_adapters::open_gateway_pairing_store(&axon_root);
+    let tunnel_config = loaded_config.config.remote.tunnel.clone();
+    let tunnel_status = gateway_adapters::create_tunnel_status_handle(&axon_root, &tunnel_config);
     let route_handler =
         crate::route_handler_registry::compose(crate::route_handler_registry::AdapterDeps {
             runtime_root: &axon_root,
@@ -276,13 +278,17 @@ fn try_run_daemon_host(
             workbench,
             key_store,
             pairing_store: pairing_store.clone(),
+            tunnel_status: tunnel_status.clone(),
             http_bind: &gateway_config.http_bind,
             on_voice_changed: voice_wiring.on_voice_changed,
         });
     gateway_adapters::register_and_start_gateways(
         &gateway_kernel,
         gateway_adapters::GatewayAdapterWiring {
+            axon_root: axon_root.clone(),
             gateway_config,
+            tunnel_config,
+            tunnel_status,
             event_providers,
             route_handler,
             pairing_store,

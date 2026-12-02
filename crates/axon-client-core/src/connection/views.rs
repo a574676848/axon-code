@@ -272,6 +272,7 @@ fn plaintext_profile(entry: &super::ProfileEntry) -> bool {
     match &entry.profile.spec {
         EndpointSpec::Local => true,
         EndpointSpec::Cloud { http_base, .. } => http_base.starts_with("http://"),
+        EndpointSpec::Tunnel { .. } => false,
     }
 }
 

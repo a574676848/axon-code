@@ -71,6 +71,10 @@ axon daemon health      读取当前健康快照
 | `remote.gateway.http_bind` | `127.0.0.1:3143` | HTTP、外部事件、`POST /gateway/v1/pair/redeem` 扫码兑换与同口 `/gateway/v1/ws` 入口 |
 | `remote.gateway.websocket_bind` | `127.0.0.1:3144` | 独立兼容事件流监听；留空或与 `http_bind` 相同时跳过独立绑定 |
 | `remote.gateway.mdns_enabled` | `false` | 局域网 `_axon._tcp.local.` mDNS 服务发现广播 |
+| `remote.tunnel.enabled` | `false` | 启用后 Daemon 主动向 `remote.tunnel.relay_urls` 注册上线，以端到端加密隧道转发至本机网关 |
+| `remote.tunnel.p2p_enabled` | `true` | 在 Relay 会话建立后并行尝试 UDP P2P 打洞升级（可配 `remote.tunnel.udp_reflect_addr`） |
+
+**零配置内网穿透与无状态中继**：启用 `remote.tunnel.enabled` 并配置 `remote.tunnel.relay_urls` 后，Daemon 会在本地数据目录自动生成静态 X25519 身份并主动出站长连 `axon-relay` 中继服务，无需路由器端口映射或公网域名。客户端先经中继完成 1-RTT 握手立即收发 HTTP/WebSocket 与语音帧，同时异步尝试 UDP P2P 升级。运维可通过 `GET /api/v1/tunnel/status`、`axon gateway tunnel status` 或桌面端设置「连接」区查看节点短指纹与实时会话数；独立中继服务可执行 `axon-relay --bind 0.0.0.0:8443 [--udp-reflect-bind 0.0.0.0:3478]` 运行（提供 `/health` 与 `/relay/v1/ws`）。
 
 需要跨网段投递时，把 HTTP 入口改为 `0.0.0.0:3143` 并在主机防火墙放行该端口；若 `websocket_bind` 与 `http_bind` 相同或留空，客户端通过同一端口即可同时建立 HTTP 与 `/gateway/v1/ws` WebSocket 连接，`/api/v1/system/status` 的 `webSocketPort` 也会自动指向该端口。开启 `remote.gateway.mdns_enabled` 时若 5353 多播端口被占用，Daemon 会记录告警并局部停用广播，不会阻塞启动。端口一旦暴露到网络上，token 与签发的 Key 就是唯一门槛，务必使用高强度随机值。是否启用 TLS、对外开放到哪一层，由部署方的网络策略决定。
 

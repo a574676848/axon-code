@@ -321,4 +321,47 @@ impl ClientStateDocument {
         );
         id
     }
+
+    /// 登记零配置穿透档案，已存在同宿主公钥指纹档案时更新其参数与凭据。
+    pub fn upsert_tunnel_profile(
+        &mut self,
+        label: &str,
+        spec: EndpointSpec,
+        credential: crate::connection::profile::CredentialSource,
+    ) -> String {
+        if let EndpointSpec::Tunnel {
+            host_fingerprint: ref target_fp,
+            ..
+        } = spec
+        {
+            for (id, section) in &mut self.profiles {
+                if let EndpointSpec::Tunnel {
+                    host_fingerprint: existing_fp,
+                    ..
+                } = &section.meta.spec
+                    && existing_fp == target_fp
+                {
+                    section.meta.label = label.to_owned();
+                    section.meta.spec = spec;
+                    section.meta.credential = credential;
+                    return id.clone();
+                }
+            }
+        }
+        let short_id = uuid::Uuid::new_v4()
+            .simple()
+            .to_string()
+            .chars()
+            .take(12)
+            .collect::<String>();
+        let id = format!("tunnel-{short_id}");
+        self.profiles.insert(
+            id.clone(),
+            ProfileSection {
+                meta: BackendProfile::tunnel(label, spec, credential),
+                projection: ProfileProjection::default(),
+            },
+        );
+        id
+    }
 }

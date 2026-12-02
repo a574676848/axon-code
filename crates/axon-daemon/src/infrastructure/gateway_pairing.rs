@@ -339,6 +339,17 @@ pub fn encode_pairing_qr_uri(
     pair_token: &str,
     expires_at_ms: u64,
 ) -> Result<String, GatewayPairingError> {
+    encode_pairing_qr_uri_with_tunnel(host_name, endpoints, pair_token, expires_at_ms, None)
+}
+
+/// 编码含可选零配置内网穿透参数的标准配对二维码载荷（`axon://pair/v1?payload=<base64url>`）。
+pub fn encode_pairing_qr_uri_with_tunnel(
+    host_name: Option<&str>,
+    endpoints: &[String],
+    pair_token: &str,
+    expires_at_ms: u64,
+    tunnel: Option<&serde_json::Value>,
+) -> Result<String, GatewayPairingError> {
     let mut payload = json!({
         "v": PAIRING_PAYLOAD_VERSION,
         "endpoints": endpoints,
@@ -347,6 +358,9 @@ pub fn encode_pairing_qr_uri(
     });
     if let Some(name) = host_name.map(str::trim).filter(|value| !value.is_empty()) {
         payload["name"] = serde_json::Value::String(name.to_owned());
+    }
+    if let Some(tunnel_value) = tunnel {
+        payload["tunnel"] = tunnel_value.clone();
     }
     let raw = serde_json::to_vec(&payload).map_err(|_| GatewayPairingError::Malformed)?;
     Ok(format!("{PAIRING_URI_PREFIX}{}", base64_encode_url(&raw)))

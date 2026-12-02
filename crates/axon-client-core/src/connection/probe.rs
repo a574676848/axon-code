@@ -213,28 +213,36 @@ pub(crate) fn probe_within(base: &str, token: Option<&str>, deadline: Deadline) 
         return ProbeOutcome::Failed(budget_exhausted());
     };
     let started = Instant::now();
-    let response = match endpoint::http_agent(request_timeout)
-        .get(&url)
-        .header("accept", "application/json")
-        .header_if_present(token)
-        .call()
-    {
-        Ok(response) => response,
-        Err(ureq::Error::StatusCode(status)) => {
-            return classify_status_failure(status);
+    let (status, body) = if base.starts_with(endpoint::TUNNEL_SCHEME_PREFIX) {
+        match crate::transport::active_transport().get(&url, token, request_timeout) {
+            Ok(pair) => pair,
+            Err(error) => return ProbeOutcome::Failed(map_tunnel_transport_error(error)),
         }
-        Err(error) => return ProbeOutcome::Failed(classify_transport_failure(&error)),
+    } else {
+        let response = match endpoint::http_agent(request_timeout)
+            .get(&url)
+            .header("accept", "application/json")
+            .header_if_present(token)
+            .call()
+        {
+            Ok(response) => response,
+            Err(ureq::Error::StatusCode(status)) => {
+                return classify_status_failure(status);
+            }
+            Err(error) => return ProbeOutcome::Failed(classify_transport_failure(&error)),
+        };
+        let status = response.status().as_u16();
+        let body = match response.into_body().read_to_string() {
+            Ok(body) => body,
+            Err(error) => {
+                return ProbeOutcome::Failed(ProbeFailure::Unreachable(format!(
+                    "响应体读取失败：{error}"
+                )));
+            }
+        };
+        (status, body)
     };
     let latency_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
-    let status = response.status().as_u16();
-    let body = match response.into_body().read_to_string() {
-        Ok(body) => body,
-        Err(error) => {
-            return ProbeOutcome::Failed(ProbeFailure::Unreachable(format!(
-                "响应体读取失败：{error}"
-            )));
-        }
-    };
     if status != 200 {
         return classify_status_failure(status);
     }
@@ -325,16 +333,24 @@ fn clock_offset(meta_server_time_ms: u64, status: Option<&StatusPayload>) -> (i6
 fn fetch_status(base: &str, token: Option<&str>, deadline: Deadline) -> Option<StatusPayload> {
     let timeout = deadline.remaining()?;
     let url = format!("{}/api/v1/system/status", base.trim_end_matches('/'));
-    let response = endpoint::http_agent(timeout)
-        .get(&url)
-        .header("accept", "application/json")
-        .header_if_present(token)
-        .call()
-        .ok()?;
-    if response.status().as_u16() != 200 {
+    let (status, body) = if base.starts_with(endpoint::TUNNEL_SCHEME_PREFIX) {
+        crate::transport::active_transport()
+            .get(&url, token, timeout)
+            .ok()?
+    } else {
+        let response = endpoint::http_agent(timeout)
+            .get(&url)
+            .header("accept", "application/json")
+            .header_if_present(token)
+            .call()
+            .ok()?;
+        let code = response.status().as_u16();
+        let text = response.into_body().read_to_string().ok()?;
+        (code, text)
+    };
+    if status != 200 {
         return None;
     }
-    let body = response.into_body().read_to_string().ok()?;
     let value: serde_json::Value = serde_json::from_str(&body).ok()?;
     let server_time_ms = value.get("serverTimeMs")?.as_u64()?;
     let build_version = value
@@ -496,6 +512,16 @@ fn probe_websocket_within(
     let Some(timeout) = deadline.remaining() else {
         return WsProbeOutcome::Unreachable("探活预算已用尽，事件流端口没有探测".to_owned());
     };
+    if ws_base.starts_with(endpoint::TUNNEL_SCHEME_PREFIX) {
+        return match crate::transport::probe_active_tunnel_websocket(WS_PATH, token, timeout) {
+            Ok(()) => WsProbeOutcome::Ready,
+            Err(crate::transport::TransportError::Timeout { message, .. })
+            | Err(crate::transport::TransportError::Unreachable { message, .. })
+            | Err(crate::transport::TransportError::BodyRead { message }) => {
+                WsProbeOutcome::Unreachable(message)
+            }
+        };
+    }
     let http_base = endpoint::ws_base_to_http(ws_base);
     let url = format!("{}{WS_PATH}", http_base.trim_end_matches('/'));
     match endpoint::http_agent(timeout)
@@ -586,6 +612,23 @@ fn fetch_web_socket_port(http_base: &str, token: Option<&str>, deadline: Deadlin
     let value: serde_json::Value = serde_json::from_str(&body).ok()?;
     let port = value.get("webSocketPort")?.as_u64()?;
     u16::try_from(port).ok().filter(|port| *port != 0)
+}
+
+fn map_tunnel_transport_error(error: crate::transport::TransportError) -> ProbeFailure {
+    match error {
+        crate::transport::TransportError::Unreachable {
+            certificate: true,
+            message,
+        } => ProbeFailure::CertificateInvalid(message),
+        crate::transport::TransportError::Unreachable {
+            certificate: false,
+            message,
+        }
+        | crate::transport::TransportError::Timeout { message, .. }
+        | crate::transport::TransportError::BodyRead { message } => {
+            ProbeFailure::Unreachable(message)
+        }
+    }
 }
 
 #[cfg(test)]

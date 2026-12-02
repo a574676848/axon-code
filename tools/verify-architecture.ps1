@@ -75,7 +75,20 @@ if (Test-Path -LiteralPath (Join-Path $WorkspaceRoot "crates\axon-client-core\Ca
     Assert-NoCargoDependency -Crate "axon-client-core" -Forbidden @(
         "tauri", "tauri-build", "axon-cli", "axon-daemon",
         "axon-session", "axon-session-runtime", "axon-domain", "rusqlite",
-        "axon-persona", "portable-pty", "window-vibrancy", "arboard", "keyring"
+        "axon-persona", "portable-pty", "window-vibrancy", "arboard", "keyring",
+        "axon-tunnel-host", "axon-relay"
+    )
+}
+if (Test-Path -LiteralPath (Join-Path $WorkspaceRoot "crates\axon-tunnel-protocol\Cargo.toml")) {
+    Assert-NoCargoDependency -Crate "axon-tunnel-protocol" -Forbidden @(
+        "axon-daemon", "axon-cli", "axon-session", "axon-session-runtime",
+        "axon-domain", "axon-client-core", "tauri", "tokio", "axum", "rusqlite"
+    )
+}
+if (Test-Path -LiteralPath (Join-Path $WorkspaceRoot "crates\axon-relay\Cargo.toml")) {
+    Assert-NoCargoDependency -Crate "axon-relay" -Forbidden @(
+        "axon-daemon", "axon-cli", "axon-session", "axon-session-runtime",
+        "axon-domain", "axon-client-core", "tauri", "rusqlite"
     )
 }
 if (Test-Path -LiteralPath (Join-Path $WorkspaceRoot "crates\axon-mobile\Cargo.toml")) {

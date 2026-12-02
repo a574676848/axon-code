@@ -38,6 +38,16 @@ websocket_bind = "127.0.0.1:3144"
 # 是否在局域网广播 _axon._tcp.local. mDNS 服务发现；可选值：true、false；默认值：false。
 mdns_enabled = false
 
+[remote.tunnel]
+# 是否启用零配置内网穿透；可选值：true、false；默认值：false。
+enabled = false
+# 中继节点 WebSocket 地址列表，多个用逗号分隔；默认值：""。
+relay_urls = ""
+# 是否在 Relay 握手后并行尝试 UDP P2P 打洞直连升级；可选值：true、false；默认值：true。
+p2p_enabled = true
+# 可选 UDP 地址反射器（host:port，留空不探测外网反射地址）；默认值：""。
+udp_reflect_addr = ""
+
 [memory.embedding]
 # 是否启用 Memory embedding 检索；可选值：true、false；默认值：false。
 enabled = false

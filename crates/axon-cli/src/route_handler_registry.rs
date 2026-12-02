@@ -12,6 +12,7 @@ use std::sync::Arc;
 
 use axon_daemon::GatewayHttpRouteHandler;
 use axon_daemon::infrastructure::gateway_auth::{GatewayKeyStore, GatewayPairingStore};
+use axon_tunnel_host::TunnelHostStatusHandle;
 
 use crate::workbench_http_adapter::{CompositeHttpAdapter, WorkbenchHttpAdapter};
 
@@ -33,6 +34,8 @@ pub(crate) struct AdapterDeps<'a> {
     pub key_store: Option<Arc<GatewayKeyStore>>,
     /// 一次性配对存储；与 HTTP 网关兑换路由共用同一份。
     pub pairing_store: Option<Arc<GatewayPairingStore>>,
+    /// 零配置内网穿透运行态只读句柄。
+    pub tunnel_status: TunnelHostStatusHandle,
     /// 当前网关 HTTP 绑定地址，供配对推导候选端点。
     pub http_bind: &'a str,
     /// 配置或密钥变更后的语音运行态热刷新回调。
@@ -100,6 +103,10 @@ pub(crate) fn compose(deps: AdapterDeps<'_>) -> Arc<dyn GatewayHttpRouteHandler>
             runtime_root.to_path_buf(),
             config_path.to_path_buf(),
         )),
+        // 零配置内网穿透只读运行态。
+        Arc::new(crate::tunnel_http_adapter::TunnelHttpAdapter::new(
+            deps.tunnel_status.clone(),
+        )),
         // 文件、目录与附件三族。
         Arc::new(crate::files_http_adapter::FilesHttpAdapter::new(
             runtime_root.to_path_buf(),
@@ -115,7 +122,8 @@ pub(crate) fn compose(deps: AdapterDeps<'_>) -> Arc<dyn GatewayHttpRouteHandler>
     ];
     // 多 Key 管理面：同样必须在工作台之前；存储缺失时整族不注册。
     if let Some(store) = deps.key_store {
-        let mut keys_adapter = crate::keys_http_adapter::KeysHttpAdapter::new(store);
+        let mut keys_adapter = crate::keys_http_adapter::KeysHttpAdapter::new(store)
+            .with_tunnel_status(deps.tunnel_status);
         if let Some(pairing) = deps.pairing_store {
             keys_adapter = keys_adapter.with_pairing_store(pairing, deps.http_bind);
         }

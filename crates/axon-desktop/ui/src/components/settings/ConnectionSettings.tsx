@@ -16,6 +16,7 @@ import { Banner, Chip, LoadingState, SectionHeading, StateDot, Text } from '@axo
 import { CardList, EntityCard } from '@axon/ui-core/components/ui/cards';
 import { ConnectionProfileDialog } from './ConnectionProfileDialog';
 import { KeyManagementCard } from './KeyManagementCard';
+import { MobilePairingCard } from './MobilePairingCard';
 
 /*
  * 设置 › 连接：只有一件事，管理能连哪些后端。
@@ -246,8 +247,13 @@ export const ConnectionSettings: React.FC = () => {
         ))}
       </CardList>
 
-      {/* 密钥管理卡片只在本次凭据是超管时渲染：普通 Key 连接时整块不渲染，既不置灰也不留占位。 */}
-      {snapshot.keyManagementVisible && <KeyManagementCard />}
+      {/* 密钥管理与移动端扫码配对卡片只在超管凭据时渲染：普通 Key 连接时整块不渲染，既不置灰也不留占位。 */}
+      {snapshot.keyManagementVisible && (
+        <>
+          <KeyManagementCard />
+          <MobilePairingCard />
+        </>
+      )}
 
       <ConnectionProfileDialog
         open={dialogOpen}

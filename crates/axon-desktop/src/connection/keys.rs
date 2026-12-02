@@ -1,7 +1,8 @@
 //! 密钥管理卡片的数据面：经 `axon-client-core` 转发的桌面端 IPC 壳。
 
 pub use axon_client_core::connection::keys::{
-    CreatePairingInput, IssuedKeyView, KeyView, PairingSessionView,
+    CreatePairingInput, IssuedKeyView, KeyView, PairingSessionView, TunnelPairingView,
+    TunnelStatusView,
 };
 
 /// 列出全部未吊销的 Key。
@@ -45,4 +46,14 @@ pub fn connection_keys_create_pair(
     input: Option<CreatePairingInput>,
 ) -> Result<PairingSessionView, String> {
     axon_client_core::connection::keys::create_pairing_session(input.unwrap_or_default())
+}
+
+/// 读取当前连接后端的零配置内网穿透运行态。
+///
+/// # Errors
+///
+/// 网关不可达、鉴权失败或回执格式不合法时返回中文原因。
+#[tauri::command]
+pub fn connection_tunnel_status() -> Result<TunnelStatusView, String> {
+    axon_client_core::connection::keys::connection_tunnel_status()
 }

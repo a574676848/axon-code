@@ -9,6 +9,9 @@
 //! 3. **不落后端一份模型**。字段名与网关逐字对齐（`createdAtMs` / `lastUsedAtMs`），
 //!    这里只做反序列化与错误分档，不重新命名。
 
+use std::fmt::Write as _;
+
+use qrcode::{Color, QrCode};
 use serde::{Deserialize, Serialize};
 
 use crate::gateway;
@@ -104,6 +107,51 @@ pub struct CreatePairingInput {
     pub host_name: Option<String>,
 }
 
+/// 配对二维码内附带的零配置穿透接入信息（只含公钥/指纹与中继地址）。
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct TunnelPairingView {
+    /// 可用 Relay WebSocket 地址列表。
+    pub relay_urls: Vec<String>,
+    /// 宿主机稳定节点标识。
+    pub node_id: String,
+    /// 宿主机静态 X25519 公钥（标准 Base64）。
+    pub host_public_key: String,
+    /// 公钥完整 SHA-256 指纹（`sha256:...`）。
+    pub fingerprint: String,
+}
+
+/// Daemon 零配置内网穿透当前运行态快照（对应 `GET /api/v1/tunnel/status`）。
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct TunnelStatusView {
+    /// 是否开启 `remote.tunnel.enabled`。
+    pub enabled: bool,
+    /// 当前运行态阶段（`disabled` / `connecting` / `connected` / `degraded`）。
+    pub state: String,
+    /// 本机节点 ID。
+    pub node_id: Option<String>,
+    /// 本机静态 X25519 公钥。
+    pub public_key: Option<String>,
+    /// 本机静态公钥完整指纹。
+    pub fingerprint: Option<String>,
+    /// 短指纹（前 16 位十六进制）。
+    pub short_fingerprint: Option<String>,
+    /// 已配置 Relay WebSocket 地址列表。
+    #[serde(default)]
+    pub relay_urls: Vec<String>,
+    /// 当前活跃连接的 Relay 地址。
+    pub active_relay_url: Option<String>,
+    /// 是否启用了并行 UDP P2P 打洞。
+    pub p2p_enabled: bool,
+    /// 当前在线的加密客户端隧道会话数。
+    pub active_sessions: usize,
+    /// 当前已升级为 UDP P2P 直连的会话数。
+    pub p2p_sessions: usize,
+    /// 最近一次错误说明。
+    pub last_error: Option<String>,
+}
+
 /// 生成的一次性扫码配对回执。
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -118,6 +166,47 @@ pub struct PairingSessionView {
     pub endpoints: Vec<String>,
     /// 二维码载荷 URI。
     pub qr_uri: String,
+    /// 当启用零配置内网穿透时附带的穿透配置。
+    #[serde(default)]
+    pub tunnel: Option<TunnelPairingView>,
+    /// 二维码 SVG `viewBox` 边长（模块数，含 2 格静区）。
+    #[serde(default)]
+    pub qr_width: u32,
+    /// 二维码 SVG `<path>` 的 `d` 矢量路径数据。
+    #[serde(default)]
+    pub qr_path: String,
+}
+
+/// 把任意文本编码为含 2 格静区的单路径 SVG 矢量数据，返回 `(viewBox边长, pathData)`。
+#[must_use]
+pub fn render_qr_svg_path(content: &str) -> (u32, String) {
+    let Ok(code) = QrCode::new(content.as_bytes()) else {
+        return (0, String::new());
+    };
+    let quiet = 2usize;
+    let side = code.width();
+    let colors = code.to_colors();
+    let mut path = String::with_capacity(side * side * 8);
+    for (idx, color) in colors.iter().enumerate() {
+        if *color == Color::Dark {
+            let x = (idx % side) + quiet;
+            let y = (idx / side) + quiet;
+            let _ = write!(path, "M{x} {y}h1v1h-1z");
+        }
+    }
+    let total = u32::try_from(side + quiet * 2).unwrap_or(0);
+    (total, path)
+}
+
+/// 读取当前 Daemon 零配置内网穿透运行态。
+///
+/// # Errors
+///
+/// 网关不可达、鉴权失败或回执格式不合法时返回中文原因。
+pub fn connection_tunnel_status() -> Result<TunnelStatusView, String> {
+    let (status, body) = gateway::get_raw("/tunnel/status")?;
+    let value = decode(status, &body)?;
+    serde_json::from_value(value).map_err(|error| format!("穿透状态格式无法识别：{error}"))
 }
 
 /// 超管生成一次性移动端扫码配对码。
@@ -155,7 +244,12 @@ pub fn create_pairing_session(input: CreatePairingInput) -> Result<PairingSessio
         &serde_json::Value::Object(body),
     )?;
     let value = decode(status, &raw)?;
-    serde_json::from_value(value).map_err(|error| format!("配对回执格式无法识别：{error}"))
+    let mut parsed: PairingSessionView =
+        serde_json::from_value(value).map_err(|error| format!("配对回执格式无法识别：{error}"))?;
+    let (qr_width, qr_path) = render_qr_svg_path(&parsed.qr_uri);
+    parsed.qr_width = qr_width;
+    parsed.qr_path = qr_path;
+    Ok(parsed)
 }
 
 /// 吊销一把 Key：对下一次鉴权立即生效。
@@ -207,5 +301,13 @@ mod tests {
         let message = decode(401, r#"{"error":"unauthorized"}"#).expect_err("401 必须失败");
         assert!(message.contains("凭据"), "{message}");
         assert!(!message.contains("超管"), "{message}");
+    }
+
+    #[test]
+    fn render_qr_svg_path_emits_valid_vector_modules() {
+        let (width, path) = super::render_qr_svg_path("axon://pair/v1?payload=test");
+        assert!(width >= 25, "width={width}");
+        assert!(path.starts_with('M'), "{path}");
+        assert!(path.contains("h1v1h-1z"), "{path}");
     }
 }

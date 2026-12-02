@@ -134,6 +134,15 @@ Axon 使用以下用户级目录布局：
 | `remote.gateway.legacy_token_enabled` | 布尔值 | `true`、`false`；关闭后全局 token 不再对业务路由生效，只有签发的 Key 生效 | `true` |
 | `remote.gateway.mdns_enabled` | 布尔值 | `true`、`false`；是否在局域网广播 `_axon._tcp.local.` 服务发现 | `false` |
 
+### 零配置内网穿透
+
+| 配置项 | 类型 | 可选值/范围 | 默认值 |
+| --- | --- | --- | --- |
+| `remote.tunnel.enabled` | 布尔值 | `true`、`false`；启用后 Daemon 主动向中继上线并受理加密穿透流量 | `false` |
+| `remote.tunnel.relay_urls` | 字符串 | 一个或多个 `axon-relay` WebSocket 地址（`ws://` 或 `wss://`，多个以逗号分隔） | `""` |
+| `remote.tunnel.p2p_enabled` | 布尔值 | `true`、`false`；是否在 Noise 握手后并行探测 UDP P2P 直连升级 | `true` |
+| `remote.tunnel.udp_reflect_addr` | 字符串 | 可选 UDP 反射器 `host:port`（用于探测公网反射地址，留空关闭） | `""` |
+
 Gateway 默认仅监听本机地址；对外提供服务时把 `http_bind`（必要时含 `websocket_bind`）改到需要的网卡并放行端口，推荐令 `websocket_bind` 留空或与 `http_bind` 同址以走单端口接入。开启 `mdns_enabled` 后仅公开主机名、端口与协议版本，不包含任何密钥或令牌。
 
 #### 网关凭据分两级
@@ -519,6 +528,12 @@ websocket_bind = "127.0.0.1:3144"
 # 或 IPv6 的 [::]:3143、[::]:3144；两个端口各自放行，暴露范围由部署方的防火墙决定。
 # 桌面端只需填 http 这一个地址与端口，事件流端口由 GET /api/v1/system/status
 # 的 webSocketPort 自报，客户端据此把 WebSocket 请求指到同一主机的该端口。
+
+[remote.tunnel]
+enabled = false
+relay_urls = "wss://relay.example.com/relay/v1/ws"
+p2p_enabled = true
+udp_reflect_addr = ""
 ```
 
 完整命令与状态机见 [CLI 参考](./cli.md) 的 daemon 与 cron 部分。

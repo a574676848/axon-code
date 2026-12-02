@@ -296,6 +296,10 @@ async fn run_subscription(
     stream: &ConversationStream,
     target: SubscribeTarget,
 ) -> Result<(), String> {
+    let ws_base = gateway::websocket_base_url()?;
+    if ws_base.starts_with(crate::connection::endpoint::TUNNEL_SCHEME_PREFIX) {
+        return run_tunnel_subscription(stream, target).await;
+    }
     let subscribe_id = target.subscribe_id();
     let request = build_request()?;
     // 下行帧不设客户端上限：帧由网关按持久事件生成，一条大事件本来就可能很大，
@@ -486,6 +490,61 @@ fn describe_stream_error(code: &str) -> String {
         "subscribe_duplicate_id" => "订阅被拒绝：该订阅标识已在此连接上使用".to_string(),
         "gateway_busy" => "网关繁忙，请稍后重试".to_string(),
         other => format!("会话事件流返回错误：{other}"),
+    }
+}
+
+/// 经活跃零配置穿透隧道承载 `/gateway/v1/ws` 会话事件订阅流。
+async fn run_tunnel_subscription(
+    stream: &ConversationStream,
+    target: SubscribeTarget,
+) -> Result<(), String> {
+    let subscribe_id = target.subscribe_id();
+    let token = gateway::api_token();
+    let mut tunnel_ws =
+        crate::transport::open_active_tunnel_websocket(WS_PATH, token.as_deref(), CONNECT_TIMEOUT)
+            .await
+            .map_err(|error| match error {
+                crate::transport::TransportError::Timeout { message, .. }
+                | crate::transport::TransportError::Unreachable { message, .. }
+                | crate::transport::TransportError::BodyRead { message } => message,
+            })?;
+
+    let subscribe = serde_json::to_string(&target.into_frame(subscribe_id.clone()))
+        .map_err(|error| format!("构造订阅帧失败：{error}"))?;
+    tunnel_ws
+        .send_text(subscribe)
+        .await
+        .map_err(|error| format!("发送订阅帧失败：{error}"))?;
+
+    let ping = serde_json::to_string(&ClientFrame::Ping {})
+        .map_err(|error| format!("构造保活帧失败：{error}"))?;
+    let mut ticker = tokio::time::interval(PING_INTERVAL);
+    ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+
+    loop {
+        tokio::select! {
+            incoming = tunnel_ws.recv() => {
+                match incoming {
+                    Some(crate::transport::TunnelWsFrame::Text(text)) => {
+                        if !forward_frame(stream, &subscribe_id, &text) {
+                            tunnel_ws.close().await;
+                            return Ok(());
+                        }
+                    }
+                    Some(crate::transport::TunnelWsFrame::Binary(_)) => {}
+                    Some(crate::transport::TunnelWsFrame::Closed) | None => {
+                        stream.publish_failure(&subscribe_id, "会话事件流已断开", true);
+                        return Ok(());
+                    }
+                }
+            }
+            _ = ticker.tick() => {
+                tunnel_ws
+                    .send_text(ping.clone())
+                    .await
+                    .map_err(|error| format!("会话事件流保活失败：{error}"))?;
+            }
+        }
     }
 }
 

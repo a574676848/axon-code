@@ -40,6 +40,9 @@ members = [
     "crates/axon-fixtures",
     "crates/axon-test-support",
     "crates/axon-client-core",
+    "crates/axon-tunnel-protocol",
+    "crates/axon-relay",
+    "crates/axon-tunnel-host",
     "crates/axon-desktop",
     "crates/axon-webview2-failure",
     "tools/output-filter-acceptance",
@@ -55,6 +58,10 @@ rust-version = "1.98.1"
 
 [workspace.dependencies]
 axon-crypto = { path = "crates/axon-crypto" }
+axon-tunnel-protocol = { path = "crates/axon-tunnel-protocol" }
+chacha20poly1305 = { version = "0.11", default-features = false, features = ["alloc"] }
+curve25519-dalek = { version = "5", default-features = false, features = ["alloc", "zeroize"] }
+zeroize = { version = "1.9", features = ["derive"] }
 tree-sitter = "0.25"
 tree-sitter-astro = { version = "0.1.1", package = "tree-sitter-astro-next" }
 tree-sitter-bash = "0.25"

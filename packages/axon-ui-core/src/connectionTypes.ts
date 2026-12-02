@@ -124,3 +124,50 @@ export interface KeyIssueReceipt {
   plaintext: string;
   createdAtMs: number;
 }
+
+/** 零配置内网穿透当前运行态阶段。 */
+export type TunnelConnectionState = 'disabled' | 'connecting' | 'connected' | 'degraded';
+
+/** 后端 `/api/v1/tunnel/status` 穿透运行态只读快照。 */
+export interface TunnelStatusView {
+  enabled: boolean;
+  state: TunnelConnectionState;
+  nodeId: string | null;
+  publicKey: string | null;
+  fingerprint: string | null;
+  shortFingerprint: string | null;
+  relayUrls: string[];
+  activeRelayUrl: string | null;
+  p2pEnabled: boolean;
+  activeSessions: number;
+  p2pSessions: number;
+  lastError: string | null;
+}
+
+/** 配对二维码内附带的零配置穿透接入参数（只含公钥、指纹与中继地址）。 */
+export interface TunnelPairingInfo {
+  relayUrls: string[];
+  nodeId: string;
+  hostPublicKey: string;
+  fingerprint: string;
+}
+
+/** 生成一次性移动端扫码配对会话入参。 */
+export interface CreatePairingInput {
+  label?: string;
+  ttlSecs?: number;
+  endpoints?: string[];
+  hostName?: string;
+}
+
+/** 生成的一次性扫码配对回执。 */
+export interface PairingSessionView {
+  pairId: string;
+  pairToken: string;
+  expiresAtMs: number;
+  endpoints: string[];
+  qrUri: string;
+  tunnel?: TunnelPairingInfo | null;
+  qrWidth: number;
+  qrPath: string;
+}

@@ -52,7 +52,7 @@ pub use keys::{
 };
 pub use sections::{
     AgentConfig, ChannelBalancerConfig, MemoryConfig, MemoryEmbeddingConfig, RemoteConfig,
-    RemoteGatewayConfig, SkillsConfig, TuiConfig, VisionConfig,
+    RemoteGatewayConfig, RemoteTunnelConfig, SkillsConfig, TuiConfig, VisionConfig,
 };
 pub use setup::*;
 pub use voice::{VoiceChannelConfig, VoiceConfig, VoiceModelConfig};

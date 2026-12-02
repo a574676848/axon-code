@@ -63,6 +63,33 @@ pub struct SkillsConfig {
 pub struct RemoteConfig {
     /// 统一 Gateway 配置；远控目标态始终启用。
     pub gateway: RemoteGatewayConfig,
+    /// 零配置内网穿透配置。
+    pub tunnel: RemoteTunnelConfig,
+}
+
+/// 零配置内网穿透配置（`[remote.tunnel]`）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RemoteTunnelConfig {
+    /// 是否启用 Daemon 侧内网穿透适配器。
+    pub enabled: bool,
+    /// 逗号分隔的 `axon-relay` WebSocket 地址列表。
+    pub relay_urls: String,
+    /// 是否在建立中继会话后并行尝试 UDP P2P 打洞直连升级。
+    pub p2p_enabled: bool,
+    /// 可选轻量 UDP 反射器地址（例如 `relay.example.com:3478`），辅助采集 `srflx` 候选。
+    pub udp_reflect_addr: String,
+}
+
+impl Default for RemoteTunnelConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            relay_urls: String::new(),
+            p2p_enabled: true,
+            udp_reflect_addr: String::new(),
+        }
+    }
 }
 
 /// 统一 Gateway 配置。

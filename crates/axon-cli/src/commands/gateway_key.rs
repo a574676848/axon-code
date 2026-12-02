@@ -12,10 +12,13 @@ use std::{fmt::Write as _, sync::Arc};
 
 #[path = "gateway_pair.rs"]
 mod gateway_pair;
+#[path = "gateway_tunnel.rs"]
+mod gateway_tunnel;
 
 use axon_daemon::infrastructure::gateway_auth::{GatewayKeyStore, KeySummary};
 use chrono::TimeZone as _;
 pub use gateway_pair::GatewayPairCommand;
+pub use gateway_tunnel::GatewayTunnelCommand;
 use unicode_width::UnicodeWidthStr;
 
 /// `axon gateway` 顶层参数。
@@ -33,6 +36,8 @@ pub enum GatewaySubcommand {
     Key(GatewayKeyCommand),
     /// 生成移动端一次性扫码配对二维码。
     Pair(GatewayPairCommand),
+    /// 查看或诊断零配置内网穿透状态。
+    Tunnel(GatewayTunnelCommand),
 }
 
 /// `axon gateway key` 参数。
@@ -102,7 +107,10 @@ pub(crate) fn run_gateway(
             }
         },
         Some(GatewaySubcommand::Pair(pair)) => gateway_pair::run_pair(format, config_path, pair),
-        None => cli_error("请指定子命令：axon gateway <key|pair>"),
+        Some(GatewaySubcommand::Tunnel(tunnel)) => {
+            gateway_tunnel::run_tunnel(format, config_path, tunnel)
+        }
+        None => cli_error("请指定子命令：axon gateway <key|pair|tunnel>"),
     }
 }
 

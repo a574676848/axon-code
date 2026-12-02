@@ -4,11 +4,15 @@ use std::net::SocketAddr;
 use std::path::Path;
 use std::sync::Arc;
 
-use axon_config::RemoteGatewayConfig;
+use axon_config::{RemoteGatewayConfig, RemoteTunnelConfig};
 use axon_daemon::{
     EventProviderRegistry, GatewayHttpRouteHandler, GatewayKernel, HttpGatewayAdapter,
     MdnsGatewayAdapter, VoiceFrontBrain, VoiceRuntimeHandle, VoiceSessionControl,
     WebSocketGatewayAdapter, infrastructure::gateway_auth::GatewayPairingStore,
+};
+use axon_tunnel_host::{
+    TunnelConnectionState, TunnelHostAdapter, TunnelHostConfig, TunnelHostStatusHandle,
+    TunnelHostStatusSnapshot, load_tunnel_identity_if_present, parse_relay_urls,
 };
 
 use super::support::GatewayAccessLog;
@@ -45,8 +49,37 @@ pub(super) fn should_bind_dedicated_websocket(http_bind: &str, websocket_bind: &
     }
 }
 
+/// 构造与 `/api/v1/tunnel/status` 共享的初始穿透运行态句柄。
+pub(super) fn create_tunnel_status_handle(
+    axon_root: &Path,
+    tunnel_config: &RemoteTunnelConfig,
+) -> TunnelHostStatusHandle {
+    let relay_urls = parse_relay_urls(&tunnel_config.relay_urls);
+    let mut initial = TunnelHostStatusSnapshot {
+        enabled: tunnel_config.enabled,
+        state: if tunnel_config.enabled && !relay_urls.is_empty() {
+            TunnelConnectionState::Connecting
+        } else {
+            TunnelConnectionState::Disabled
+        },
+        relay_urls,
+        p2p_enabled: tunnel_config.p2p_enabled,
+        ..TunnelHostStatusSnapshot::default()
+    };
+    if let Ok(Some(identity)) = load_tunnel_identity_if_present(axon_root) {
+        initial.node_id = Some(identity.node_id());
+        initial.public_key = Some(identity.public_key_b64());
+        initial.fingerprint = Some(identity.fingerprint());
+        initial.short_fingerprint = Some(identity.short_fingerprint());
+    }
+    TunnelHostStatusHandle::new(initial)
+}
+
 pub(super) struct GatewayAdapterWiring {
+    pub axon_root: std::path::PathBuf,
     pub gateway_config: RemoteGatewayConfig,
+    pub tunnel_config: RemoteTunnelConfig,
+    pub tunnel_status: TunnelHostStatusHandle,
     pub event_providers: Arc<EventProviderRegistry>,
     pub route_handler: Arc<dyn GatewayHttpRouteHandler>,
     pub pairing_store: Option<Arc<GatewayPairingStore>>,
@@ -60,7 +93,10 @@ pub(super) fn register_and_start_gateways(
     wiring: GatewayAdapterWiring,
 ) -> Result<(), String> {
     let GatewayAdapterWiring {
+        axon_root,
         gateway_config,
+        tunnel_config,
+        tunnel_status,
         event_providers,
         route_handler,
         pairing_store,
@@ -98,6 +134,23 @@ pub(super) fn register_and_start_gateways(
         )))
     {
         axon_logger::warning(&format!("注册 mDNS Gateway Adapter 失败，已忽略: {error}"));
+    }
+    let relay_urls = parse_relay_urls(&tunnel_config.relay_urls);
+    if tunnel_config.enabled && !relay_urls.is_empty() {
+        let reflect = tunnel_config.udp_reflect_addr.trim();
+        let tunnel_adapter = TunnelHostAdapter::with_status(
+            TunnelHostConfig {
+                axon_root,
+                http_bind: gateway_config.http_bind,
+                relay_urls,
+                p2p_enabled: tunnel_config.p2p_enabled,
+                udp_reflect_addr: (!reflect.is_empty()).then(|| reflect.to_owned()),
+            },
+            tunnel_status,
+        );
+        if let Err(error) = gateway_kernel.register_adapter(Arc::new(tunnel_adapter)) {
+            axon_logger::warning(&format!("注册 TunnelHostAdapter 失败，已忽略: {error}"));
+        }
     }
     gateway_kernel
         .start()

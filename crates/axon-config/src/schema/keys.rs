@@ -112,7 +112,11 @@ fn get_non_terminal_config_value(config: &AxonConfig, key: &str) -> Option<Confi
         | "remote.gateway.websocket_bind"
         | "remote.gateway.auth_keys"
         | "remote.gateway.legacy_token_enabled"
-        | "remote.gateway.mdns_enabled" => get_remote_config_value(config, key),
+        | "remote.gateway.mdns_enabled"
+        | "remote.tunnel.enabled"
+        | "remote.tunnel.relay_urls"
+        | "remote.tunnel.p2p_enabled"
+        | "remote.tunnel.udp_reflect_addr" => get_remote_config_value(config, key),
         "voice.front_model" => Some(ConfigValue::String(
             config.voice.front_model.clone().unwrap_or_default(),
         )),
@@ -140,6 +144,14 @@ fn get_remote_config_value(config: &AxonConfig, key: &str) -> Option<ConfigValue
         "remote.gateway.mdns_enabled" => {
             Some(ConfigValue::Bool(config.remote.gateway.mdns_enabled))
         }
+        "remote.tunnel.enabled" => Some(ConfigValue::Bool(config.remote.tunnel.enabled)),
+        "remote.tunnel.relay_urls" => {
+            Some(ConfigValue::String(config.remote.tunnel.relay_urls.clone()))
+        }
+        "remote.tunnel.p2p_enabled" => Some(ConfigValue::Bool(config.remote.tunnel.p2p_enabled)),
+        "remote.tunnel.udp_reflect_addr" => Some(ConfigValue::String(
+            config.remote.tunnel.udp_reflect_addr.clone(),
+        )),
         _ => None,
     }
 }
@@ -227,6 +239,18 @@ fn set_remote_config_value(config: &mut AxonConfig, key: &str, raw_value: &str) 
         }
         "remote.gateway.mdns_enabled" => {
             config.remote.gateway.mdns_enabled = parse_bool(raw_value)?;
+        }
+        "remote.tunnel.enabled" => {
+            config.remote.tunnel.enabled = parse_bool(raw_value)?;
+        }
+        "remote.tunnel.relay_urls" => {
+            config.remote.tunnel.relay_urls = raw_value.trim().to_owned();
+        }
+        "remote.tunnel.p2p_enabled" => {
+            config.remote.tunnel.p2p_enabled = parse_bool(raw_value)?;
+        }
+        "remote.tunnel.udp_reflect_addr" => {
+            config.remote.tunnel.udp_reflect_addr = raw_value.trim().to_owned();
         }
         _ => return Err(AxonError::config_invalid("未知配置键")),
     }

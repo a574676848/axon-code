@@ -42,6 +42,7 @@ const READ_COMMANDS: ReadonlySet<string> = new Set([
   // 连接与运行态
   'connection_state',
   'connection_keys_list',
+  'connection_tunnel_status',
   'gateway_health',
   'system_info',
   // 配置与工作区

@@ -130,8 +130,14 @@ Authorization: Bearer <token>
 |---|---|
 | `GET /api/v1/keys` | `keys`：`id`、`label`、`createdAtMs`、`lastUsedAtMs`、`fingerprint`（前 6 位），不含明文与哈希 |
 | `POST /api/v1/keys` | 体 `{"label":"..."}`，回执 `id`、`label`、`plaintext`、`createdAtMs`；明文只出现一次 |
-| `POST /api/v1/keys/pair` | 创建一次性扫码配对会话（可选 `label`、`ttlSecs`、`endpoints`），返回 `pairId`、`pairToken`、`expiresAtMs`、`endpoints`、`qrUri` |
+| `POST /api/v1/keys/pair` | 创建一次性扫码配对会话（可选 `label`、`ttlSecs`、`endpoints`、`hostName`），返回 `pairId`、`pairToken`、`expiresAtMs`、`endpoints`、`qrUri`；启用穿透时另含 `tunnel` |
 | `DELETE /api/v1/keys/{id}` | 吊销该 Key；不存在 404 `key_not_found` |
+
+内网穿透运行态只读接口（适用业务路由鉴权）：
+
+| 方法与路径 | 用途 |
+|---|---|
+| `GET /api/v1/tunnel/status` | 返回零配置内网穿透只读快照：`enabled`、`state`、`nodeId`、`publicKey`、`fingerprint`、`shortFingerprint`、`relayUrls`、`activeRelayUrl`、`p2pEnabled`、`activeSessions`、`p2pSessions`、`lastError` |
 
 工作区与会话：
 

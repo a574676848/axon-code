@@ -109,6 +109,9 @@ pub fn fallback_endpoints() -> ResolvedEndpoints {
     }
 }
 
+/// 穿透端点虚拟前缀。
+pub const TUNNEL_SCHEME_PREFIX: &str = "axon-tunnel://";
+
 /// 按档案规格解析端点。
 #[must_use]
 pub fn resolve(spec: &EndpointSpec) -> ResolvedEndpoints {
@@ -120,6 +123,18 @@ pub fn resolve(spec: &EndpointSpec) -> ResolvedEndpoints {
             http_base: http_base.clone(),
             ws_base: ws_base.clone(),
         },
+        EndpointSpec::Tunnel {
+            host_public_key, ..
+        } => {
+            let node_id = axon_tunnel_protocol::decode_public_key_b64(host_public_key)
+                .map(|pub_bytes| axon_tunnel_protocol::node_id_of_public_key(&pub_bytes))
+                .unwrap_or_else(|_| "tunnel".to_owned());
+            let base = format!("{TUNNEL_SCHEME_PREFIX}{node_id}");
+            ResolvedEndpoints {
+                http_base: base.clone(),
+                ws_base: base,
+            }
+        }
     }
 }
 

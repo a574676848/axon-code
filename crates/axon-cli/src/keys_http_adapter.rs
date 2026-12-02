@@ -17,8 +17,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use axon_daemon::GatewayHttpResponse;
 use axon_daemon::infrastructure::gateway_auth::{
     GatewayIdentity, GatewayKeyError, GatewayKeyStore, GatewayPairingStore, KeyOrigin,
-    detect_pairing_endpoints, encode_pairing_qr_uri,
+    detect_pairing_endpoints, encode_pairing_qr_uri_with_tunnel,
 };
+use axon_tunnel_host::TunnelHostStatusHandle;
 use serde_json::{Value, json};
 
 /// 列出与签发路由。
@@ -48,6 +49,8 @@ pub struct KeysHttpAdapter {
     pairing: Option<Arc<GatewayPairingStore>>,
     /// 当前网关 HTTP 绑定地址，供推导候选端点。
     http_bind: String,
+    /// 可选的零配置内网穿透状态句柄。
+    tunnel_status: Option<TunnelHostStatusHandle>,
 }
 
 impl KeysHttpAdapter {
@@ -61,6 +64,7 @@ impl KeysHttpAdapter {
             store,
             pairing: None,
             http_bind: String::new(),
+            tunnel_status: None,
         }
     }
 
@@ -73,6 +77,13 @@ impl KeysHttpAdapter {
     ) -> Self {
         self.pairing = Some(pairing);
         self.http_bind = http_bind.into();
+        self
+    }
+
+    /// 注入零配置内网穿透运行态句柄，在启用穿透时把公钥指纹与中继写入配对载荷。
+    #[must_use]
+    pub fn with_tunnel_status(mut self, status: TunnelHostStatusHandle) -> Self {
+        self.tunnel_status = Some(status);
         self
     }
 
@@ -166,27 +177,46 @@ impl KeysHttpAdapter {
             }
         };
         let endpoints = detect_pairing_endpoints(&self.http_bind, &explicit_endpoints);
-        let qr_uri = match encode_pairing_qr_uri(
+        let tunnel = self.tunnel_status.as_ref().and_then(|handle| {
+            let snap = handle.snapshot();
+            if snap.enabled
+                && !snap.relay_urls.is_empty()
+                && let (Some(node_id), Some(public_key), Some(fingerprint)) =
+                    (snap.node_id, snap.public_key, snap.fingerprint)
+            {
+                Some(json!({
+                    "relayUrls": snap.relay_urls,
+                    "nodeId": node_id,
+                    "hostPublicKey": public_key,
+                    "fingerprint": fingerprint,
+                }))
+            } else {
+                None
+            }
+        });
+        let qr_uri = match encode_pairing_qr_uri_with_tunnel(
             host_name,
             &endpoints,
             &session.pair_token,
             session.expires_at_ms,
+            tunnel.as_ref(),
         ) {
             Ok(uri) => uri,
             Err(error) => {
                 return error_with_message(500, "pairing_encode_error", &error.to_string());
             }
         };
-        GatewayHttpResponse::json(
-            200,
-            &json!({
-                "pairId": session.pair_id,
-                "pairToken": session.pair_token,
-                "expiresAtMs": session.expires_at_ms,
-                "endpoints": endpoints,
-                "qrUri": qr_uri,
-            }),
-        )
+        let mut resp = json!({
+            "pairId": session.pair_id,
+            "pairToken": session.pair_token,
+            "expiresAtMs": session.expires_at_ms,
+            "endpoints": endpoints,
+            "qrUri": qr_uri,
+        });
+        if let Some(tunnel_value) = tunnel {
+            resp["tunnel"] = tunnel_value;
+        }
+        GatewayHttpResponse::json(200, &resp)
     }
 
     /// `POST /api/v1/keys`：体为 `{"label":"..."}`，明文只在本回执里出现一次。

@@ -43,7 +43,9 @@ axon models                            # 查询可用模型列表
 axon auth --help                       # 管理认证状态与登录
 axon doctor                            # 运行系统全链路健康检查
 axon doctor --check runtime --fix      # 检测并自动修复运行态环境
-axon gateway --help                    # 管理 Gateway 多 Key 凭据与扫码配对（key / pair 子命令）
+axon gateway --help                    # 管理 Gateway 多 Key、扫码配对与内网穿透（key / pair / tunnel 子命令）
+axon gateway pair [--relay <URL>]      # 生成移动端一次性扫码配对二维码（启用穿透或传 --relay 时嵌入穿透参数）
+axon gateway tunnel status             # 查看零配置内网穿透配置、宿主指纹与实时会话统计
 ```
 
 `setup` 在本地验证并原子写入配置；手工修改 `config.toml` 或相邻 `.env` 后，后续命令执行时会自动重新加载。

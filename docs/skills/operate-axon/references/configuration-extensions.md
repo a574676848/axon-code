@@ -79,6 +79,10 @@ axon mcp logout <server-id>           # 清除本地 token 与待完成会话
 | `remote.gateway.auth_keys` | Gateway 多 Key 存储文件路径（空串表示运行时根下 `data/gateway/auth-keys.json`） |
 | `remote.gateway.legacy_token_enabled` | 是否保留全局 token 访问业务路由；关闭后只有签发的 Key 生效 |
 | `remote.gateway.mdns_enabled` | 是否在局域网广播 `_axon._tcp.local.` mDNS 服务发现（默认 `false`） |
+| `remote.tunnel.enabled` | 是否启用零配置内网穿透（默认 `false`） |
+| `remote.tunnel.relay_urls` | 中继节点 WebSocket 地址列表，多个用逗号分隔 |
+| `remote.tunnel.p2p_enabled` | 是否启用并行 UDP P2P 打洞直连升级（默认 `true`） |
+| `remote.tunnel.udp_reflect_addr` | 可选 UDP 地址反射器（`host:port`），空串关闭反射探测 |
 
 ### 语音
 

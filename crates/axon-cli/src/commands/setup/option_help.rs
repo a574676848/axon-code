@@ -66,6 +66,18 @@ fn remote_key_detail(key: &str) -> Option<&'static str> {
         "remote.gateway.mdns_enabled" => Some(
             "是否在局域网广播 _axon._tcp.local. mDNS 服务发现；开启后仅公开主机名、端口与协议版本，不包含任何密钥。",
         ),
+        "remote.tunnel.enabled" => Some(
+            "是否启用零配置内网穿透；开启后 Daemon 将出站连接至中继节点，并在内层继续执行两级网关 Key 鉴权。",
+        ),
+        "remote.tunnel.relay_urls" => Some(
+            "逗号分隔的 axon-relay WebSocket 地址列表，例如 wss://relay.example.com/relay/v1/ws。",
+        ),
+        "remote.tunnel.p2p_enabled" => {
+            Some("在建立 Relay 密文隧道后是否并行尝试 UDP P2P 打洞升级，失败自动留在 Relay。")
+        }
+        "remote.tunnel.udp_reflect_addr" => {
+            Some("可选 UDP 反射器地址（host:port），用于 NAT 打洞时收集公网端口映射。")
+        }
         _ => None,
     }
 }

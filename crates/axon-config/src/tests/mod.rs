@@ -119,6 +119,10 @@ fn config_key_registry_exposes_editability() {
         "remote.gateway.auth_keys",
         "remote.gateway.legacy_token_enabled",
         "remote.gateway.mdns_enabled",
+        "remote.tunnel.enabled",
+        "remote.tunnel.relay_urls",
+        "remote.tunnel.p2p_enabled",
+        "remote.tunnel.udp_reflect_addr",
     ];
 
     for key in editable_keys {

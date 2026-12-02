@@ -568,12 +568,15 @@ fn resolve_token_env_name() -> String {
         .unwrap_or_else(|| endpoint::FALLBACK_TOKEN_ENV.to_owned())
 }
 
-/// 生效档案是否为云端档案。
+/// 生效档案是否为远程档案（云端或穿透）。
 #[must_use]
 pub fn active_is_cloud() -> bool {
-    runtime()
-        .active()
-        .is_some_and(|entry| matches!(entry.profile.spec, EndpointSpec::Cloud { .. }))
+    runtime().active().is_some_and(|entry| {
+        matches!(
+            entry.profile.spec,
+            EndpointSpec::Cloud { .. } | EndpointSpec::Tunnel { .. }
+        )
+    })
 }
 
 /// 生效档案的中文名称；无档案时给「未连接」。

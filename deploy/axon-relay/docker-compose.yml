@@ -1,0 +1,21 @@
+services:
+  axon-relay:
+    build:
+      context: ../..
+      dockerfile: deploy/axon-relay/Dockerfile
+    container_name: axon-relay
+    restart: unless-stopped
+    ports:
+      - "8443:8443"
+      - "3478:3478/udp"
+    command:
+      - "--bind"
+      - "0.0.0.0:8443"
+      - "--udp-reflect-bind"
+      - "0.0.0.0:3478"
+      - "--max-conns-per-ip"
+      - "64"
+      - "--max-sessions-per-host"
+      - "32"
+      - "--max-bytes-per-sec"
+      - "8388608"

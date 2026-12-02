@@ -1,13 +1,25 @@
 //! 网关传输端口抽象：屏蔽直连 HTTP/WS 与加密穿透隧道的底层差异。
 //!
-//! 当前默认实现 [`DirectHttpWsTransport`] 走系统根证书校验的 HTTP 与 WebSocket 直连；
-//! 后续移动端零配置穿透隧道只需实现 [`GatewayTransport`] 并通过 [`install_transport`] 挂载，
-//! 上层 [`crate::gateway`] 与配置模块无需感知传输差异。
+//! 默认传输实现 [`RoutingGatewayTransport`] 根据目标端点自动分流：
+//! - `http://` / `https://`：走 [`DirectHttpWsTransport`]（`ureq` + 操作系统根证书校验）；
+//! - `axon-tunnel://`：复用当前激活穿透档案的 [`TunnelTransport`]（Noise_IK + Relay/P2P）。
 
-use std::sync::{Arc, OnceLock, RwLock};
+/// 加密穿透传输客户端实现。
+pub mod tunnel_client;
+mod tunnel_handshake;
+mod tunnel_mux;
+mod tunnel_p2p;
+
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::Duration;
 
 use crate::connection::endpoint;
+use crate::connection::profile::EndpointSpec;
+
+pub use tunnel_client::{
+    TunnelClientConfig, TunnelLinkMode, TunnelLinkStatus, TunnelTransport, TunnelWebSocketStream,
+    TunnelWsFrame,
+};
 
 /// 传输层错误分类，供探活与网关动词层按不同修复动作翻译文案。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -19,9 +31,9 @@ pub enum TransportError {
         /// 中文诊断详情。
         message: String,
     },
-    /// 连接不可达、TLS 握手失败或协议错误。
+    /// 连接不可达、TLS 握手 / TOFU 指纹校验失败或协议错误。
     Unreachable {
-        /// 是否属于 TLS 证书或握手错误。
+        /// 是否属于 TLS 证书或宿主机公钥指纹校验失败。
         certificate: bool,
         /// 中文诊断详情。
         message: String,
@@ -35,7 +47,7 @@ pub enum TransportError {
 
 /// 客户端到 Axon Daemon 网关的统一传输端口。
 pub trait GatewayTransport: Send + Sync {
-    /// 传输类型标签，用于诊断输出（例如 `"direct"`、`"tunnel"`）。
+    /// 传输类型标签，用于诊断输出（例如 `"direct"`、`"tunnel"`、`"routing"`）。
     fn kind(&self) -> &'static str;
 
     /// 发起一次带 Bearer 鉴权的 GET 请求，返回状态码与响应正文。
@@ -230,9 +242,205 @@ impl GatewayTransport for DirectHttpWsTransport {
     }
 }
 
+/// 按 URL 协议自动路由到直连 HTTP/WS 或缓存穿透隧道的默认传输实现。
+#[derive(Debug, Default)]
+pub struct RoutingGatewayTransport;
+
+impl GatewayTransport for RoutingGatewayTransport {
+    fn kind(&self) -> &'static str {
+        "routing"
+    }
+
+    fn get(
+        &self,
+        url: &str,
+        token: Option<&str>,
+        timeout: Duration,
+    ) -> Result<(u16, String), TransportError> {
+        if url.starts_with(endpoint::TUNNEL_SCHEME_PREFIX) {
+            let client = active_or_create_tunnel_client()?;
+            return client.get(url, token, timeout);
+        }
+        DirectHttpWsTransport.get(url, token, timeout)
+    }
+
+    fn post_json(
+        &self,
+        url: &str,
+        token: Option<&str>,
+        body: &str,
+        timeout: Duration,
+    ) -> Result<(u16, String), TransportError> {
+        if url.starts_with(endpoint::TUNNEL_SCHEME_PREFIX) {
+            let client = active_or_create_tunnel_client()?;
+            return client.post_json(url, token, body, timeout);
+        }
+        DirectHttpWsTransport.post_json(url, token, body, timeout)
+    }
+
+    fn patch_json(
+        &self,
+        url: &str,
+        token: Option<&str>,
+        body: &str,
+        timeout: Duration,
+    ) -> Result<(u16, String), TransportError> {
+        if url.starts_with(endpoint::TUNNEL_SCHEME_PREFIX) {
+            let client = active_or_create_tunnel_client()?;
+            return client.patch_json(url, token, body, timeout);
+        }
+        DirectHttpWsTransport.patch_json(url, token, body, timeout)
+    }
+
+    fn delete(
+        &self,
+        url: &str,
+        token: Option<&str>,
+        timeout: Duration,
+    ) -> Result<(u16, String), TransportError> {
+        if url.starts_with(endpoint::TUNNEL_SCHEME_PREFIX) {
+            let client = active_or_create_tunnel_client()?;
+            return client.delete(url, token, timeout);
+        }
+        DirectHttpWsTransport.delete(url, token, timeout)
+    }
+}
+
+struct CachedTunnelClient {
+    config: TunnelClientConfig,
+    client: Arc<TunnelTransport>,
+}
+
+fn tunnel_cache() -> &'static Mutex<Option<CachedTunnelClient>> {
+    static CACHE: OnceLock<Mutex<Option<CachedTunnelClient>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(None))
+}
+
+fn active_tunnel_config() -> Result<TunnelClientConfig, TransportError> {
+    let active =
+        crate::connection::runtime()
+            .active()
+            .ok_or_else(|| TransportError::Unreachable {
+                certificate: false,
+                message: "当前没有活跃连接档案".to_owned(),
+            })?;
+    match active.profile.spec {
+        EndpointSpec::Tunnel {
+            host_public_key,
+            host_fingerprint,
+            relay_urls,
+            p2p_enabled,
+            udp_reflect_addr,
+            ..
+        } => Ok(TunnelClientConfig {
+            host_public_key,
+            host_fingerprint,
+            relay_urls,
+            p2p_enabled,
+            udp_reflect_addr,
+        }),
+        _ => Err(TransportError::Unreachable {
+            certificate: false,
+            message: "当前连接档案不是穿透模式".to_owned(),
+        }),
+    }
+}
+
+fn active_or_create_tunnel_client() -> Result<Arc<TunnelTransport>, TransportError> {
+    let config = active_tunnel_config()?;
+    let mut guard = tunnel_cache()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(existing) = guard.as_ref()
+        && existing.config == config
+    {
+        return Ok(Arc::clone(&existing.client));
+    }
+    let client = Arc::new(TunnelTransport::new(config.clone()));
+    *guard = Some(CachedTunnelClient {
+        config,
+        client: Arc::clone(&client),
+    });
+    Ok(client)
+}
+
+/// 清理已缓存的全局穿透客户端（切档或测试重置时调用）。
+pub fn clear_cached_tunnel_client() {
+    let mut guard = tunnel_cache()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    *guard = None;
+}
+
+/// 读取当前全局缓存穿透客户端的链路观测状态（仅在穿透档案已建连或建连过时有值）。
+#[must_use]
+pub fn active_tunnel_link_status() -> Option<TunnelLinkStatus> {
+    let guard = tunnel_cache()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    guard.as_ref().map(|entry| entry.client.link_status())
+}
+
+/// 经当前激活的穿透档案建立多路复用 WebSocket 逻辑流。
+///
+/// # Errors
+///
+/// 当前档案非穿透模式、隧道不可达或网关握手拒绝时返回 [`TransportError`]。
+pub async fn open_active_tunnel_websocket(
+    path: &str,
+    token: Option<&str>,
+    timeout: Duration,
+) -> Result<TunnelWebSocketStream, TransportError> {
+    let client = active_or_create_tunnel_client()?;
+    client.open_websocket(path, token, timeout).await
+}
+
+/// 在同步上下文中经当前激活的穿透档案探测一次 WebSocket 逻辑流连通性。
+///
+/// # Errors
+///
+/// 握手或穿透建连失败时返回 [`TransportError`]。
+pub fn probe_active_tunnel_websocket(
+    path: &str,
+    token: Option<&str>,
+    timeout: Duration,
+) -> Result<(), TransportError> {
+    let client = active_or_create_tunnel_client()?;
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    let path_owned = path.to_owned();
+    let token_owned = token.map(str::to_owned);
+    std::thread::spawn(move || {
+        let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+        else {
+            let _ = tx.send(Err(TransportError::Unreachable {
+                certificate: false,
+                message: "创建临时探测运行时失败".to_owned(),
+            }));
+            return;
+        };
+        let res = rt.block_on(async move {
+            let stream = client
+                .open_websocket(&path_owned, token_owned.as_deref(), timeout)
+                .await?;
+            stream.close().await;
+            Ok(())
+        });
+        let _ = tx.send(res);
+    });
+    match rx.recv_timeout(timeout + Duration::from_millis(200)) {
+        Ok(res) => res,
+        Err(_) => Err(TransportError::Timeout {
+            connect_phase: true,
+            message: "探测隧道 WebSocket 超时".to_owned(),
+        }),
+    }
+}
+
 fn transport_slot() -> &'static RwLock<Arc<dyn GatewayTransport>> {
     static SLOT: OnceLock<RwLock<Arc<dyn GatewayTransport>>> = OnceLock::new();
-    SLOT.get_or_init(|| RwLock::new(Arc::new(DirectHttpWsTransport)))
+    SLOT.get_or_init(|| RwLock::new(Arc::new(RoutingGatewayTransport)))
 }
 
 /// 注册当前生效的网关传输实现。

@@ -177,6 +177,39 @@ pub enum EndpointSpec {
         )]
         candidate_http_bases: Vec<String>,
     },
+    /// 经零配置穿透连接远程网关（Noise_IK 端到端加密 + Relay / P2P 混合传输）。
+    Tunnel {
+        /// 宿主机静态 X25519 公钥（标准 Base64，32 字节）。
+        #[serde(rename = "hostPublicKey")]
+        host_public_key: String,
+        /// 宿主机静态公钥 SHA-256 指纹（TOFU 校验依据，形如 `sha256:...`）。
+        #[serde(rename = "hostFingerprint")]
+        host_fingerprint: String,
+        /// Relay WebSocket 地址候选列表（按优先级降序）。
+        #[serde(rename = "relayUrls")]
+        relay_urls: Vec<String>,
+        /// 可选的局域网直连候选地址。
+        #[serde(
+            rename = "lanCandidates",
+            default,
+            skip_serializing_if = "Vec::is_empty"
+        )]
+        lan_candidates: Vec<String>,
+        /// 是否允许并行发起 UDP P2P 打洞升级。
+        #[serde(rename = "p2pEnabled", default = "default_tunnel_p2p")]
+        p2p_enabled: bool,
+        /// 可选的 UDP 地址反射器（`host:port`）。
+        #[serde(
+            rename = "udpReflectAddr",
+            default,
+            skip_serializing_if = "Option::is_none"
+        )]
+        udp_reflect_addr: Option<String>,
+    },
+}
+
+const fn default_tunnel_p2p() -> bool {
+    true
 }
 
 impl Default for EndpointSpec {
@@ -219,6 +252,29 @@ impl EndpointSpec {
         }
     }
 
+    /// 构造零配置穿透档案规格。
+    #[must_use]
+    pub fn tunnel(
+        host_public_key: impl Into<String>,
+        host_fingerprint: impl Into<String>,
+        relay_urls: Vec<String>,
+        lan_candidates: Vec<String>,
+        p2p_enabled: bool,
+        udp_reflect_addr: Option<String>,
+    ) -> Self {
+        Self::Tunnel {
+            host_public_key: host_public_key.into(),
+            host_fingerprint: host_fingerprint.into(),
+            relay_urls,
+            lan_candidates,
+            p2p_enabled,
+            udp_reflect_addr: udp_reflect_addr.and_then(|value| {
+                let trimmed = value.trim().to_owned();
+                (!trimmed.is_empty()).then_some(trimmed)
+            }),
+        }
+    }
+
     /// 列出主地址与全部去重后的 HTTP 候选地址。
     #[must_use]
     pub fn candidate_http_bases(&self) -> Vec<String> {
@@ -237,19 +293,24 @@ impl EndpointSpec {
                 }
                 all
             }
+            Self::Tunnel { lan_candidates, .. } => lan_candidates.clone(),
         }
     }
 
-    /// 是否为云端档案。
+    /// 是否为远程档案（云端或穿透，均不操作本机 daemon 运行态）。
     #[must_use]
     pub const fn is_cloud(&self) -> bool {
-        matches!(self, Self::Cloud { .. })
+        !matches!(self, Self::Local)
     }
 
     /// 对外展示的模式名。
     #[must_use]
     pub const fn mode_label(&self) -> &'static str {
-        if self.is_cloud() { "云端" } else { "本机" }
+        match self {
+            Self::Local => "本机",
+            Self::Cloud { .. } => "云端",
+            Self::Tunnel { .. } => "穿透",
+        }
     }
 }
 
@@ -351,6 +412,21 @@ impl BackendProfile {
         Self {
             label: label.into(),
             spec: EndpointSpec::cloud_with_candidates(http_base, ws_base, candidates),
+            credential,
+            caps: CapsState::Unknown,
+        }
+    }
+
+    /// 零配置穿透档案。
+    #[must_use]
+    pub fn tunnel(
+        label: impl Into<String>,
+        spec: EndpointSpec,
+        credential: CredentialSource,
+    ) -> Self {
+        Self {
+            label: label.into(),
+            spec,
             credential,
             caps: CapsState::Unknown,
         }
@@ -504,5 +580,27 @@ mod tests {
         );
         assert_eq!(entry.id, "local");
         assert!(entry.profile.credential.needs_user_input());
+
+        let tunnel_profile = BackendProfile::tunnel(
+            "家中工作站",
+            EndpointSpec::tunnel(
+                "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+                "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+                vec!["wss://relay.example.com/relay/v1/ws".to_owned()],
+                vec!["http://192.168.1.10:3143".to_owned()],
+                true,
+                Some("relay.example.com:3478".to_owned()),
+            ),
+            CredentialSource::Keychain {
+                key_id: "k-tunnel".to_owned(),
+            },
+        );
+        assert_eq!(tunnel_profile.spec.mode_label(), "穿透");
+        assert!(tunnel_profile.is_cloud());
+        let tunnel_json = serde_json::to_value(&tunnel_profile).expect("应可序列化穿透档案");
+        assert_eq!(tunnel_json["spec"]["kind"], "tunnel");
+        let parsed: BackendProfile =
+            serde_json::from_value(tunnel_json).expect("应可反序列化穿透档案");
+        assert_eq!(parsed.spec, tunnel_profile.spec);
     }
 }

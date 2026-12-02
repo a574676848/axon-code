@@ -68,6 +68,22 @@ const CONFIG_COPY: Record<string, ConfigCopy> = {
     label: '保留全局密钥通道',
     detail: '关闭后业务接口只接受已签发的 Key',
   },
+  'remote.tunnel.enabled': {
+    label: '启用零配置穿透',
+    detail: '开启后 Daemon 主动建连 Relay 中继并支持端到端加密访问',
+  },
+  'remote.tunnel.relay_urls': {
+    label: '中继节点地址列表',
+    detail: '填写一个或多个 axon-relay WebSocket 地址，多个用逗号分隔',
+  },
+  'remote.tunnel.p2p_enabled': {
+    label: '并行 P2P 直连升级',
+    detail: '允许握手后自动探测并升级为 UDP 点对点直连以降低延迟',
+  },
+  'remote.tunnel.udp_reflect_addr': {
+    label: 'UDP 地址反射器',
+    detail: '可选填写公网反射地址（host:port）辅助穿透对称型 NAT',
+  },
 };
 
 /** 判断文本里是否含中文。 */

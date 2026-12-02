@@ -140,6 +140,7 @@ mod tool_orchestrator_job;
 mod tool_orchestrator_runtime_capabilities;
 #[path = "tools/shell.rs"]
 mod tool_orchestrator_shell;
+pub mod tunnel_http_adapter;
 #[path = "runtime/turn_execution_ledger.rs"]
 mod turn_execution_ledger;
 mod upgrade_commands;
