@@ -1,10 +1,10 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { rankCandidateList } from '../../conversation/composerCandidates';
-import { Kbd } from './controls';
-import { Text } from './surfaces';
-import { useExitLifecycle } from './useExitLifecycle';
-import { useFocusTrap } from './useFocusTrap';
+import { rankCandidateList } from '@axon/ui-core/conversation/composerCandidates';
+import { Kbd } from '@axon/ui-core/components/ui/controls';
+import { Text } from '@axon/ui-core/components/ui/surfaces';
+import { useExitLifecycle } from '@axon/ui-core/components/ui/useExitLifecycle';
+import { useFocusTrap } from '@axon/ui-core/components/ui/useFocusTrap';
 
 /*
  * 命令面板：`Ctrl + K` 与 `Ctrl + F` 的唯一落点。

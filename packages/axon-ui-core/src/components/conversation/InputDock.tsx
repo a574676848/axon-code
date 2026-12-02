@@ -30,7 +30,7 @@ import { ComposerQuestionCard } from './ComposerQuestionCard';
 import { useQuestionCard } from './useQuestionCard';
 import { Dialog } from '../ui/overlays';
 import { McpServerPanel } from './McpServerPanel';
-import { FOCUS_COMPOSER_WINDOW_EVENT } from '../../desktopGuards';
+import { FOCUS_COMPOSER_WINDOW_EVENT } from '../../hostBridge';
 import { useComposerCommandRun } from './useComposerCommandRun';
 import type { InputDockProps } from './inputDockTypes';
 

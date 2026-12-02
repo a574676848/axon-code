@@ -1,10 +1,10 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Button, Switch } from '../ui/controls';
-import { Banner, Panel, Text, ToggleField } from '../ui/surfaces';
-import * as ipc from '../../ipc';
-import { applyTheme } from '../../theme';
-import { AlertCircleIcon, CheckIcon } from '../../icons';
-import type { ThemeId } from '../../types';
+import { Button, Switch } from '@axon/ui-core/components/ui/controls';
+import { Banner, Panel, Text, ToggleField } from '@axon/ui-core/components/ui/surfaces';
+import * as ipc from '@axon/ui-core/ipc';
+import { applyTheme } from '@axon/ui-core/theme';
+import { AlertCircleIcon, CheckIcon } from '@axon/ui-core/icons';
+import type { ThemeId } from '@axon/ui-core/types';
 import { ShortcutsDialog } from './ShortcutsDialog';
 
 /*

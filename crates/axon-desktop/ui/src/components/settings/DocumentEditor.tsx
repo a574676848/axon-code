@@ -1,8 +1,8 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { AlertCircleIcon, CheckIcon } from '../../icons';
-import * as ipc from '../../ipc';
-import { Button, Textarea } from '../ui/controls';
-import { Banner, Panel, Text } from '../ui/surfaces';
+import { AlertCircleIcon, CheckIcon } from '@axon/ui-core/icons';
+import * as ipc from '@axon/ui-core/ipc';
+import { Button, Textarea } from '@axon/ui-core/components/ui/controls';
+import { Banner, Panel, Text } from '@axon/ui-core/components/ui/surfaces';
 import { SettingsHeaderAction, SettingsHeaderStatus } from './SettingsHeaderSlot';
 
 /*

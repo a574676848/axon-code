@@ -1,11 +1,11 @@
 import React from 'react';
-import * as ipc from '../ipc';
-import type { ShellChoiceItem } from '../types';
-import { ChevronDownIcon } from '../icons';
-import { Dropdown } from '../components/ui/overlays';
+import * as ipc from '@axon/ui-core/ipc';
+import type { ShellChoiceItem } from '@axon/ui-core/types';
+import { ChevronDownIcon } from '@axon/ui-core/icons';
+import { Dropdown } from '@axon/ui-core/components/ui/overlays';
 import { CompassIcon, CubeIcon, GuideArtworkFiles, GuideArtworkTerminal } from './guideArtwork';
 import { guideEntries, type GuideArtworkId } from './registry';
-import { useConnectionFact } from '../connectionState';
+import { useConnectionFact } from '@axon/ui-core/connectionState';
 import type { RailController } from './useRailLayout';
 
 /*

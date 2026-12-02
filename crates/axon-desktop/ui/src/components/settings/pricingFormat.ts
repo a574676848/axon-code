@@ -1,5 +1,5 @@
-import type { PriceRule, PricingStyle } from '../../types';
-import { formatDateTime } from '../pageFormat';
+import type { PriceRule, PricingStyle } from '@axon/ui-core/types';
+import { formatDateTime } from '@axon/ui-core/components/pageFormat';
 
 /*
  * 定价的读写换算，全部是纯函数。

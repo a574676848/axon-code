@@ -1,46 +1,46 @@
 import React from 'react';
-import * as ipc from '../../ipc';
-import type { CronJob, WorkspaceItem } from '../../types';
-import { targetOfSession, useConversation, type SessionSelection } from '../../conversation/useConversation';
-import { sessionGenerationMetrics } from '../../conversation/sessionGeneration';
-import { reflectionNoticeText } from '../../conversation/reflectionNotice';
-import { useConversationObservations } from '../../conversation/useConversationObservations';
-import { coverFace, showsHero, type StageFrame } from '../../conversation/stage';
-import { ConversationHeader } from './ConversationHeader';
-import { SessionOriginBar } from './SessionOriginBar';
-import { CAPABILITY_PENDING_PLACEHOLDER, READ_ONLY_PLACEHOLDER, UNREGISTERED_SESSION_PLACEHOLDER, sessionWriteGate, voiceCapabilityPending, type SessionOriginBarState } from '../../sessionOpening';
-import { ConversationHeaderActions } from './ConversationHeaderActions';
-import { useRuntimeFactsReport } from './useRuntimeFactsReport';
-import { goalSessionSelection } from '../../sessionOpening';
-import { ConversationStream } from './ConversationStream';
-import { ConversationCover } from './ConversationCover';
-import { ConversationFailureCards } from './ConversationFailureCards';
-import { InputDock } from './InputDock';
-import { PlanDock } from './PlanDock';
+import * as ipc from '@axon/ui-core/ipc';
+import type { CronJob, WorkspaceItem } from '@axon/ui-core/types';
+import { targetOfSession, useConversation, type SessionSelection } from '@axon/ui-core/conversation/useConversation';
+import { sessionGenerationMetrics } from '@axon/ui-core/conversation/sessionGeneration';
+import { reflectionNoticeText } from '@axon/ui-core/conversation/reflectionNotice';
+import { useConversationObservations } from '@axon/ui-core/conversation/useConversationObservations';
+import { coverFace, showsHero, type StageFrame } from '@axon/ui-core/conversation/stage';
+import { ConversationHeader } from '@axon/ui-core/components/conversation/ConversationHeader';
+import { SessionOriginBar } from '@axon/ui-core/components/conversation/SessionOriginBar';
+import { CAPABILITY_PENDING_PLACEHOLDER, READ_ONLY_PLACEHOLDER, UNREGISTERED_SESSION_PLACEHOLDER, sessionWriteGate, voiceCapabilityPending, type SessionOriginBarState } from '@axon/ui-core/sessionOpening';
+import { ConversationHeaderActions } from '@axon/ui-core/components/conversation/ConversationHeaderActions';
+import { useRuntimeFactsReport } from '@axon/ui-core/components/conversation/useRuntimeFactsReport';
+import { goalSessionSelection } from '@axon/ui-core/sessionOpening';
+import { ConversationStream } from '@axon/ui-core/components/conversation/ConversationStream';
+import { ConversationCover } from '@axon/ui-core/components/conversation/ConversationCover';
+import { ConversationFailureCards } from '@axon/ui-core/components/conversation/ConversationFailureCards';
+import { InputDock } from '@axon/ui-core/components/conversation/InputDock';
+import { PlanDock } from '@axon/ui-core/components/conversation/PlanDock';
 import { SidebarRight } from '../../sidebarRight/SidebarRight';
 import { useRailLayout } from '../../sidebarRight/useRailLayout';
-import { ConversationActionsProvider, UnfoldingProvider } from './actions';
-import { useConversationActionsValue } from './useConversationActionsValue';
-import { sessionReferenceIndex } from './referenceAnchors';
-import type { ConversationMcp } from '../../conversation/useConversationMcp';
-import { changedFilesOf, workingLineOf } from '../../conversation/transcript';
-import type { SessionRuntimeFacts } from '../../conversation/runtimeFacts';
+import { ConversationActionsProvider, UnfoldingProvider } from '@axon/ui-core/components/conversation/actions';
+import { useConversationActionsValue } from '@axon/ui-core/components/conversation/useConversationActionsValue';
+import { sessionReferenceIndex } from '@axon/ui-core/components/conversation/referenceAnchors';
+import type { ConversationMcp } from '@axon/ui-core/conversation/useConversationMcp';
+import { changedFilesOf, workingLineOf } from '@axon/ui-core/conversation/transcript';
+import type { SessionRuntimeFacts } from '@axon/ui-core/conversation/runtimeFacts';
 import {
   effectiveSessionModelHint,
   resolveConfig,
   resolveEffectiveModel,
   type ResolvedConfig,
-} from '../../conversation/viewConfig';
-import { ConversationWidthControls } from './ConversationWidthControls';
-import { useConversationWidth } from './useConversationWidth';
-import { useExpiringNotice } from './composerNotice';
-import { useSettledValue } from './conversationViewUtils';
-import { useComposerPick } from './useComposerPick';
-import { useReflectionNotice } from './useReflectionNotice';
-import { useExplicitTurnSettings } from './useExplicitTurnSettings';
-import { useOpeningStage } from './useOpeningStage';
-import { useInterruptOnEscape, useRailShortcuts } from './useConversationShortcuts';
-import { useSessionBootstrap } from './useSessionBootstrap';
+} from '@axon/ui-core/conversation/viewConfig';
+import { ConversationWidthControls } from '@axon/ui-core/components/conversation/ConversationWidthControls';
+import { useConversationWidth } from '@axon/ui-core/components/conversation/useConversationWidth';
+import { useExpiringNotice } from '@axon/ui-core/components/conversation/composerNotice';
+import { useSettledValue } from '@axon/ui-core/components/conversation/conversationViewUtils';
+import { useComposerPick } from '@axon/ui-core/components/conversation/useComposerPick';
+import { useReflectionNotice } from '@axon/ui-core/components/conversation/useReflectionNotice';
+import { useExplicitTurnSettings } from '@axon/ui-core/components/conversation/useExplicitTurnSettings';
+import { useOpeningStage } from '@axon/ui-core/components/conversation/useOpeningStage';
+import { useInterruptOnEscape, useRailShortcuts } from '@axon/ui-core/components/conversation/useConversationShortcuts';
+import { useSessionBootstrap } from '@axon/ui-core/components/conversation/useSessionBootstrap';
 
 /*
  * 主区域：首屏、对话过程与右侧栏的组合根。

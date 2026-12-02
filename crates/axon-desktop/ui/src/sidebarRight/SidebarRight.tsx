@@ -3,7 +3,7 @@ import { RailSplitter, RailTabBody, RailTabStrip } from './RailSurface';
 import { activePane, canCloseTab, DEFAULT_PAGE, type RailLayout } from './model';
 import { fileAddress } from './registry';
 import type { RailController } from './useRailLayout';
-import type { ChangedFile } from '../conversation/transcript';
+import type { ChangedFile } from '@axon/ui-core/conversation/transcript';
 
 /*
  * 右侧栏：按会话持有的停靠面。

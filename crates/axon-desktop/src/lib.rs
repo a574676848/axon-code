@@ -9,8 +9,6 @@ pub mod automation;
 pub mod catalog;
 /// 剪贴板：原生通道读写，不经网页剪贴板权限。
 pub mod clipboard;
-/// 配置类能力经网关的共用客户端：请求组装、回执解析与降级判定。
-pub mod config_gateway;
 /// 连接档案：端点解析、状态分层、凭据存储与探活。
 pub mod connection;
 /// 会话：提交、订阅与历史索引。
@@ -31,7 +29,6 @@ pub mod documents;
 pub mod export;
 /// 网关客户端：桌面端访问运行态的唯一入口。
 pub mod gateway;
-mod gateway_voice;
 /// 目标看板：只读目标列表与详情的 IPC 命令。
 pub mod goals;
 /// 输入历史：与 TUI 共用 composer draft 历史。
@@ -167,8 +164,25 @@ pub struct AppState {
     pub conversation: Arc<conversation::ConversationStream>,
 }
 
+/// 初始化跨端共享核心在桌面端的宿主适配端口（凭据库与渠道身份）。
+///
+/// 幂等：由 `main.rs` 早期与 `run()` 同时调用，确保无论是窗口模式、`--self-check`
+/// 还是 `--serve` 调试桥均已完成注入。
+pub fn init_desktop_core() {
+    static INIT: std::sync::Once = std::sync::Once::new();
+    INIT.call_once(|| {
+        axon_client_core::identity::install_client_identity(
+            axon_client_core::identity::ClientIdentity::desktop(),
+        );
+        axon_client_core::connection::secret_store::install_secret_store(Arc::new(
+            connection::desktop_secret_store::DesktopSecretStore,
+        ));
+    });
+}
+
 /// 启动 Axon 桌面应用。
 pub fn run() {
+    init_desktop_core();
     // TLS 底座：网关与供应商两侧都必须用同一个 crypto provider（aws-lc-rs），
     // 否则平台根证书验证与既有握手算法的签名能力会不一致。
     axon_rustls_provider::ensure_rustls_crypto_provider();

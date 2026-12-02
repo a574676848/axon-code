@@ -9,7 +9,7 @@
 import React from 'react';
 import { structuredInputBlock } from '../../conversation/references';
 import type { AttachmentRef } from '../../conversation/transcript';
-import { changesAddress, choiceAddress, fileAddress } from '../../sidebarRight/registry';
+import { changesAddress, choiceAddress, fileAddress } from '../../railAddress';
 import type { ReferenceIndex } from '../../resources/referenceIndex';
 import { resolveReference } from '../../resources/resolveReference';
 import type { ConversationActions } from './actions';

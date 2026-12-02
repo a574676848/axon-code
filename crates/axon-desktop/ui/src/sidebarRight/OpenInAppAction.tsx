@@ -1,8 +1,8 @@
 import React from 'react';
-import * as ipc from '../ipc';
-import type { FileApplicationItem } from '../types';
-import { ChevronDownIcon, FolderOpenIcon, OpenInAppIcon } from '../icons';
-import { Dropdown } from '../components/ui/overlays';
+import * as ipc from '@axon/ui-core/ipc';
+import type { FileApplicationItem } from '@axon/ui-core/types';
+import { ChevronDownIcon, FolderOpenIcon, OpenInAppIcon } from '@axon/ui-core/icons';
+import { Dropdown } from '@axon/ui-core/components/ui/overlays';
 
 /*
  * 「用其他应用打开」：一枚分裂按钮加一张下拉菜单。

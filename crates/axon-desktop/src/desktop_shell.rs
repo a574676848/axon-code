@@ -5,8 +5,7 @@
 
 use std::sync::{Mutex, OnceLock};
 
-mod turn_notifications;
-use turn_notifications::{NotificationState, notification_copy};
+use axon_client_core::notifications::{NotificationState, notification_copy};
 
 use tauri::image::Image;
 use tauri::menu::{IconMenuItem, IsMenuItem, Menu, PredefinedMenuItem};

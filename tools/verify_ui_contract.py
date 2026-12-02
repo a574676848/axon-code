@@ -17,6 +17,7 @@ for _stream in (sys.stdout, sys.stderr):
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 UI_ROOT = REPO_ROOT / "crates" / "axon-desktop" / "ui"
+UI_CORE_SRC = REPO_ROOT / "packages" / "axon-ui-core" / "src"
 
 DASH_RE = re.compile(r"[\u2013\u2014]")
 SCROLL_RE = re.compile(r"addEventListener\(\s*['\"]scroll['\"]")
@@ -145,7 +146,9 @@ def check_ui_contract() -> int:
     src_root = UI_ROOT / "src"
     src_files = [
         path
-        for path in sorted(src_root.rglob("*"))
+        for root in (src_root, UI_CORE_SRC)
+        if root.is_dir()
+        for path in sorted(root.rglob("*"))
         if path.is_file() and path.suffix in {".ts", ".tsx", ".css"}
     ]
     # 随包发布的静态页（应用入口与兜底页）同样受契约约束：它们不是 bundle 的一部分，
@@ -244,7 +247,7 @@ def check_ui_contract() -> int:
         gate.pass_msg("100% offline self-hosted; zero external CDN")
 
     print("5. Checking font contract (system stack only, zero bundled webfont)...", end="")
-    tokens_css = src_root / "tokens.css"
+    tokens_css = UI_CORE_SRC / "tokens.css" if (UI_CORE_SRC / "tokens.css").is_file() else src_root / "tokens.css"
     tokens_text = read_text(tokens_css) if tokens_css.is_file() else ""
     problems = []
     if "@font-face" in tokens_text:
@@ -353,7 +356,12 @@ def check_ui_contract() -> int:
     print("7. Checking zero third-party design-system brand wording in desktop sources...")
     brand_hits: list[str] = []
     brand_files: list[Path] = []
-    for rel in ("crates/axon-desktop/src", "crates/axon-desktop/ui/src"):
+    for rel in (
+        "crates/axon-desktop/src",
+        "crates/axon-client-core/src",
+        "crates/axon-desktop/ui/src",
+        "packages/axon-ui-core/src",
+    ):
         scan_root = REPO_ROOT / rel
         if not scan_root.is_dir():
             continue
@@ -464,6 +472,8 @@ def check_ui_contract() -> int:
         # 产物新鲜度要覆盖全部构建输入：入口页、构建配置与随包静态页同样是 dist 的来源，
         # 只看 src 会让「改了 index.html 或 public/ 却忘了重建」悄悄过关。
         inputs = [path for path in src_root.rglob("*") if path.is_file()]
+        if UI_CORE_SRC.is_dir():
+            inputs.extend(path for path in UI_CORE_SRC.rglob("*") if path.is_file())
         for extra in ("index.html", "vite.config.ts", "package.json", "tsconfig.json"):
             candidate = UI_ROOT / extra
             if candidate.is_file():

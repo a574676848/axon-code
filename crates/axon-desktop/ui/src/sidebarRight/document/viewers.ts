@@ -1,4 +1,4 @@
-import { HIGHLIGHT_KEYS } from '../../components/conversation/codeHighlight';
+import { HIGHLIGHT_KEYS } from '@axon/ui-core/components/conversation/codeHighlight';
 
 /*
  * 文档查看页的渲染器注册表。

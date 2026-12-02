@@ -1,9 +1,9 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { AlertCircleIcon, PlusIcon, TrashIcon } from '../../icons';
-import * as ipc from '../../ipc';
-import type { VoiceConfigDto } from '../../types';
-import { Button } from '../ui/controls';
-import { Select } from '../ui/overlays';
+import { AlertCircleIcon, PlusIcon, TrashIcon } from '@axon/ui-core/icons';
+import * as ipc from '@axon/ui-core/ipc';
+import type { VoiceConfigDto } from '@axon/ui-core/types';
+import { Button } from '@axon/ui-core/components/ui/controls';
+import { Select } from '@axon/ui-core/components/ui/overlays';
 import {
   Banner,
   EmptyState,
@@ -11,7 +11,7 @@ import {
   Panel,
   SectionHeading,
   Text,
-} from '../ui/surfaces';
+} from '@axon/ui-core/components/ui/surfaces';
 import { SettingsHeaderAction } from './SettingsHeaderSlot';
 import { VoiceChannelProfileCard } from './VoiceChannelProfileCard';
 import { VoiceInputSettings } from './VoiceInputSettings';

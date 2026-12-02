@@ -1,10 +1,10 @@
 import React from 'react';
-import { AlertCircleIcon, BrainIcon, ChecklistIcon, ClockIcon, FolderIcon, IconPanelLeft, SearchIcon, SettingsIcon } from '../icons';
-import { NavGlide, NewSessionButton, SidebarColumn } from './ui/shell';
-import { Dropdown, MenuItem, MenuLabel, MenuSeparator } from './ui/overlays';
-import { alignSpinnerPhase, StateDot } from './ui/surfaces';
-import type { RailActivity, RailActivityCue } from './railActivity';
-import type { NavTab } from '../types';
+import { AlertCircleIcon, BrainIcon, ChecklistIcon, ClockIcon, FolderIcon, IconPanelLeft, SearchIcon, SettingsIcon } from '@axon/ui-core/icons';
+import { NavGlide, NewSessionButton, SidebarColumn } from '@axon/ui-core/components/ui/shell';
+import { Dropdown, MenuItem, MenuLabel, MenuSeparator } from '@axon/ui-core/components/ui/overlays';
+import { alignSpinnerPhase, StateDot } from '@axon/ui-core/components/ui/surfaces';
+import type { RailActivity, RailActivityCue } from '@axon/ui-core/components/railActivity';
+import type { NavTab } from '@axon/ui-core/types';
 
 /*
  * 图标轨：侧边栏折叠后的 56px 形态。

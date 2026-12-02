@@ -10,11 +10,11 @@ import {
   PlusIcon,
   SplitIcon,
   TerminalIcon,
-} from '../icons';
-import { EmptyState } from '../components/ui/surfaces';
-import { FileTree } from '../components/conversation/fileTree';
-import { FileTypeIcon } from '../components/conversation/fileIcons';
-import type { ChangedFile } from '../conversation/transcript';
+} from '@axon/ui-core/icons';
+import { EmptyState } from '@axon/ui-core/components/ui/surfaces';
+import { FileTree } from '@axon/ui-core/components/conversation/fileTree';
+import { FileTypeIcon } from '@axon/ui-core/components/conversation/fileIcons';
+import type { ChangedFile } from '@axon/ui-core/conversation/transcript';
 import { ChangesReview } from './ChangesReview';
 import { ChoiceBody } from './ChoiceBody';
 import { DocumentPreview } from './DocumentPreview';

@@ -1,30 +1,30 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { CronJob, DesktopPreferences, NavTab, SettingsSection, WorkspaceItem } from './types';
-import * as ipc from './ipc';
-import { listenSessionActivity, listenOpenSession } from './sessionEvents';
+import type { CronJob, DesktopPreferences, NavTab, SettingsSection, WorkspaceItem } from '@axon/ui-core/types';
+import * as ipc from '@axon/ui-core/ipc';
+import { listenSessionActivity, listenOpenSession } from '@axon/ui-core/sessionEvents';
 import { useWindowTitle } from './useWindowTitle';
 import { Sidebar } from './components/Sidebar';
 import { BasicSettingsPanel } from './components/BasicSettingsPanel';
-import { GatewayUnconnected, GatewayUnavailableStage } from './components/GatewayUnconnected';
+import { GatewayUnconnected, GatewayUnavailableStage } from '@axon/ui-core/components/GatewayUnconnected';
 import { ConversationView } from './components/conversation/ConversationView';
-import { ErrorBoundary } from './components/conversation/ErrorBoundary';
-import type { SessionSelection } from './conversation/useConversation';
-import { useConversationMcp } from './conversation/useConversationMcp';
-import { useSkillCatalog } from './conversation/skillCatalog';
-import { clearedAtSettle, markForNotice } from './conversation/sessionMarks';
-import { sameRuntimeFacts, type SessionRuntimeFacts } from './conversation/runtimeFacts';
-import { LoadingState, Text } from './components/ui/surfaces';
-import { Dialog } from './components/ui/modal';
+import { ErrorBoundary } from '@axon/ui-core/components/conversation/ErrorBoundary';
+import type { SessionSelection } from '@axon/ui-core/conversation/useConversation';
+import { useConversationMcp } from '@axon/ui-core/conversation/useConversationMcp';
+import { useSkillCatalog } from '@axon/ui-core/conversation/skillCatalog';
+import { clearedAtSettle, markForNotice } from '@axon/ui-core/conversation/sessionMarks';
+import { sameRuntimeFacts, type SessionRuntimeFacts } from '@axon/ui-core/conversation/runtimeFacts';
+import { LoadingState, Text } from '@axon/ui-core/components/ui/surfaces';
+import { Dialog } from '@axon/ui-core/components/ui/modal';
 import { WindowChrome } from './components/ui/WindowChrome';
 import { CommandPalette } from './components/ui/CommandPalette';
-import { AutomationPage } from './components/AutomationPage';
-import { GoalsPage } from './components/goals/GoalsPage';
-import { goalSessionSelection, originBarFor } from './sessionOpening';
-import { useLastViewRestore } from './useLastViewRestore';
-import { useSessionPresence } from './useSessionPresence';
+import { AutomationPage } from '@axon/ui-core/components/AutomationPage';
+import { GoalsPage } from '@axon/ui-core/components/goals/GoalsPage';
+import { goalSessionSelection, originBarFor } from '@axon/ui-core/sessionOpening';
+import { useLastViewRestore } from '@axon/ui-core/useLastViewRestore';
+import { useSessionPresence } from '@axon/ui-core/useSessionPresence';
 import { buildPaletteItems } from './paletteItems';
-import { MemoryPage } from './components/MemoryPage';
-import { WorkspaceOverview } from './components/WorkspaceOverview';
+import { MemoryPage } from '@axon/ui-core/components/MemoryPage';
+import { WorkspaceOverview } from '@axon/ui-core/components/WorkspaceOverview';
 import {
   FOCUS_COMPOSER_EVENT,
   FOCUS_COMPOSER_WINDOW_EVENT,
@@ -38,12 +38,12 @@ import {
   registerSwitchGuard,
   switchProfile,
   useConnectionFact,
-} from './connectionState';
-import { useConnectionProbe } from './useConnectionProbe';
-import { composerHasDraft } from './composerDraft';
+} from '@axon/ui-core/connectionState';
+import { useConnectionProbe } from '@axon/ui-core/useConnectionProbe';
+import { composerHasDraft } from '@axon/ui-core/composerDraft';
 import { OnboardingWindow } from './components/onboarding/OnboardingWindow';
 import { notifyDesktopReady, useWindowDynamicSurfaces } from './windowSurfaces';
-import { useWorkspacesFeed } from './useWorkspacesFeed';
+import { useWorkspacesFeed } from '@axon/ui-core/useWorkspacesFeed';
 
 /*
  * 应用外壳：左侧工作区与会话，右侧主区域，设置以浮层弹窗叠加。

@@ -29,7 +29,7 @@ EXCLUDED_PARTS = {
 # 单文件行数硬限（AGENTS.md）：超过即必须按职责拆分。
 MAX_SOURCE_LINES = 700
 SOURCE_SUFFIXES = (".rs", ".ts", ".tsx")
-SOURCE_DIRS = ("crates", "apps", "tools")
+SOURCE_DIRS = ("crates", "packages", "apps", "tools")
 # 字符串字面量（含 raw string）在判注释前先抠掉。
 STRING_LITERAL = re.compile(r'r#*".*?"#*|b?"(?:[^"\\]|\\.)*"', re.DOTALL)
 DASH = re.compile(r"[\u2013\u2014]")
@@ -271,7 +271,7 @@ def verify_naming(root: Path) -> None:
 
 def quality_files(root: Path) -> list[Path]:
     paths = [root / name for name in ("README.md", "Cargo.toml", "Cargo.lock", "rust-toolchain.toml")]
-    for directory in (root / "crates", root / "docs", root / "tools"):
+    for directory in (root / "crates", root / "packages", root / "docs", root / "tools"):
         if directory.exists():
             for path in directory.rglob("*"):
                 if path.is_file() and path.suffix in {".md", ".rs", ".toml", ".json", ".ps1", ".py"}:

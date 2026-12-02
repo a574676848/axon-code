@@ -7,12 +7,12 @@ import {
   SearchIcon,
   ViewGroupTreeIcon,
   WorkspaceAddIcon,
-} from '../icons';
-import { IconButton, Input } from './ui/controls';
-import { Text } from './ui/surfaces';
+} from '@axon/ui-core/icons';
+import { IconButton, Input } from '@axon/ui-core/components/ui/controls';
+import { Text } from '@axon/ui-core/components/ui/surfaces';
 import { ROW_ICON_COLUMN } from './SidebarRows';
-import { ViewOptionsMenu, groupModeTitle } from './ViewOptionsMenu';
-import type { ArchivedFilter, GroupMode, OrderMode } from './ViewOptionsMenu';
+import { ViewOptionsMenu, groupModeTitle } from '@axon/ui-core/components/ViewOptionsMenu';
+import type { ArchivedFilter, GroupMode, OrderMode } from '@axon/ui-core/components/ViewOptionsMenu';
 
 /*
  * 侧边栏头部组件：40px 沉浸式品牌拖拽行与工作区分组搜索条。

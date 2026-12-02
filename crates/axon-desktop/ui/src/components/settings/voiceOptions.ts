@@ -10,7 +10,7 @@ import type {
   VoiceChannelInput,
   VoiceModelDto,
   VoiceModelInput,
-} from '../../voiceTypes';
+} from '@axon/ui-core/voiceTypes';
 
 /** 下拉项结构（与 `SelectOption` 兼容，独立定义以避免测试路径耦合 UI 模块）。 */
 export interface VoiceSelectOption {

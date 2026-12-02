@@ -1,12 +1,12 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { connectionSummary, readoutText } from '../connectionReadout';
-import { latencyText, switchProfile, useConnectionFact } from '../connectionState';
-import type { McpHeaderReading } from '../conversation/mcpReading';
-import { sidebarReadouts } from '../conversation/sidebarReading';
-import { ChevronDownIcon, PulseIcon } from '../icons';
+import { connectionSummary, readoutText } from '@axon/ui-core/connectionReadout';
+import { latencyText, switchProfile, useConnectionFact } from '@axon/ui-core/connectionState';
+import type { McpHeaderReading } from '@axon/ui-core/conversation/mcpReading';
+import { sidebarReadouts } from '@axon/ui-core/conversation/sidebarReading';
+import { ChevronDownIcon, PulseIcon } from '@axon/ui-core/icons';
 import { ROW_ICON_COLUMN, ROW_STATE } from './SidebarRows';
-import { Dropdown, MenuItem, MenuLabel, MenuSeparator } from './ui/overlays';
-import { STATE_ICON_INK, Text } from './ui/surfaces';
+import { Dropdown, MenuItem, MenuLabel, MenuSeparator } from '@axon/ui-core/components/ui/overlays';
+import { STATE_ICON_INK, Text } from '@axon/ui-core/components/ui/surfaces';
 
 /*
  * 侧栏连接胶囊（设计系统 §14.1.2）。

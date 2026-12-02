@@ -1,5 +1,5 @@
 import React from 'react';
-import { Markdown } from '../../components/conversation/Markdown';
+import { Markdown } from '@axon/ui-core/components/conversation/Markdown';
 import { BodyShell } from './parts';
 import type { ViewerProps } from './contract';
 

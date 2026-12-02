@@ -15,6 +15,7 @@ workspace = true
 
 [dependencies]
 arboard = "3"
+axon-client-core = { path = "../axon-client-core" }
 axon-config = { path = "../axon-config" }
 axon-jsonl = { path = "../axon-jsonl" }
 axon-rustls-provider = { path = "../axon-rustls-provider" }

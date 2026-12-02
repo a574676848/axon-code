@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { AlertCircleIcon, PlusIcon, RefreshIcon, RetryIcon, SpinnerIcon } from '../../icons';
-import type { ProfileView } from '../../connectionTypes';
-import * as ipc from '../../ipc';
+import { AlertCircleIcon, PlusIcon, RefreshIcon, RetryIcon, SpinnerIcon } from '@axon/ui-core/icons';
+import type { ProfileView } from '@axon/ui-core/connectionTypes';
+import * as ipc from '@axon/ui-core/ipc';
 import {
   deleteProfile,
   ensureConnectionLoaded,
@@ -10,10 +10,10 @@ import {
   retryProbe,
   switchProfile,
   useConnectionFact,
-} from '../../connectionState';
-import { Button } from '../ui/controls';
-import { Banner, Chip, LoadingState, SectionHeading, StateDot, Text } from '../ui/surfaces';
-import { CardList, EntityCard } from '../ui/cards';
+} from '@axon/ui-core/connectionState';
+import { Button } from '@axon/ui-core/components/ui/controls';
+import { Banner, Chip, LoadingState, SectionHeading, StateDot, Text } from '@axon/ui-core/components/ui/surfaces';
+import { CardList, EntityCard } from '@axon/ui-core/components/ui/cards';
 import { ConnectionProfileDialog } from './ConnectionProfileDialog';
 import { KeyManagementCard } from './KeyManagementCard';
 

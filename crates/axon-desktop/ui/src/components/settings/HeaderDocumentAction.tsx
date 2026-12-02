@@ -1,9 +1,9 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { AlertCircleIcon, FolderIcon, SettingsIcon } from '../../icons';
-import type { DocumentItem, SettingsSection } from '../../types';
-import * as ipc from '../../ipc';
-import { Button } from '../ui/controls';
-import { Text } from '../ui/surfaces';
+import { AlertCircleIcon, FolderIcon, SettingsIcon } from '@axon/ui-core/icons';
+import type { DocumentItem, SettingsSection } from '@axon/ui-core/types';
+import * as ipc from '@axon/ui-core/ipc';
+import { Button } from '@axon/ui-core/components/ui/controls';
+import { Text } from '@axon/ui-core/components/ui/surfaces';
 
 /*
  * 分区级「打开」动作：排在分区标题行右端，只保留一个入口，目标随当前分区切换。

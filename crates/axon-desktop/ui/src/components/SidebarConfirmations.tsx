@@ -1,8 +1,8 @@
 import React from 'react';
-import type { SessionItem, WorkspaceItem } from '../types';
-import type { SessionRuntimeFacts } from '../conversation/runtimeFacts';
-import { Text } from './ui/surfaces';
-import { Dialog } from './ui/overlays';
+import type { SessionItem, WorkspaceItem } from '@axon/ui-core/types';
+import type { SessionRuntimeFacts } from '@axon/ui-core/conversation/runtimeFacts';
+import { Text } from '@axon/ui-core/components/ui/surfaces';
+import { Dialog } from '@axon/ui-core/components/ui/overlays';
 
 /*
  * 侧栏的两个二次确认：归档正在运行的会话、移除一个工作区。

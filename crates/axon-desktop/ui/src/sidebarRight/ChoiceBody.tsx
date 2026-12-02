@@ -1,5 +1,5 @@
 import React from 'react';
-import { FileIcon } from '../icons';
+import { FileIcon } from '@axon/ui-core/icons';
 
 /*
  * 引用有歧义时的候选页。

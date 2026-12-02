@@ -4,16 +4,16 @@ import {
   BrainIcon,
   ChecklistIcon,
   ClockIcon,
-} from '../icons';
-import type { GatewayHealth, SessionItem, NavTab, WorkspaceItem } from '../types';
-import type { McpHeaderReading } from '../conversation/mcpReading';
-import * as ipc from '../ipc';
-import type { SessionSelection } from '../conversation/useConversation';
-import { isRunning, type SessionRuntimeFacts } from '../conversation/runtimeFacts';
-import { Banner, Text } from './ui/surfaces';
-import { NewSessionButton, NavGlide, SidebarColumn } from './ui/shell';
+} from '@axon/ui-core/icons';
+import type { GatewayHealth, SessionItem, NavTab, WorkspaceItem } from '@axon/ui-core/types';
+import type { McpHeaderReading } from '@axon/ui-core/conversation/mcpReading';
+import * as ipc from '@axon/ui-core/ipc';
+import type { SessionSelection } from '@axon/ui-core/conversation/useConversation';
+import { isRunning, type SessionRuntimeFacts } from '@axon/ui-core/conversation/runtimeFacts';
+import { Banner, Text } from '@axon/ui-core/components/ui/surfaces';
+import { NewSessionButton, NavGlide, SidebarColumn } from '@axon/ui-core/components/ui/shell';
 import { SidebarRail } from './SidebarRail';
-import { useRailActivity } from './useRailActivity';
+import { useRailActivity } from '@axon/ui-core/components/useRailActivity';
 import { SidebarBrandBar, SidebarSectionHeader } from './SidebarHeader';
 import {
   ROW_ICON_COLUMN,
@@ -23,7 +23,7 @@ import {
 import { ArchiveSessionDialog, RemoveWorkspaceDialog } from './SidebarConfirmations';
 import { WorkspaceTree } from './WorkspaceTree';
 import { buildSidebarTree } from './sidebarTree';
-import type { ArchivedFilter, GroupMode, OrderMode } from './ViewOptionsMenu';
+import type { ArchivedFilter, GroupMode, OrderMode } from '@axon/ui-core/components/ViewOptionsMenu';
 import { SidebarFooter } from './SidebarFooter';
 
 /** 侧栏默认宽度，与既有工作台产品一致。 */

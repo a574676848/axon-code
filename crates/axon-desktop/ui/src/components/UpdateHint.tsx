@@ -1,9 +1,9 @@
 import React, { useCallback, useState } from 'react';
-import { DownloadIcon } from '../icons';
-import * as ipc from '../ipc';
+import { DownloadIcon } from '@axon/ui-core/icons';
+import * as ipc from '@axon/ui-core/ipc';
 import { useDesktopUpdate } from '../desktopUpdate';
 import { updateHint } from '../updateNotice';
-import { Button } from './ui/controls';
+import { Button } from '@axon/ui-core/components/ui/controls';
 
 /*
  * 侧栏底部的「新版本」入口。

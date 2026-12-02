@@ -1,8 +1,8 @@
 import React, { useMemo, useState } from 'react';
-import { FolderIcon, IconNewChat } from '../icons';
-import type { SessionItem, WorkspaceItem } from '../types';
-import type { GroupMode } from './ViewOptionsMenu';
-import { EmptyState, Text } from './ui/surfaces';
+import { FolderIcon, IconNewChat } from '@axon/ui-core/icons';
+import type { SessionItem, WorkspaceItem } from '@axon/ui-core/types';
+import type { GroupMode } from '@axon/ui-core/components/ViewOptionsMenu';
+import { EmptyState, Text } from '@axon/ui-core/components/ui/surfaces';
 import { SessionRow, ROW_TEXT_INDENT, WorkspaceRow } from './SidebarRows';
 
 /*

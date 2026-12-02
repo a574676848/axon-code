@@ -1,15 +1,15 @@
 import React from 'react';
-import * as ipc from '../ipc';
-import { CheckIcon, FileIcon, FolderIcon, NoWrapIcon, RefreshIcon, WrapIcon } from '../icons';
-import { Dropdown } from '../components/ui/overlays';
-import { EmptyState, LoadingState } from '../components/ui/surfaces';
+import * as ipc from '@axon/ui-core/ipc';
+import { CheckIcon, FileIcon, FolderIcon, NoWrapIcon, RefreshIcon, WrapIcon } from '@axon/ui-core/icons';
+import { Dropdown } from '@axon/ui-core/components/ui/overlays';
+import { EmptyState, LoadingState } from '@axon/ui-core/components/ui/surfaces';
 import { OpenInAppAction } from './OpenInAppAction';
 import { ViewerOutlet } from './document';
-import { FileTree } from '../components/conversation/fileTree';
+import { FileTree } from '@axon/ui-core/components/conversation/fileTree';
 import { PathLabel, ToolButton } from './document/parts';
 import type { ViewerContent } from './document/contract';
 import { viewersFor } from './document/viewers';
-import { isAbsoluteReference } from '../resources/referenceIndex';
+import { isAbsoluteReference } from '@axon/ui-core/resources/referenceIndex';
 
 /*
  * 文件查看页：右侧栏里每个文件一个 tab 的正文。

@@ -11,12 +11,12 @@
 
 use std::collections::{HashMap, HashSet};
 
-use super::StreamEvent;
+use crate::conversation::wire::StreamEvent;
 
 /// 收口事件类型，与后端一致。
-pub(super) const EVENT_TURN_COMPLETED: &str = "turn_completed";
+pub const EVENT_TURN_COMPLETED: &str = "turn_completed";
 /// 运行过程事件类型：其中承载轮次生命周期。
-pub(super) const EVENT_WIRE: &str = "wire_event";
+pub const EVENT_WIRE: &str = "wire_event";
 /// 提问类提示的状态前缀。
 const QUESTION_PREFIX: &str = "question_";
 /// 通知标题的最大字符数：系统通知只露一行标题，超出部分会被系统自己切掉。
@@ -28,15 +28,15 @@ const ELLIPSIS: char = '…';
 
 /// 一次轮到用户知道的提示。
 #[derive(Debug)]
-pub(super) struct TurnNotice {
+pub struct TurnNotice {
     /// 提示标识：轮次标识或提问标识，用于去重。
-    pub(super) id: String,
+    pub id: String,
     /// 终态：completed / failed / interrupted，以及 question_pending 等。
-    pub(super) status: String,
+    pub status: String,
     /// 状态标签：本轮已完成 / 本轮执行失败 / 模型需要您的确认。
-    pub(super) title: String,
+    pub title: String,
     /// 可读正文：AI 回复正文的压平摘要，或提问正文；没有可读内容时为空串。
-    pub(super) body: String,
+    pub body: String,
 }
 
 impl TurnNotice {
@@ -49,7 +49,7 @@ impl TurnNotice {
 /// 一条提示的标题与正文；`None` 表示这条不该弹。
 ///
 /// 标题只写会话标题：状态已经在正文里说清，一条通知里两个主体只会让人读两遍。
-pub(super) fn notification_copy(
+pub fn notification_copy(
     notice: &TurnNotice,
     session_title: Option<&str>,
 ) -> Option<(String, String)> {
@@ -97,7 +97,7 @@ fn flatten(text: &str) -> String {
 }
 
 /// 压平并按正文上限收口。
-pub(super) fn compact_body(text: &str) -> String {
+pub fn compact_body(text: &str) -> String {
     clip(&flatten(text), BODY_LIMIT)
 }
 
@@ -232,14 +232,16 @@ fn question_title(status: &str) -> &'static str {
     }
 }
 
+/// 跨流聚合的单轮通知去重与文本追踪器。
 #[derive(Default)]
-pub(super) struct NotificationState {
+pub struct NotificationState {
     replies: HashMap<String, String>,
     finished: HashSet<String>,
 }
 
 impl NotificationState {
-    pub(super) fn observe(&mut self, event: &StreamEvent) -> Option<TurnNotice> {
+    /// 消费一条对话流事件，若触发单轮结束则返回通知载荷。
+    pub fn observe(&mut self, event: &StreamEvent) -> Option<TurnNotice> {
         let (subscribe_id, event_type, payload_json) = match event {
             StreamEvent::Frame {
                 replay: false,

@@ -8,12 +8,12 @@ import {
   KeyIcon,
   PlusIcon,
   TrashIcon,
-} from '../../icons';
-import type { ModelInput, ModelItem, ProviderInput, ProviderItem } from '../../types';
-import * as ipc from '../../ipc';
-import { normalizeThinkingOffWire } from '../../thinkingOffWire';
-import { Button, Input, Switch } from '../ui/controls';
-import { Dialog, Select } from '../ui/overlays';
+} from '@axon/ui-core/icons';
+import type { ModelInput, ModelItem, ProviderInput, ProviderItem } from '@axon/ui-core/types';
+import * as ipc from '@axon/ui-core/ipc';
+import { normalizeThinkingOffWire } from '@axon/ui-core/thinkingOffWire';
+import { Button, Input, Switch } from '@axon/ui-core/components/ui/controls';
+import { Dialog, Select } from '@axon/ui-core/components/ui/overlays';
 import {
   Banner,
   Chip,
@@ -23,7 +23,7 @@ import {
   Panel,
   Text,
   ToggleField,
-} from '../ui/surfaces';
+} from '@axon/ui-core/components/ui/surfaces';
 import { ModelListEditor } from './ModelListEditor';
 import { SecretDialog } from './SecretDialog';
 import { SettingsHeaderAction } from './SettingsHeaderSlot';

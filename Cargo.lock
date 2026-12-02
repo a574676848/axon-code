@@ -617,6 +617,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "axon-client-core"
+version = "0.0.2"
+dependencies = [
+ "axon-config",
+ "axon-jsonl",
+ "axon-rustls-provider",
+ "axon-test-support",
+ "base64 0.23.1",
+ "futures-util",
+ "rcgen",
+ "rustls",
+ "rustls-platform-verifier",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tokio-tungstenite 0.30.0",
+ "ureq",
+ "url",
+ "uuid",
+]
+
+[[package]]
 name = "axon-client-identity"
 version = "0.0.2"
 
@@ -689,6 +711,7 @@ name = "axon-desktop"
 version = "0.0.2"
 dependencies = [
  "arboard",
+ "axon-client-core",
  "axon-config",
  "axon-jsonl",
  "axon-rustls-provider",

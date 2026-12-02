@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { SpeakerIcon, StopIcon } from '../../icons';
+import { SpeakerIcon, StopIcon } from '@axon/ui-core/icons';
 import {
   createLevelPreview,
   listInputDevices,
@@ -8,12 +8,12 @@ import {
   SYSTEM_DEFAULT_DEVICE,
   type InputDevice,
   type LevelPreview,
-} from '../../speech/devices';
-import { readVoiceRuntime, type VoiceRuntime } from '../../speech/voicePermission';
-import { IconButton } from '../ui/controls';
-import { Chip, Panel, Text } from '../ui/surfaces';
-import { Select, type SelectOption } from '../ui/overlays';
-import { VoiceWave } from '../conversation/VoiceWave';
+} from '@axon/ui-core/speech/devices';
+import { readVoiceRuntime, type VoiceRuntime } from '@axon/ui-core/speech/voicePermission';
+import { IconButton } from '@axon/ui-core/components/ui/controls';
+import { Chip, Panel, Text } from '@axon/ui-core/components/ui/surfaces';
+import { Select, type SelectOption } from '@axon/ui-core/components/ui/overlays';
+import { VoiceWave } from '@axon/ui-core/components/conversation/VoiceWave';
 
 /*
  * 语音输入设备：用哪一路麦克风，以及「这一路现在有没有声音」。

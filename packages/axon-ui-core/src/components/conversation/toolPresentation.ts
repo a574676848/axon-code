@@ -1,5 +1,5 @@
-import builtinLabels from '../../../../../axon-display/src/builtin_tool_labels.json' with { type: 'json' };
-import toolRowRules from '../../../../../axon-display/src/tool_row_rules.json' with { type: 'json' };
+import builtinLabels from '../../../../../crates/axon-display/src/builtin_tool_labels.json' with { type: 'json' };
+import toolRowRules from '../../../../../crates/axon-display/src/tool_row_rules.json' with { type: 'json' };
 
 const BUILTIN_LABELS: Readonly<Record<string, string>> = builtinLabels;
 const KIND_LABELS: Record<string, string> = {

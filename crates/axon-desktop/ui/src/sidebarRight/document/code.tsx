@@ -4,11 +4,11 @@ import {
   highlightCode,
   languageOfPath,
   tokenStyle,
-} from '../../components/conversation/codeHighlight';
-import { CheckIcon, CopyIcon } from '../../icons';
+} from '@axon/ui-core/components/conversation/codeHighlight';
+import { CheckIcon, CopyIcon } from '@axon/ui-core/icons';
 import { BodyButton, BodyShell } from './parts';
 import type { ViewerProps } from './contract';
-import * as ipc from '../../ipc';
+import * as ipc from '@axon/ui-core/ipc';
 
 /*
  * 代码看法：一行「语言徽标 + 复制」压在正文上沿，下面是带行号的源码。

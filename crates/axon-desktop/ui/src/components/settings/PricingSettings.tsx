@@ -1,8 +1,8 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { Button, IconButton, Input, Switch } from '../ui/controls';
-import { Dialog } from '../ui/overlays';
-import { Pagination } from '../ui/pagination';
-import { Banner, EmptyState, LoadingState, Panel, Text, ToggleField } from '../ui/surfaces';
+import { Button, IconButton, Input, Switch } from '@axon/ui-core/components/ui/controls';
+import { Dialog } from '@axon/ui-core/components/ui/overlays';
+import { Pagination } from '@axon/ui-core/components/ui/pagination';
+import { Banner, EmptyState, LoadingState, Panel, Text, ToggleField } from '@axon/ui-core/components/ui/surfaces';
 import {
   AlertCircleIcon,
   CheckIcon,
@@ -11,13 +11,13 @@ import {
   RefreshIcon,
   SearchIcon,
   TrashIcon,
-} from '../../icons';
-import * as ipc from '../../ipc';
-import type { PriceRule, PriceRuleInput, PricingAutoSyncReport, SyncPricingResult } from '../../types';
+} from '@axon/ui-core/icons';
+import * as ipc from '@axon/ui-core/ipc';
+import type { PriceRule, PriceRuleInput, PricingAutoSyncReport, SyncPricingResult } from '@axon/ui-core/types';
 import { PricingRuleDialog } from './PricingRuleDialog';
-import { PanelHeader } from './PanelHeader';
+import { PanelHeader } from '@axon/ui-core/components/ui/PanelHeader';
 import { SettingsHeaderAction } from './SettingsHeaderSlot';
-import { scheduleText } from '../automation/schedule';
+import { scheduleText } from '@axon/ui-core/components/automation/schedule';
 import {
   filterRules,
   formatAgo,

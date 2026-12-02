@@ -1,4 +1,5 @@
 import { backendError, isBackendUnavailable } from './errors';
+import { getHostBridge } from './hostBridge';
 import type { GatewayHealth } from './types';
 
 /*
@@ -18,8 +19,13 @@ import type { GatewayHealth } from './types';
 export const BRIDGE_PORT = 14222;
 
 /** 当前是否运行在桌面宿主内。 */
-export const isDesktopHost = (): boolean =>
-  typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
+export const isDesktopHost = (): boolean => {
+  const bridge = getHostBridge();
+  if (bridge !== null) {
+    return bridge.isDesktopHost ? bridge.isDesktopHost() : bridge.kind === 'desktop';
+  }
+  return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
+};
 
 /*
  * 只读命令的读取超时。
@@ -235,6 +241,10 @@ async function dispatch<T>(
   args: Record<string, unknown>,
   timeoutMs: number | null,
 ): Promise<T> {
+  const bridge = getHostBridge();
+  if (bridge !== null) {
+    return bridge.invoke<T>(command, args);
+  }
   if (isDesktopHost()) {
     const internals = (
       window as unknown as {

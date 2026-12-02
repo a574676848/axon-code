@@ -4,7 +4,7 @@ import { Pagination } from '../ui/pagination';
 import { Banner, EmptyState, LoadingState, Panel, StateDot, Text } from '../ui/surfaces';
 import { AlertCircleIcon } from '../../icons';
 import type { UsageAuditEvent, UsageEventFilter } from '../../types';
-import { PanelHeader } from '../settings/PanelHeader';
+import { PanelHeader } from '../ui/PanelHeader';
 import { EVENT_PAGE_SIZES } from './usageData';
 import {
   costLabel,

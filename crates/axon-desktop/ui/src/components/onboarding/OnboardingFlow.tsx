@@ -1,11 +1,11 @@
 import React, { useState } from 'react';
-import { AlertCircleIcon, ApiIcon, CheckIcon, GlobeIcon, RefreshIcon, RetryIcon } from '../../icons';
-import type { ConnectionTestResult } from '../../connectionTypes';
-import * as ipc from '../../ipc';
-import { completeOnboarding, retryProbe, skipOnboarding, snapshot } from '../../connectionState';
-import type { SegmentedOption } from '../ui/controls';
-import { Button, SegmentedControl } from '../ui/controls';
-import { Banner, LoadingState, Panel, Text } from '../ui/surfaces';
+import { AlertCircleIcon, ApiIcon, CheckIcon, GlobeIcon, RefreshIcon, RetryIcon } from '@axon/ui-core/icons';
+import type { ConnectionTestResult } from '@axon/ui-core/connectionTypes';
+import * as ipc from '@axon/ui-core/ipc';
+import { completeOnboarding, retryProbe, skipOnboarding, snapshot } from '@axon/ui-core/connectionState';
+import type { SegmentedOption } from '@axon/ui-core/components/ui/controls';
+import { Button, SegmentedControl } from '@axon/ui-core/components/ui/controls';
+import { Banner, LoadingState, Panel, Text } from '@axon/ui-core/components/ui/surfaces';
 import {
   ConnectionProfileDialog,
   ConnectionTestBanner,

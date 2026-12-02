@@ -423,10 +423,7 @@ mod tests {
     fn github_info_derives_every_entry_from_the_build_metadata() {
         let info = github_info();
         assert_eq!(info.repository_url, REPOSITORY_URL);
-        assert_eq!(
-            info.repository_url,
-            "https://github.com/axoncraft/axon"
-        );
+        assert_eq!(info.repository_url, "https://github.com/axoncraft/axon");
         assert_eq!(info.repo, "axoncraft/axon");
         assert_eq!(info.releases_url, format!("{REPOSITORY_URL}/releases"));
         assert_eq!(info.issues_url, format!("{REPOSITORY_URL}/issues"));

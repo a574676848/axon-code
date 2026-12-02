@@ -20,6 +20,7 @@ use std::path::{Component, Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::workspace_files_gateway as gateway;
+pub use axon_client_core::workspace_files_gateway::{FileEntryDto, FileSource, file_source};
 
 /// 单次列目录返回的最大条目数。
 const MAX_DIRECTORY_ENTRIES: usize = 500;
@@ -32,27 +33,6 @@ const BINARY_SNIFF_BYTES: usize = 8 * 1024;
 
 /// 云档案下本机动作的统一拒绝文案。
 pub(crate) const CLOUD_LOCAL_ACTION_REJECTED: &str = "云档案下不支持在本机打开，请在远端服务上操作";
-
-/// 文件类命令的数据来源。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum FileSource {
-    /// 本机档案：直读本机文件系统。
-    Local,
-    /// 云档案：经网关读写远端文件。
-    Gateway,
-}
-
-/// 只读判定：给定「当前是否为云档案」的结论，选出数据来源。
-///
-/// 单测直接断言这个函数，不需要起网关，也不依赖开发机上此刻生效的是哪个档案。
-#[must_use]
-pub(crate) fn file_source(is_cloud: bool) -> FileSource {
-    if is_cloud {
-        FileSource::Gateway
-    } else {
-        FileSource::Local
-    }
-}
 
 /// 当前生效档案的数据来源。
 fn current_file_source() -> FileSource {
@@ -71,17 +51,6 @@ fn ensure_local_action_allowed() -> Result<(), String> {
         Some(message) => Err(message.to_owned()),
         None => Ok(()),
     }
-}
-
-/// 目录项。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct FileEntryDto {
-    /// 文件或目录名。
-    pub name: String,
-    /// 展示用路径：工作区内相对工作区，工作区外为绝对路径，统一用正斜杠。
-    pub path: String,
-    /// `dir` 或 `file`。
-    pub kind: String,
 }
 
 /// 文件内容。

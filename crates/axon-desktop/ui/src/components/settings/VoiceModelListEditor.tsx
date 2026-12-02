@@ -1,9 +1,9 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { ChevronDownIcon, PlusIcon, TrashIcon } from '../../icons';
-import type { VoiceModelInput } from '../../types';
-import { Button, Input, NumberInput } from '../ui/controls';
-import { Select } from '../ui/overlays';
-import { Chip, EmptyState, FormField, Panel, SectionHeading, Text } from '../ui/surfaces';
+import { ChevronDownIcon, PlusIcon, TrashIcon } from '@axon/ui-core/icons';
+import type { VoiceModelInput } from '@axon/ui-core/types';
+import { Button, Input, NumberInput } from '@axon/ui-core/components/ui/controls';
+import { Select } from '@axon/ui-core/components/ui/overlays';
+import { Chip, EmptyState, FormField, Panel, SectionHeading, Text } from '@axon/ui-core/components/ui/surfaces';
 import {
   EMPTY_VOICE_MODEL,
   voiceModelIdPlaceholder,

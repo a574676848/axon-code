@@ -3,10 +3,10 @@ import { Terminal } from '@xterm/xterm';
 import type { ITheme } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import '@xterm/xterm/css/xterm.css';
-import * as ipc from '../ipc';
-import { PlusIcon, TerminalIcon } from '../icons';
-import { EmptyState } from '../components/ui/surfaces';
-import { currentTheme, onThemeChange } from '../theme';
+import * as ipc from '@axon/ui-core/ipc';
+import { PlusIcon, TerminalIcon } from '@axon/ui-core/icons';
+import { EmptyState } from '@axon/ui-core/components/ui/surfaces';
+import { currentTheme, onThemeChange } from '@axon/ui-core/theme';
 
 /*
  * 终端正文：一个会话一个真实 PTY，屏幕由 xterm 绘制。

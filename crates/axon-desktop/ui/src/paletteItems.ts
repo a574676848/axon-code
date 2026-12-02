@@ -5,12 +5,12 @@
  * 放在组合根里只会把壳层撑长。每一项都必须落到真实动作上，因此依赖全部由参数注入。
  */
 
-import * as ipc from './ipc';
+import * as ipc from '@axon/ui-core/ipc';
 import { SETTINGS_SECTION_LABELS } from './components/BasicSettingsPanel';
 import type { CommandPaletteItem } from './components/ui/CommandPalette';
-import type { NavTab, SettingsSection, WorkspaceItem } from './types';
-import type { SessionSelection } from './conversation/useConversation';
-import { applyTheme, currentTheme, THEME_CHOICES } from './theme';
+import type { NavTab, SettingsSection, WorkspaceItem } from '@axon/ui-core/types';
+import type { SessionSelection } from '@axon/ui-core/conversation/useConversation';
+import { applyTheme, currentTheme, THEME_CHOICES } from '@axon/ui-core/theme';
 
 /** 一条可切换的连接档案；只用到标识与显示名。 */
 export interface PaletteProfile {

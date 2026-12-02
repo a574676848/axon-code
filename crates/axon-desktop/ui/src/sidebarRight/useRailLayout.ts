@@ -17,7 +17,7 @@ import {
   type RailLayout,
 } from './model';
 import { addressPath, claim, pageType, type ResourceParams } from './registry';
-import { useConnectionFact } from '../connectionState';
+import { useConnectionFact } from '@axon/ui-core/connectionState';
 
 /*
  * 右侧栏控制器。

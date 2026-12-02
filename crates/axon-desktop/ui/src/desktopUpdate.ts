@@ -1,6 +1,6 @@
 import React from 'react';
-import * as ipc from './ipc';
-import type { UpdateCheck } from './types';
+import * as ipc from '@axon/ui-core/ipc';
+import type { UpdateCheck } from '@axon/ui-core/types';
 
 /*
  * 桌面端的版本更新事实。

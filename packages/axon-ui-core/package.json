@@ -1,0 +1,9 @@
+{
+  "name": "@axon/ui-core",
+  "private": true,
+  "version": "0.0.2",
+  "type": "module",
+  "sideEffects": [
+    "./src/tokens.css"
+  ]
+}

@@ -71,3 +71,17 @@ Assert-NoCargoDependency -Crate "axon-desktop" -Forbidden @(
     # 人格状态一律经网关读取，桌面端不得直接依赖人格 crate。
     "axon-persona"
 )
+if (Test-Path -LiteralPath (Join-Path $WorkspaceRoot "crates\axon-client-core\Cargo.toml")) {
+    Assert-NoCargoDependency -Crate "axon-client-core" -Forbidden @(
+        "tauri", "tauri-build", "axon-cli", "axon-daemon",
+        "axon-session", "axon-session-runtime", "axon-domain", "rusqlite",
+        "axon-persona", "portable-pty", "window-vibrancy", "arboard", "keyring"
+    )
+}
+if (Test-Path -LiteralPath (Join-Path $WorkspaceRoot "crates\axon-mobile\Cargo.toml")) {
+    Assert-NoCargoDependency -Crate "axon-mobile" -Forbidden @(
+        "axon-cli", "axon-daemon",
+        "axon-session", "axon-session-runtime", "axon-domain", "rusqlite",
+        "axon-persona", "portable-pty", "window-vibrancy", "arboard"
+    )
+}

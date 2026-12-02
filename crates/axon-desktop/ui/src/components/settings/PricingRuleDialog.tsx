@@ -1,9 +1,9 @@
 import React, { useEffect, useState } from 'react';
-import { AlertCircleIcon } from '../../icons';
-import { Input, SegmentedControl } from '../ui/controls';
-import { Dialog } from '../ui/overlays';
-import { Banner, FormField, Text } from '../ui/surfaces';
-import type { PriceRule, PriceRuleInput, PricingStyle } from '../../types';
+import { AlertCircleIcon } from '@axon/ui-core/icons';
+import { Input, SegmentedControl } from '@axon/ui-core/components/ui/controls';
+import { Dialog } from '@axon/ui-core/components/ui/overlays';
+import { Banner, FormField, Text } from '@axon/ui-core/components/ui/surfaces';
+import type { PriceRule, PriceRuleInput, PricingStyle } from '@axon/ui-core/types';
 import {
   formatMultiplier,
   formatPricePerMillion,

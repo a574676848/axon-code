@@ -9,9 +9,9 @@
  */
 
 import React from 'react';
-import { SettingsIcon } from '../icons';
-import type { McpHeaderReading } from '../conversation/mcpReading';
-import { Text } from './ui/surfaces';
+import { SettingsIcon } from '@axon/ui-core/icons';
+import type { McpHeaderReading } from '@axon/ui-core/conversation/mcpReading';
+import { Text } from '@axon/ui-core/components/ui/surfaces';
 import { ROW_ICON_COLUMN, ROW_STATE } from './SidebarRows';
 import { ConnectionCapsule } from './ConnectionCapsule';
 import { UpdateHint } from './UpdateHint';

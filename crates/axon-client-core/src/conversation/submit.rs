@@ -5,7 +5,7 @@
 
 use crate::conversation::wire::{EVENTS_PATH, EventSubmission, SubmissionReceipt};
 use crate::gateway;
-use crate::session_source::DESKTOP_SESSION_CHANNEL;
+use crate::identity::client_identity;
 use crate::workspace::is_draft_id;
 
 /// 提交正文的字符上限。
@@ -62,12 +62,13 @@ pub fn submit_message(
         return Err("这条会话还没有建立，请重新发送一次".to_string());
     }
 
+    let identity = client_identity();
     let now_ms = crate::workspace::now_millis();
     let envelope = EventSubmission {
-        source_channel: DESKTOP_SESSION_CHANNEL.to_string(),
+        source_channel: identity.session_channel.clone(),
         event_id: format!(
             "{}-{}",
-            DESKTOP_SESSION_CHANNEL,
+            identity.session_channel,
             crate::workspace::generate_uuid()
         ),
         observed_at_ms: now_ms,
@@ -78,8 +79,8 @@ pub fn submit_message(
             .filter(|value| !value.is_empty())
             .map(ToOwned::to_owned),
         content: content.to_string(),
-        client: Some("desktop".to_string()),
-        reply_channel: DESKTOP_SESSION_CHANNEL.to_string(),
+        client: Some(identity.client_name),
+        reply_channel: identity.session_channel,
         reply_destination: destination.to_string(),
         local_files: attachments.to_vec(),
         model: model

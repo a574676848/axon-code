@@ -15,13 +15,13 @@ import {
   SlidersIcon,
   ToolIcon,
   UserIcon,
-} from '../icons';
-import type { ConfigReadResult, SettingsSection } from '../types';
-import { selectableChatModels, selectableEmbeddingModels } from '../modelCatalog';
-import * as ipc from '../ipc';
-import { Modal } from './ui/overlays';
-import { Button, IconButton } from './ui/controls';
-import { Banner, EmptyState, HairlineStack, LoadingState, Text } from './ui/surfaces';
+} from '@axon/ui-core/icons';
+import type { ConfigReadResult, SettingsSection } from '@axon/ui-core/types';
+import { selectableChatModels, selectableEmbeddingModels } from '@axon/ui-core/modelCatalog';
+import * as ipc from '@axon/ui-core/ipc';
+import { Modal } from '@axon/ui-core/components/ui/overlays';
+import { Button, IconButton } from '@axon/ui-core/components/ui/controls';
+import { Banner, EmptyState, HairlineStack, LoadingState, Text } from '@axon/ui-core/components/ui/surfaces';
 import { ConfigFieldRow } from './ConfigFieldRow';
 import { ModelsSettings } from './settings/ProviderProfileCard';
 import { ConnectionSettings } from './settings/ConnectionSettings';

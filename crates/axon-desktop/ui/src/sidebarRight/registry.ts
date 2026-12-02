@@ -7,14 +7,35 @@
  * 行号引用都只负责给地址，认领与去重统一在这里裁决。
  */
 
-/** 资源地址前缀：只认自己这一套，外部地址不会被当成本地文件。 */
-const FILE_PREFIX = 'axon-resource://file/';
+import {
+  CHANGES_PREFIX,
+  CHOICE_PREFIX,
+  FILE_PREFIX,
+  addressPath,
+  changesAddress,
+  choiceAddress,
+  fileAddress,
+  isResourceAddress,
+  parseChangesAddress,
+  parseChoiceAddress,
+  type ChangesAddress,
+  type ReferenceChoice,
+} from '@axon/ui-core/railAddress';
 
-/** 改动对比地址前缀：一轮一个地址，文件下标走导航参数。 */
-const CHANGES_PREFIX = 'axon-resource://changes/';
-
-/** 引用歧义的候选页地址前缀。 */
-const CHOICE_PREFIX = 'axon-resource://choice/';
+export {
+  CHANGES_PREFIX,
+  CHOICE_PREFIX,
+  FILE_PREFIX,
+  addressPath,
+  changesAddress,
+  choiceAddress,
+  fileAddress,
+  isResourceAddress,
+  parseChangesAddress,
+  parseChoiceAddress,
+  type ChangesAddress,
+  type ReferenceChoice,
+};
 
 /** 打开资源时可带的导航参数。 */
 export interface ResourceParams {
@@ -150,87 +171,6 @@ export function pageType(kind: string): TabType | null {
   return (
     REGISTERED.find((type) => type.kind === kind && (type.patterns ?? []).length === 0) ?? null
   );
-}
-
-/** 一个改动对比地址解析出的坐标。 */
-export interface ChangesAddress {
-  /** 轮次在会话里的序号（从 1 开始），只用于展示。 */
-  turnNumber: number;
-  /** 轮次标识，用于在投影里找回这一轮的改动。 */
-  turnId: string;
-}
-
-/** 把轮次标识与序号变成改动对比地址。 */
-export function changesAddress(turnId: string, turnNumber: number): string {
-  return `${CHANGES_PREFIX}${turnNumber}/${encodeURIComponent(turnId)}`;
-}
-
-/** 资源地址还原成改动坐标；不是改动地址或格式不合法时返回 null。 */
-export function parseChangesAddress(address: string): ChangesAddress | null {
-  if (!address.startsWith(CHANGES_PREFIX)) return null;
-  const remainder = address.slice(CHANGES_PREFIX.length);
-  const separator = remainder.indexOf('/');
-  if (separator <= 0) return null;
-  const turnNumber = Number.parseInt(remainder.slice(0, separator), 10);
-  if (!Number.isSafeInteger(turnNumber) || turnNumber <= 0) return null;
-  try {
-    const turnId = decodeURIComponent(remainder.slice(separator + 1));
-    return turnId.length === 0 ? null : { turnNumber, turnId };
-  } catch {
-    return null;
-  }
-}
-
-/** 把文件相对路径变成资源地址。 */
-export function fileAddress(path: string): string {
-  return `${FILE_PREFIX}${encodeURIComponent(path)}`;
-}
-
-/** 一份引用的候选集：同一条正文路径可能对上多份文件。 */
-export interface ReferenceChoice {
-  /** 正文里那一段原文，用来解释「在给什么选」。 */
-  reference: string;
-  /** 候选的绝对路径，按「更浅优先」排好。 */
-  candidates: string[];
-}
-
-/**
- * 把引用与候选变成候选页地址。
- *
- * 每一段各自转义再用 `|` 连接：`encodeURIComponent` 会转义 `|` 与 `/`，
- * 因此路径里出现分隔符也不会把地址切错。
- */
-export function choiceAddress(reference: string, candidates: readonly string[]): string {
-  return `${CHOICE_PREFIX}${[reference, ...candidates].map(encodeURIComponent).join('|')}`;
-}
-
-/** 候选页地址还原成引用与候选；不是候选页地址或格式不合法时返回 null。 */
-export function parseChoiceAddress(address: string): ReferenceChoice | null {
-  if (!address.startsWith(CHOICE_PREFIX)) return null;
-  const parts = address.slice(CHOICE_PREFIX.length).split('|');
-  if (parts.length < 2) return null;
-  try {
-    const [reference, ...candidates] = parts.map((part) => decodeURIComponent(part));
-    if (reference === undefined || candidates.length === 0) return null;
-    return { reference, candidates };
-  } catch {
-    return null;
-  }
-}
-
-/** 资源地址还原成文件相对路径；不是文件地址时返回 null。 */
-export function addressPath(address: string): string | null {
-  if (!address.startsWith(FILE_PREFIX)) return null;
-  try {
-    return decodeURIComponent(address.slice(FILE_PREFIX.length));
-  } catch {
-    return null;
-  }
-}
-
-/** 地址是否是本套资源协议的地址。 */
-export function isResourceAddress(address: string): boolean {
-  return address.startsWith('axon-resource://');
 }
 
 /** 把 `*` 通配模式编译成匹配器；含 `:` 的模式匹配整个地址，否则匹配路径的任意深度。 */

@@ -1,5 +1,5 @@
 import React from 'react';
-import { LoadingState } from '../../components/ui/surfaces';
+import { LoadingState } from '@axon/ui-core/components/ui/surfaces';
 import { CodeBody } from './code';
 import { ImageBody, HtmlBody } from './media';
 import { OfficeBody } from './office';

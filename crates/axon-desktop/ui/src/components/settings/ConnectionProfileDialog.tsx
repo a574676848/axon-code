@@ -1,14 +1,14 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { AlertCircleIcon, CheckIcon, PulseIcon, TrashIcon } from '../../icons';
+import { AlertCircleIcon, CheckIcon, PulseIcon, TrashIcon } from '@axon/ui-core/icons';
 import type {
   CapabilityView,
   ConnectionConclusion,
   ConnectionTestResult,
-} from '../../connectionTypes';
-import { saveProfile, testConnection } from '../../connectionState';
-import { Button, Input } from '../ui/controls';
-import { Dialog } from '../ui/modal';
-import { Banner, Chip, FormField, Hairline, Panel, Text } from '../ui/surfaces';
+} from '@axon/ui-core/connectionTypes';
+import { saveProfile, testConnection } from '@axon/ui-core/connectionState';
+import { Button, Input } from '@axon/ui-core/components/ui/controls';
+import { Dialog } from '@axon/ui-core/components/ui/modal';
+import { Banner, Chip, FormField, Hairline, Panel, Text } from '@axon/ui-core/components/ui/surfaces';
 
 /*
  * 档案表单：新增与编辑共用一份，首开引导第 3 步复用的也是这一份。

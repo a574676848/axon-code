@@ -1,4 +1,4 @@
-import type { UpdateCheck } from './types';
+import type { UpdateCheck } from '@axon/ui-core/types';
 
 /*
  * 一次版本检测的结论往哪里说、怎么说。

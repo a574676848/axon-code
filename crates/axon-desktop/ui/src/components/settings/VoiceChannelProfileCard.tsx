@@ -8,16 +8,16 @@ import {
   KeyIcon,
   PulseIcon,
   TrashIcon,
-} from '../../icons';
+} from '@axon/ui-core/icons';
 import type {
   VoiceChannelDto,
   VoiceChannelInput,
   VoiceModelDto,
   VoiceModelInput,
-} from '../../types';
-import * as ipc from '../../ipc';
-import { Button, Input, NumberInput, Switch } from '../ui/controls';
-import { Dialog, Select } from '../ui/overlays';
+} from '@axon/ui-core/types';
+import * as ipc from '@axon/ui-core/ipc';
+import { Button, Input, NumberInput, Switch } from '@axon/ui-core/components/ui/controls';
+import { Dialog, Select } from '@axon/ui-core/components/ui/overlays';
 import {
   Banner,
   Chip,
@@ -26,7 +26,7 @@ import {
   Panel,
   Text,
   ToggleField,
-} from '../ui/surfaces';
+} from '@axon/ui-core/components/ui/surfaces';
 import { SecretDialog } from './SecretDialog';
 import { VoiceModelListEditor } from './VoiceModelListEditor';
 import {

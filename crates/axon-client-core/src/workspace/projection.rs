@@ -6,8 +6,9 @@
 use std::collections::HashMap;
 use std::path::Path;
 
+use crate::identity::client_identity;
 use crate::session_menu::SessionMenuEntry;
-use crate::session_source::{DESKTOP_SESSION_CHANNEL, SessionSource};
+use crate::session_source::SessionSource;
 use crate::state::{directory_label, load_state};
 
 use super::model::{SessionDto, WorkspaceDto, is_draft_id, normalize, runtime_workspace_dir};
@@ -207,8 +208,9 @@ pub(super) fn build_workspaces(source: &dyn SessionSource) -> Result<Vec<Workspa
         };
         observed.insert(session.session_id.clone());
         let supplement = supplements.get(session.session_id.as_str()).copied();
+        let default_channel = client_identity().session_channel;
         let channel = if session.channel.trim().is_empty() {
-            DESKTOP_SESSION_CHANNEL.to_string()
+            default_channel
         } else {
             session.channel
         };
@@ -264,7 +266,7 @@ pub(super) fn build_workspaces(source: &dyn SessionSource) -> Result<Vec<Workspa
                 archived: false,
                 id: pending.session_id.clone(),
                 title,
-                channel: DESKTOP_SESSION_CHANNEL.to_string(),
+                channel: client_identity().session_channel,
                 destination: pending.destination.clone(),
                 audience: "私密".to_string(),
                 interaction_count: 0,

@@ -1,6 +1,6 @@
 import React from 'react';
 import { Panel, Text } from '../../ui/surfaces';
-import { PanelHeader } from '../../settings/PanelHeader';
+import { PanelHeader } from '../../ui/PanelHeader';
 
 /*
  * 图表外壳：标题行、绘图区、图例与脚注的统一排布。

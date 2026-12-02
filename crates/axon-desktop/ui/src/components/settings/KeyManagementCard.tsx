@@ -1,9 +1,9 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { AlertCircleIcon, CheckIcon, KeyIcon, PlusIcon, TrashIcon } from '../../icons';
-import type { KeyIssueReceipt, KeyView } from '../../connectionTypes';
-import * as ipc from '../../ipc';
-import { Button, Input } from '../ui/controls';
-import { Dialog } from '../ui/modal';
+import { AlertCircleIcon, CheckIcon, KeyIcon, PlusIcon, TrashIcon } from '@axon/ui-core/icons';
+import type { KeyIssueReceipt, KeyView } from '@axon/ui-core/connectionTypes';
+import * as ipc from '@axon/ui-core/ipc';
+import { Button, Input } from '@axon/ui-core/components/ui/controls';
+import { Dialog } from '@axon/ui-core/components/ui/modal';
 import {
   Banner,
   EmptyState,
@@ -13,8 +13,8 @@ import {
   Panel,
   SectionHeading,
   Text,
-} from '../ui/surfaces';
-import { formatDateTime } from '../pageFormat';
+} from '@axon/ui-core/components/ui/surfaces';
+import { formatDateTime } from '@axon/ui-core/components/pageFormat';
 
 /*
  * 密钥管理卡片：为其他设备签发独立凭据，吊销即时生效。

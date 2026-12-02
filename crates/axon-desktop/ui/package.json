@@ -6,7 +6,7 @@
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
-    "lint": "eslint src",
+    "lint": "node ./scripts/lint.mjs",
     "test": "node --import ./tests/typescript-loader.mjs --test tests/*.test.mjs"
   },
   "dependencies": {

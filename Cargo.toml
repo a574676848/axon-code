@@ -39,6 +39,7 @@ members = [
     "crates/axon-launcher",
     "crates/axon-fixtures",
     "crates/axon-test-support",
+    "crates/axon-client-core",
     "crates/axon-desktop",
     "crates/axon-webview2-failure",
     "tools/output-filter-acceptance",

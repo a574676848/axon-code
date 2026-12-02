@@ -1,9 +1,9 @@
 import React from 'react';
 
 import { SHORTCUT_GROUPS, type ShortcutEntry } from '../../shortcuts';
-import { Input, Kbd } from '../ui/controls';
-import { Dialog } from '../ui/overlays';
-import { Text } from '../ui/surfaces';
+import { Input, Kbd } from '@axon/ui-core/components/ui/controls';
+import { Dialog } from '@axon/ui-core/components/ui/overlays';
+import { Text } from '@axon/ui-core/components/ui/surfaces';
 
 /*
  * 快捷键速查弹窗。

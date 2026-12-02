@@ -1,14 +1,6 @@
-use serde_json::{Value, json};
+//! 自动化任务：Cron 与记忆管理的桌面端 IPC 转发层。
 
-use crate::gateway;
-
-fn path(job_id: &str, suffix: &str) -> String {
-    format!("/crons/{job_id}{suffix}")
-}
-
-const DEFAULT_PAGE_SIZE: usize = 20;
-const MAX_JOB_PAGE_SIZE: usize = 500;
-const MAX_HISTORY_PAGE_SIZE: usize = 200;
+use serde_json::Value;
 
 /// 列出可见 Cron 任务。
 #[tauri::command(async)]
@@ -18,31 +10,19 @@ pub fn cron_list(
     status: Option<String>,
     search: Option<String>,
 ) -> Result<Value, String> {
-    let query = url::form_urlencoded::Serializer::new(String::new())
-        .append_pair("page", &page.unwrap_or(1).max(1).to_string())
-        .append_pair(
-            "pageSize",
-            &page_size
-                .unwrap_or(DEFAULT_PAGE_SIZE)
-                .clamp(1, MAX_JOB_PAGE_SIZE)
-                .to_string(),
-        )
-        .append_pair("status", status.as_deref().unwrap_or_default())
-        .append_pair("search", search.as_deref().unwrap_or_default())
-        .finish();
-    gateway::get_json(&format!("/crons?{query}"))
+    axon_client_core::automation::cron_list(page, page_size, status, search)
 }
 
 /// 读取 Cron 运行配置。
 #[tauri::command(async)]
 pub fn cron_config() -> Result<Value, String> {
-    gateway::get_json("/crons/config")
+    axon_client_core::automation::cron_config()
 }
 
 /// 读取单个 Cron 任务。
 #[tauri::command(async)]
 pub fn cron_get(job_id: String) -> Result<Value, String> {
-    gateway::get_json(&path(&job_id, ""))
+    axon_client_core::automation::cron_get(job_id)
 }
 
 /// 读取单个 Cron 的执行历史。
@@ -52,50 +32,43 @@ pub fn cron_history(
     page: Option<usize>,
     page_size: Option<usize>,
 ) -> Result<Value, String> {
-    let page = page.unwrap_or(1).max(1);
-    let page_size = page_size
-        .unwrap_or(DEFAULT_PAGE_SIZE)
-        .clamp(1, MAX_HISTORY_PAGE_SIZE);
-    gateway::get_json(&format!(
-        "{}?page={page}&pageSize={page_size}",
-        path(&job_id, "/runs")
-    ))
+    axon_client_core::automation::cron_history(job_id, page, page_size)
 }
 
 /// 创建 Cron 任务。
 #[tauri::command(async)]
 pub fn cron_create(input: Value) -> Result<Value, String> {
-    gateway::post_json("/crons", &input)
+    axon_client_core::automation::cron_create(input)
 }
 
 /// 更新 Cron 任务。
 #[tauri::command(async)]
 pub fn cron_update(job_id: String, input: Value) -> Result<Value, String> {
-    gateway::post_json(&path(&job_id, ""), &input)
+    axon_client_core::automation::cron_update(job_id, input)
 }
 
 /// 暂停 Cron 任务。
 #[tauri::command(async)]
 pub fn cron_pause(job_id: String) -> Result<Value, String> {
-    gateway::post_json(&path(&job_id, "/pause"), &json!({}))
+    axon_client_core::automation::cron_pause(job_id)
 }
 
 /// 恢复 Cron 任务。
 #[tauri::command(async)]
 pub fn cron_resume(job_id: String) -> Result<Value, String> {
-    gateway::post_json(&path(&job_id, "/resume"), &json!({}))
+    axon_client_core::automation::cron_resume(job_id)
 }
 
 /// 立即执行 Cron 任务。
 #[tauri::command(async)]
 pub fn cron_run(job_id: String) -> Result<Value, String> {
-    gateway::post_json(&path(&job_id, "/run"), &json!({}))
+    axon_client_core::automation::cron_run(job_id)
 }
 
 /// 移除用户 Cron 任务；系统 Cron 会由网关拒绝。
 #[tauri::command(async)]
 pub fn cron_remove(job_id: String) -> Result<Value, String> {
-    gateway::delete_json(&path(&job_id, ""))
+    axon_client_core::automation::cron_remove(job_id)
 }
 
 /// 列出当前可见面的记忆时间轴页面。
@@ -108,98 +81,60 @@ pub fn memory_list(
     cursor_updated_at_ms: Option<u64>,
     cursor_memory_id: Option<String>,
 ) -> Result<Value, String> {
-    let mut query = url::form_urlencoded::Serializer::new(String::new());
-    query.append_pair("memoryKind", memory_kind.trim());
-    if let Some(scope) = scope
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-    {
-        query.append_pair("scope", scope);
-    }
-    query.append_pair(
-        "status",
-        status
-            .as_deref()
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-            .unwrap_or("active"),
-    );
-    let page_size = limit.unwrap_or(50).clamp(1, 100).to_string();
-    query.append_pair("limit", &page_size);
-    if let Some(value) = cursor_updated_at_ms {
-        query.append_pair("cursorUpdatedAtMs", &value.to_string());
-    }
-    if let Some(value) = cursor_memory_id
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-    {
-        query.append_pair("cursorMemoryId", value);
-    }
-    gateway::get_json(&format!("/memory?{}", query.finish()))
+    axon_client_core::automation::memory_list(
+        memory_kind,
+        scope,
+        status,
+        limit,
+        cursor_updated_at_ms,
+        cursor_memory_id,
+    )
 }
 
 /// 读取当前可见面的记忆统计；`status` 决定页签计数的口径。
 #[tauri::command(async)]
 pub fn memory_stats(scope: Option<String>, status: Option<String>) -> Result<Value, String> {
-    let mut query = url::form_urlencoded::Serializer::new(String::new());
-    if let Some(scope) = scope
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-    {
-        query.append_pair("scope", scope);
-    }
-    query.append_pair(
-        "status",
-        status
-            .as_deref()
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-            .unwrap_or("active"),
-    );
-    gateway::get_json(&format!("/memory/stats?{}", query.finish()))
+    axon_client_core::automation::memory_stats(scope, status)
 }
 
 /// 列出当前可见面实际存在的记忆 scope。
 #[tauri::command(async)]
 pub fn memory_scopes() -> Result<Value, String> {
-    gateway::get_json("/memory/scopes")
+    axon_client_core::automation::memory_scopes()
 }
 
 /// 读取单条记忆详情。
 #[tauri::command(async)]
 pub fn memory_get(memory_id: String) -> Result<Value, String> {
-    gateway::get_json(&format!("/memory/{memory_id}"))
+    axon_client_core::automation::memory_get(memory_id)
 }
 
 /// 创建或通过 supersedes 修改记忆；`input` 原样透传网关校验。
 #[tauri::command(async)]
 pub fn memory_write(input: Value) -> Result<Value, String> {
-    gateway::post_json("/memory", &input)
+    axon_client_core::automation::memory_write(input)
 }
 
 /// 遗忘记忆并写入 tombstone。
 #[tauri::command(async)]
 pub fn memory_forget(memory_id: String) -> Result<Value, String> {
-    gateway::post_json(&format!("/memory/{memory_id}/forget"), &json!({}))
+    axon_client_core::automation::memory_forget(memory_id)
 }
 
 /// 归档记忆：移出召回与时间轴，正文保留，可取消归档。
 #[tauri::command(async)]
 pub fn memory_archive(memory_id: String) -> Result<Value, String> {
-    gateway::post_json(&format!("/memory/{memory_id}/archive"), &json!({}))
+    axon_client_core::automation::memory_archive(memory_id)
 }
 
 /// 取消归档：把归档记忆恢复为活跃记录。
 #[tauri::command(async)]
 pub fn memory_unarchive(memory_id: String) -> Result<Value, String> {
-    gateway::post_json(&format!("/memory/{memory_id}/unarchive"), &json!({}))
+    axon_client_core::automation::memory_unarchive(memory_id)
 }
 
 /// 物理删除记忆。
 #[tauri::command(async)]
 pub fn memory_remove(memory_id: String) -> Result<Value, String> {
-    gateway::delete_json(&format!("/memory/{memory_id}"))
+    axon_client_core::automation::memory_remove(memory_id)
 }

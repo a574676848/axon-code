@@ -539,7 +539,7 @@ mod tests {
          * 一份合法配置读成结构错误。这里用真序列化产物摘掉字段来复现，顺带锁定
          * 「发出去的回执一定带这一项」。
          */
-        let model = crate::ipc::ModelDto {
+        let model = crate::config::ModelDto {
             name: "doubao".to_string(),
             id: "doubao-seed".to_string(),
             provider: "ark".to_string(),
@@ -551,7 +551,7 @@ mod tests {
             requires_reasoning_content_on_assistant_messages: false,
             thinking_off_wire: axon_config::ThinkingOffWire::ThinkingType,
         };
-        let mut receipt = serde_json::to_value(crate::ipc::ConfigReadResponse {
+        let mut receipt = serde_json::to_value(crate::config::ConfigReadResponse {
             flat_values: Default::default(),
             toml_content: String::new(),
             env_vars: Vec::new(),
@@ -572,7 +572,7 @@ mod tests {
             .expect("模型条目是对象")
             .remove("thinking_off_wire");
 
-        let decoded: crate::ipc::ConfigReadResponse = super::decode(receipt).unwrap();
+        let decoded: crate::config::ConfigReadResponse = super::decode(receipt).unwrap();
         assert_eq!(
             decoded.models[0].thinking_off_wire,
             axon_config::ThinkingOffWire::ProtocolDefault,

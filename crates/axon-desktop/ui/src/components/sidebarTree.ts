@@ -4,8 +4,8 @@
  * 从 `Sidebar.tsx` 抽出的唯一理由是行数硬限；行为一字未改，仍然是「网关给出的次序
  * 优先、手动顺序档原样沿用、其余按置顶与最近活动重放一遍」这三条。
  */
-import type { SessionItem, WorkspaceItem } from '../types';
-import type { ArchivedFilter, OrderMode } from './ViewOptionsMenu';
+import type { SessionItem, WorkspaceItem } from '@axon/ui-core/types';
+import type { ArchivedFilter, OrderMode } from '@axon/ui-core/components/ViewOptionsMenu';
 
 /** 加工展示用的侧栏树所需的输入。 */
 export interface SidebarTreeInput {

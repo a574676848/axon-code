@@ -1,6 +1,6 @@
 import React from 'react';
-import { ContextMenu, useContextMenu } from './ContextMenu';
-import { editableHostMenu, findEditableHost, readonlySelectionMenu } from './textSelection';
+import { ContextMenu, useContextMenu } from '@axon/ui-core/components/ui/ContextMenu';
+import { editableHostMenu, findEditableHost, readonlySelectionMenu } from '@axon/ui-core/components/ui/textSelection';
 
 /*
  * 全局文本菜单宿主：整个应用只挂一次，挂上之后所有页面（含后续新增的）自动获得

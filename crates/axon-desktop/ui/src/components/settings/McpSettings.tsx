@@ -1,11 +1,11 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { AlertCircleIcon, CheckIcon, EditIcon, PlusIcon, TrashIcon } from '../../icons';
-import type { McpServerInput, McpServerItem } from '../../types';
-import * as ipc from '../../ipc';
-import { Button, Input, SegmentedControl, Textarea } from '../ui/controls';
-import { Dialog, Select } from '../ui/overlays';
-import { Banner, Chip, FormField } from '../ui/surfaces';
-import { CardDetailDialog, CardList, EntityCard } from '../ui/cards';
+import { AlertCircleIcon, CheckIcon, EditIcon, PlusIcon, TrashIcon } from '@axon/ui-core/icons';
+import type { McpServerInput, McpServerItem } from '@axon/ui-core/types';
+import * as ipc from '@axon/ui-core/ipc';
+import { Button, Input, SegmentedControl, Textarea } from '@axon/ui-core/components/ui/controls';
+import { Dialog, Select } from '@axon/ui-core/components/ui/overlays';
+import { Banner, Chip, FormField } from '@axon/ui-core/components/ui/surfaces';
+import { CardDetailDialog, CardList, EntityCard } from '@axon/ui-core/components/ui/cards';
 import { SettingsHeaderAction } from './SettingsHeaderSlot';
 
 /*

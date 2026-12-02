@@ -1,9 +1,15 @@
 import React from 'react';
 import ReactDOM from 'react-dom/client';
+import { createTauriHostBridge, registerHostBridge } from '@axon/ui-core/hostBridge';
+import { syncThemeFromBackend } from '@axon/ui-core/theme';
 import { App } from './App';
 import { TextSelectionMenuHost } from './components/ui/TextSelectionMenuHost';
-import { syncThemeFromBackend } from './theme';
 import './tokens.css';
+
+const tauriBridge = createTauriHostBridge();
+if (tauriBridge !== null) {
+  registerHostBridge(tauriBridge);
+}
 
 /*
  * 拖入文件时 webview 默认会导航到那个文件，界面直接被替换掉。

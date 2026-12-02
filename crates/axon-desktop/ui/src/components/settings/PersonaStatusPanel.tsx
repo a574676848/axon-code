@@ -1,9 +1,9 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { AlertCircleIcon, RetryIcon, SpinnerIcon } from '../../icons';
-import { IconButton } from '../ui/controls';
-import type { PersonaPortrait, PersonaRule, PersonaSummary } from '../../personaTypes';
-import * as ipc from '../../ipc';
-import { Banner, Chip, EmptyHint, ListRow, LoadingState, Panel, Text } from '../ui/surfaces';
+import { AlertCircleIcon, RetryIcon, SpinnerIcon } from '@axon/ui-core/icons';
+import { IconButton } from '@axon/ui-core/components/ui/controls';
+import type { PersonaPortrait, PersonaRule, PersonaSummary } from '@axon/ui-core/personaTypes';
+import * as ipc from '@axon/ui-core/ipc';
+import { Banner, Chip, EmptyHint, ListRow, LoadingState, Panel, Text } from '@axon/ui-core/components/ui/surfaces';
 
 /*
  * 人设：只呈现单一事实源（SOUL.md 与已发布的习得风格）。

@@ -1,11 +1,11 @@
 import React from 'react';
-import { CHANGE_KIND_LABEL, type ChangedFile } from '../conversation/transcript';
-import { MAX_DIFF_ROWS, parseDiff, type DiffRow } from '../conversation/diffRows';
-import { CheckIcon, ChevronDownIcon, CopyIcon, FileIcon, NoWrapIcon, WrapIcon } from '../icons';
-import { Dropdown, MenuItem, MenuLabel } from '../components/ui/overlays';
-import { EmptyState, Text } from '../components/ui/surfaces';
+import { CHANGE_KIND_LABEL, type ChangedFile } from '@axon/ui-core/conversation/transcript';
+import { MAX_DIFF_ROWS, parseDiff, type DiffRow } from '@axon/ui-core/conversation/diffRows';
+import { CheckIcon, ChevronDownIcon, CopyIcon, FileIcon, NoWrapIcon, WrapIcon } from '@axon/ui-core/icons';
+import { Dropdown, MenuItem, MenuLabel } from '@axon/ui-core/components/ui/overlays';
+import { EmptyState, Text } from '@axon/ui-core/components/ui/surfaces';
 import { OpenInAppAction } from './OpenInAppAction';
-import * as ipc from '../ipc';
+import * as ipc from '@axon/ui-core/ipc';
 
 /*
  * 本轮改动对比：右侧栏里一轮改动一个 tab，逐文件看这一轮开始与结束时的差别。

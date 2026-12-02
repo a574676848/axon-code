@@ -1,6 +1,6 @@
 import React from 'react';
-import { FileIcon } from '../../icons';
-import { EmptyState } from '../../components/ui/surfaces';
+import { FileIcon } from '@axon/ui-core/icons';
+import { EmptyState } from '@axon/ui-core/components/ui/surfaces';
 import { OpenInAppAction } from '../OpenInAppAction';
 import type { ViewerProps } from './contract';
 

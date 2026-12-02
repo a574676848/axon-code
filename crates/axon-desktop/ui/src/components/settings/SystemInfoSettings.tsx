@@ -1,13 +1,13 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { AlertCircleIcon, RefreshIcon } from '../../icons';
-import { AxonLogo } from '../../icons';
-import type { GithubInfo, SystemInfo } from '../../types';
-import * as ipc from '../../ipc';
+import { AlertCircleIcon, RefreshIcon } from '@axon/ui-core/icons';
+import { AxonLogo } from '@axon/ui-core/icons';
+import type { GithubInfo, SystemInfo } from '@axon/ui-core/types';
+import * as ipc from '@axon/ui-core/ipc';
 import { checkForUpdate, ensureUpdateChecked, useDesktopUpdate } from '../../desktopUpdate';
 import { downloadHref, updateStatusText } from '../../updateNotice';
-import { BRAND_SLOGAN } from '../../brand';
-import { Button } from '../ui/controls';
-import { Banner, Text } from '../ui/surfaces';
+import { BRAND_SLOGAN } from '@axon/ui-core/brand';
+import { Button } from '@axon/ui-core/components/ui/controls';
+import { Banner, Text } from '@axon/ui-core/components/ui/surfaces';
 
 /*
  * 关于页：产品身份、版本事实、发布渠道入口与版本检测。

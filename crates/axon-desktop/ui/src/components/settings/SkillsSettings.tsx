@@ -1,11 +1,11 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { AlertCircleIcon, TrashIcon } from '../../icons';
-import type { SkillItem } from '../../types';
-import * as ipc from '../../ipc';
-import { reloadSkillCatalog } from '../../conversation/skillCatalog';
-import { Dialog } from '../ui/overlays';
-import { Banner, Chip, Text } from '../ui/surfaces';
-import { CardDetailDialog, CardList, EntityCard } from '../ui/cards';
+import { AlertCircleIcon, TrashIcon } from '@axon/ui-core/icons';
+import type { SkillItem } from '@axon/ui-core/types';
+import * as ipc from '@axon/ui-core/ipc';
+import { reloadSkillCatalog } from '@axon/ui-core/conversation/skillCatalog';
+import { Dialog } from '@axon/ui-core/components/ui/overlays';
+import { Banner, Chip, Text } from '@axon/ui-core/components/ui/surfaces';
+import { CardDetailDialog, CardList, EntityCard } from '@axon/ui-core/components/ui/cards';
 
 /*
  * 技能管理：以卡片列表呈现已安装技能，支持搜索、查看详情与移除。

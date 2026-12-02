@@ -12,14 +12,14 @@ import {
   PinIcon,
   SpinnerIcon,
   TrashIcon,
-} from '../icons';
-import type { SessionItem, WorkspaceItem } from '../types';
-import { IconButton } from './ui/controls';
-import { Dropdown, MenuItem, MenuSeparator } from './ui/overlays';
-import { Chip, RowActions, StateDot, Text } from './ui/surfaces';
-import type { StateDotState } from './ui/surfaces';
-import { HoverCard, HoverCardLine, HoverCardStatus, HoverCardTitle } from './ui/HoverCard';
-import { MARQUEE_TITLE_CLASS, useRowTitleMarquee } from './ui/useTitleMarquee';
+} from '@axon/ui-core/icons';
+import type { SessionItem, WorkspaceItem } from '@axon/ui-core/types';
+import { IconButton } from '@axon/ui-core/components/ui/controls';
+import { Dropdown, MenuItem, MenuSeparator } from '@axon/ui-core/components/ui/overlays';
+import { Chip, RowActions, StateDot, Text } from '@axon/ui-core/components/ui/surfaces';
+import type { StateDotState } from '@axon/ui-core/components/ui/surfaces';
+import { HoverCard, HoverCardLine, HoverCardStatus, HoverCardTitle } from '@axon/ui-core/components/ui/HoverCard';
+import { MARQUEE_TITLE_CLASS, useRowTitleMarquee } from '@axon/ui-core/components/ui/useTitleMarquee';
 
 /*
  * 侧栏的行层：栅格、三态与两种行（工作区、会话）。

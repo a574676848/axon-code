@@ -33,6 +33,8 @@ fn main() {
 
     let args: Vec<String> = std::env::args().collect();
 
+    axon_desktop::init_desktop_core();
+
     if let Some((port, root)) = parse_serve_args(&args) {
         // 调试桥零鉴权、分派表覆盖全部命令，且它的响应契约只有 200 加
         // `{ok:false,error}`，没有状态码通道，因此不能靠「返回 403」拦，

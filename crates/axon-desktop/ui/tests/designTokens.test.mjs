@@ -14,8 +14,9 @@ import { dirname, join, relative } from 'node:path';
  */
 
 const here = dirname(fileURLToPath(import.meta.url));
-const srcRoot = join(here, '..', 'src');
-const tokensText = readFileSync(join(srcRoot, 'tokens.css'), 'utf8');
+const desktopSrcRoot = join(here, '..', 'src');
+const coreSrcRoot = join(here, '..', '..', '..', '..', 'packages', 'axon-ui-core', 'src');
+const tokensText = readFileSync(join(coreSrcRoot, 'tokens.css'), 'utf8');
 
 /** tokens.css 里声明的全部自定义属性。 */
 const DECLARED = new Set(
@@ -35,16 +36,23 @@ const QUESTION_COMPONENTS = [
 /** 琥珀标记档的合理去处：整颗状态点取 currentColor，不是文字。 */
 const AMBER_MARK_FILES = new Set(['components/ui/surfaces.tsx']);
 
-function sourceFiles(dir = srcRoot) {
+function walkTsFiles(dir) {
   return readdirSync(dir).flatMap((name) => {
     const path = join(dir, name);
-    if (statSync(path).isDirectory()) return sourceFiles(path);
+    if (statSync(path).isDirectory()) return walkTsFiles(path);
     return /\.tsx?$/.test(path) ? [path] : [];
   });
 }
 
+function sourceFiles() {
+  return [...walkTsFiles(desktopSrcRoot), ...walkTsFiles(coreSrcRoot)];
+}
+
 function relativePath(path) {
-  return relative(srcRoot, path).split('\\').join('/');
+  const norm = path.split('\\').join('/');
+  const normCore = coreSrcRoot.split('\\').join('/') + '/';
+  if (norm.startsWith(normCore)) return norm.slice(normCore.length);
+  return relative(desktopSrcRoot, path).split('\\').join('/');
 }
 
 /** JSX 里出现过的类名片段（含模板字符串与三元分支）。 */
@@ -126,7 +134,7 @@ test('琥珀只用于标记与描边，文字一律取墨水档', () => {
 test('问答组件的样式里没有颜色字面量', () => {
   const offenders = [];
   for (const name of QUESTION_COMPONENTS) {
-    const text = readFileSync(join(srcRoot, name), 'utf8');
+    const text = readFileSync(join(coreSrcRoot, name), 'utf8');
     for (const match of text.matchAll(/#[0-9a-fA-F]{3,8}\b|\brgba?\(|\bhsla?\(/g)) {
       offenders.push(`${name}: ${match[0]}`);
     }

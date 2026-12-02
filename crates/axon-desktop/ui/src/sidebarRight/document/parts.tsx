@@ -1,6 +1,6 @@
 import React from 'react';
-import { ChevronDownIcon } from '../../icons';
-import { Dropdown } from '../../components/ui/overlays';
+import { ChevronDownIcon } from '@axon/ui-core/icons';
+import { Dropdown } from '@axon/ui-core/components/ui/overlays';
 
 /*
  * 文档查看页的公共零件。

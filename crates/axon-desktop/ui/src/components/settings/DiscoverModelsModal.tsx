@@ -1,9 +1,9 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { CheckIcon, CloseIcon, SearchIcon } from '../../icons';
-import type { DiscoveredModel } from '../../types';
-import { Button, Checkbox, Input } from '../ui/controls';
-import { Dialog } from '../ui/overlays';
-import { EmptyState, Text } from '../ui/surfaces';
+import { CheckIcon, CloseIcon, SearchIcon } from '@axon/ui-core/icons';
+import type { DiscoveredModel } from '@axon/ui-core/types';
+import { Button, Checkbox, Input } from '@axon/ui-core/components/ui/controls';
+import { Dialog } from '@axon/ui-core/components/ui/overlays';
+import { EmptyState, Text } from '@axon/ui-core/components/ui/surfaces';
 
 /*
  * 上游候选模型选择器。
