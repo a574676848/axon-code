@@ -6,7 +6,7 @@
 <installer-gui-script minSpecVersion="2">
     <title>Axon — 模型路由 Agentic 编码工作台</title>
 
-    <pkg-ref id="com.github.a574676848.axon" version="__VERSION__">#axon-component.pkg</pkg-ref>
+    <pkg-ref id="com.github.axoncraft.axon" version="__VERSION__">#axon-component.pkg</pkg-ref>
 
     <options
         hostArchitectures="x86_64,arm64"
@@ -16,17 +16,17 @@
 
     <choices-outline>
         <line choice="default">
-            <line choice="com.github.a574676848.axon" />
+            <line choice="com.github.axoncraft.axon" />
         </line>
     </choices-outline>
 
     <choice id="default" title="default" />
     <choice
-        id="com.github.a574676848.axon"
+        id="com.github.axoncraft.axon"
         visible="true"
         title="Axon"
         description="安装 Axon 模型路由 Agentic 编码工作台，使用稳定 launcher 管理不可变版本并启用 Daemon">
-        <pkg-ref id="com.github.a574676848.axon" />
+        <pkg-ref id="com.github.axoncraft.axon" />
     </choice>
 
     <domains enable_anywhere="false" enable_currentUserHome="false" enable_localSystem="true" />

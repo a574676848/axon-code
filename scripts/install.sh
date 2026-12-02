@@ -1,12 +1,12 @@
 #!/usr/bin/env sh
 # Axon 一键安装脚本
-# 用法：curl -fsSL https://raw.githubusercontent.com/a574676848/axon-code/master/scripts/install.sh | sh
+# 用法：curl -fsSL https://raw.githubusercontent.com/axoncraft/axon/master/scripts/install.sh | sh
 # 或者指定安装目录：
-#   curl -fsSL https://raw.githubusercontent.com/a574676848/axon-code/master/scripts/install.sh | AXON_INSTALL_DIR="${HOME}/.axon/bin" sh
+#   curl -fsSL https://raw.githubusercontent.com/axoncraft/axon/master/scripts/install.sh | AXON_INSTALL_DIR="${HOME}/.axon/bin" sh
 # 安装完成后同时安装并启动 Daemon 用户服务（不要求预先配置网关凭据）。
 set -eu
 
-REPO="a574676848/axon-code"
+REPO="axoncraft/axon"
 BINARY_NAME="axon"
 SKILL_NAME="operate-axon"
 BUNDLED_SKILLS_DIRECTORY="docs/skills"

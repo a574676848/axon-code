@@ -63,7 +63,7 @@ Set-Content -LiteralPath $homebrewPath -Value $homebrewContent -Encoding utf8NoB
 
 $scoop = Get-Content -LiteralPath $scoopPath -Raw | ConvertFrom-Json
 $scoop.version = $normalizedVersion
-$scoop.url = "https://github.com/a574676848/axon-code/releases/download/v$normalizedVersion/axon-$normalizedVersion-x86_64-pc-windows-msvc.zip"
+$scoop.url = "https://github.com/axoncraft/axon/releases/download/v$normalizedVersion/axon-$normalizedVersion-x86_64-pc-windows-msvc.zip"
 $scoop.extract_dir = "axon-$normalizedVersion-x86_64-pc-windows-msvc"
 $scoop.hash = Get-Sha256Hex $windowsZip
 $scoop.autoupdate.url = $scoop.url.Replace($normalizedVersion, '$version')

@@ -8,12 +8,12 @@
 
 **Windows (PowerShell)**:
 ```powershell
-irm https://raw.githubusercontent.com/a574676848/axon-code/master/scripts/install.ps1 | iex
+irm https://raw.githubusercontent.com/axoncraft/axon/master/scripts/install.ps1 | iex
 ```
 
 **macOS / Linux**:
 ```bash
-curl -fsSL https://raw.githubusercontent.com/a574676848/axon-code/master/scripts/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/axoncraft/axon/master/scripts/install.sh | sh
 ```
 
 安装程序会自动完成：

@@ -1,7 +1,7 @@
 # Axon Windows 一键安装脚本
-# 用法：irm https://raw.githubusercontent.com/a574676848/axon-code/master/scripts/install.ps1 | iex
+# 用法：irm https://raw.githubusercontent.com/axoncraft/axon/master/scripts/install.ps1 | iex
 # 或者指定安装目录：
-#   & ([scriptblock]::Create((irm 'https://raw.githubusercontent.com/a574676848/axon-code/master/scripts/install.ps1'))) -InstallDir "$HOME\.axon\bin"
+#   & ([scriptblock]::Create((irm 'https://raw.githubusercontent.com/axoncraft/axon/master/scripts/install.ps1'))) -InstallDir "$HOME\.axon\bin"
 # 安装完成后同时安装并启动 Daemon 用户服务（不要求预先配置网关凭据）。
 #
 # 特点：
@@ -18,7 +18,7 @@ param(
 $ErrorActionPreference = "Stop"
 
 # ── 常量 ──────────────────────────────────────────────────────────────────────
-$Repo          = "a574676848/axon-code"
+$Repo          = "axoncraft/axon"
 $BinaryName    = "axon.exe"
 $SkillName     = "operate-axon"
 $BundledSkillsDirectory = "docs\skills"

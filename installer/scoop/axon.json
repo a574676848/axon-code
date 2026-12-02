@@ -1,9 +1,9 @@
 {
   "version": "__VERSION__",
   "description": "Model-routed agentic coding TUI with provider load balancing, memory, and accurate tool calls",
-  "homepage": "https://github.com/a574676848/axon-code",
+  "homepage": "https://github.com/axoncraft/axon",
   "license": "MIT",
-  "url": "https://github.com/a574676848/axon-code/releases/download/v__VERSION__/axon-__VERSION__-x86_64-pc-windows-msvc.zip",
+  "url": "https://github.com/axoncraft/axon/releases/download/v__VERSION__/axon-__VERSION__-x86_64-pc-windows-msvc.zip",
   "hash": "__WINDOWS_ZIP_SHA256__",
   "bin": [
     "axon.exe",
@@ -17,10 +17,10 @@
   ],
   "extract_dir": "axon-__VERSION__-x86_64-pc-windows-msvc",
   "checkver": {
-    "github": "https://github.com/a574676848/axon-code"
+    "github": "https://github.com/axoncraft/axon"
   },
   "autoupdate": {
-    "url": "https://github.com/a574676848/axon-code/releases/download/v$version/axon-$version-x86_64-pc-windows-msvc.zip",
+    "url": "https://github.com/axoncraft/axon/releases/download/v$version/axon-$version-x86_64-pc-windows-msvc.zip",
     "hash": {
       "url": "$url.sha256"
     }

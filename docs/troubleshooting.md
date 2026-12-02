@@ -40,7 +40,7 @@ Windows 上 Axon 的后台服务注册为当前用户的任务计划任务 `Axon
 
 ```bash
 mkdir -p ~/.axon/bin
-curl -LO https://github.com/a574676848/axon-code/releases/latest/download/axon-x86_64-unknown-linux-gnu.tar.gz
+curl -LO https://github.com/axoncraft/axon/releases/latest/download/axon-x86_64-unknown-linux-gnu.tar.gz
 tar xzf axon-x86_64-unknown-linux-gnu.tar.gz
 mv axon ~/.axon/bin/
 chmod +x ~/.axon/bin/axon
@@ -432,8 +432,8 @@ INFO [tools] Tool call 'shell_exec' rejected by user
 
 - 查看 [文档中心](./README.md)
 - 运行 `axon doctor --verbose`；需要复现启动问题时使用 `AXON_LOG_LEVEL=debug axon`
-- 提交 [GitHub Issue](https://github.com/a574676848/axon-code/issues)，附上 `axon --version`、`axon doctor` 输出与详细日志
-- 参与 [GitHub Discussions](https://github.com/a574676848/axon-code/discussions) 讨论
+- 提交 [GitHub Issue](https://github.com/axoncraft/axon/issues)，附上 `axon --version`、`axon doctor` 输出与详细日志
+- 参与 [GitHub Discussions](https://github.com/axoncraft/axon/discussions) 讨论
 
 ## 相关文档
 - [快速开始](./quickstart.md)

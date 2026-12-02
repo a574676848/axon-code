@@ -54,7 +54,7 @@ sed -i '' "s/__VERSION__/${VERSION}/g" "${SCRIPTS_DIR}/postinstall"
 sed -i '' "s/__RELEASE_NAME__/${RELEASE_NAME}/g" "${SCRIPTS_DIR}/postinstall"
 pkgbuild \
     --root "${PAYLOAD}" \
-    --identifier "com.github.a574676848.axon" \
+    --identifier "com.github.axoncraft.axon" \
     --version "${VERSION}" \
     --install-location "/" \
     --scripts "${SCRIPTS_DIR}" \
