@@ -15,7 +15,7 @@
   <a href="https://www.rust-lang.org"><img src="https://img.shields.io/badge/rust-2024%20edition-orange.svg" alt="Rust Edition"></a>
   <img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey.svg" alt="Platform">
   <a href="./docs/README.md"><img src="https://img.shields.io/badge/docs-Documentation-green.svg" alt="Documentation"></a>
-  <a href="https://github.com/a574676848/axon-code/actions/workflows/ci.yml"><img src="https://github.com/a574676848/axon-code/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+  <a href="https://github.com/axoncraft/axon/actions/workflows/ci.yml"><img src="https://github.com/axoncraft/axon/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
 </p>
 
 ---
@@ -80,12 +80,12 @@ Axon 是为个人与工程创造者打造的**专属助理与首席战术副官�
 
 **Windows (PowerShell)**:
 ```powershell
-irm https://raw.githubusercontent.com/a574676848/axon-code/master/scripts/install.ps1 | iex
+irm https://raw.githubusercontent.com/axoncraft/axon/master/scripts/install.ps1 | iex
 ```
 
 **macOS / Linux**:
 ```bash
-curl -fsSL https://raw.githubusercontent.com/a574676848/axon-code/master/scripts/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/axoncraft/axon/master/scripts/install.sh | sh
 ```
 
 > 安装程序将自动部署 CLI、稳定 Launcher 以及后台 Daemon 守护进程，并在 `~/.axon/` 初始化用户环境。安装根可用 `AXON_INSTALL_ROOT` 覆盖，默认为 `~/.axon/bin`。
@@ -254,4 +254,4 @@ npm test
 
 Axon 构建在众多优秀开源项目之上，感谢 Rust、Tauri、Ratatui、React、Vite 等上游项目及其维护者，也感谢所有为本项目提交 Issue、建议与代码的贡献者。
 
-版本变更与发行说明见 [CHANGELOG](./CHANGELOG.md) 与 [Releases](https://github.com/a574676848/axon-code/releases)。
+版本变更与发行说明见 [CHANGELOG](./CHANGELOG.md) 与 [Releases](https://github.com/axoncraft/axon/releases)。

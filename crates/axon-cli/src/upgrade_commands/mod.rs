@@ -24,7 +24,7 @@ pub(crate) use upgrade_apply::cleanup_releases_after_startup;
 use upgrade_apply::{apply_upgrade, rollback_upgrade};
 
 const DEFAULT_RELEASE_MANIFEST_URL: &str =
-    "https://api.github.com/repos/a574676848/axon-code/releases/latest";
+    "https://api.github.com/repos/axoncraft/axon/releases/latest";
 const HTTP_TIMEOUT_SECS: u64 = 30;
 const USER_AGENT: &str = "axon-cli-upgrade";
 

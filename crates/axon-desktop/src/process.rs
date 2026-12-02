@@ -319,10 +319,10 @@ mod tests {
     #[test]
     fn external_url_accepts_only_http_family() {
         assert_eq!(
-            parse_external_url(" https://github.com/a574676848/axon-code/releases ")
+            parse_external_url(" https://github.com/axoncraft/axon/releases ")
                 .unwrap()
                 .as_str(),
-            "https://github.com/a574676848/axon-code/releases"
+            "https://github.com/axoncraft/axon/releases"
         );
         assert!(parse_external_url("http://127.0.0.1:3143/").is_ok());
     }

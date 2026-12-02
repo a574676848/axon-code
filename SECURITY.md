@@ -15,7 +15,7 @@ Axon 以稳定 launcher 加不可变版本树发布，安全修复只进入当�
 
 请勿通过公开 Issue 报告安全漏洞。优先使用 GitHub 私密漏洞报告入口：
 
-https://github.com/a574676848/axon-code/security/advisories/new
+https://github.com/axoncraft/axon/security/advisories/new
 
 报告中请尽量包含：
 

@@ -133,7 +133,7 @@ mod tests {
 
     #[test]
     fn keeps_url_tokens_unbroken() {
-        let url = "https://github.com/a574676848/axon-code/issues/123456789";
+        let url = "https://github.com/axoncraft/axon/issues/123456789";
         let lines = adaptive_wrap_text(url, 20);
 
         assert_eq!(lines, vec![url]);
@@ -142,7 +142,7 @@ mod tests {
     #[test]
     fn reflow_hard_wraps_url_token_that_exceeds_width() {
         const WIDTH: usize = 20;
-        let url = "https://github.com/a574676848/axon-code/issues/123456789";
+        let url = "https://github.com/axoncraft/axon/issues/123456789";
         let lines = adaptive_wrap_reflow_text_with_hanging_indent(url, WIDTH, 0);
 
         assert!(lines.len() > 1, "超宽 URL 必须换行：{lines:?}");

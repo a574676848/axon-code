@@ -597,12 +597,12 @@ jobs:
 
             **macOS / Linux — 一键安装：**
             ```sh
-            curl -fsSL https://raw.githubusercontent.com/a574676848/axon-code/master/scripts/install.sh | sh
+            curl -fsSL https://raw.githubusercontent.com/axoncraft/axon/master/scripts/install.sh | sh
             ```
 
             **Windows PowerShell — 一键安装：**
             ```powershell
-            irm https://raw.githubusercontent.com/a574676848/axon-code/master/scripts/install.ps1 | iex
+            irm https://raw.githubusercontent.com/axoncraft/axon/master/scripts/install.ps1 | iex
             ```
 
             **Windows — MSI 安装包：**
@@ -618,7 +618,7 @@ jobs:
 
             **Homebrew：**
             ```sh
-            brew tap a574676848/tap
+            brew tap axoncraft/tap
             brew install axon
             ```
 

@@ -7,7 +7,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        提交前请先搜索既有 Issue，并按 [文档中心](https://github.com/a574676848/axon-code/blob/master/docs/README.md) 排查基础配置问题。
+        提交前请先搜索既有 Issue，并按 [文档中心](https://github.com/axoncraft/axon/blob/master/docs/README.md) 排查基础配置问题。
         请勿粘贴 API Key、网关 Token、会话内容或任何未脱敏日志。
 
   - type: checkboxes

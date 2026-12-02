@@ -62,7 +62,7 @@ fn status_command_renders_codex_like_session_diagnostics() {
     );
     assert_eq!(
         status_summary(cell, "status.repository"),
-        "https://github.com/a574676848/axon-code"
+        "https://github.com/axoncraft/axon"
     );
     assert_eq!(
         status_summary(cell, "status.model"),

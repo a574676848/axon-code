@@ -67,7 +67,7 @@ Axon 是基于 Rust 构建的专属助理（Personal Agent）与战术协同平�
 ## 7. 变更记录与许可证
 
 - [CHANGELOG](../CHANGELOG.md) - 版本变更与发行说明
-- [Releases](https://github.com/a574676848/axon-code/releases) - 发行包与更新日志
+- [Releases](https://github.com/axoncraft/axon/releases) - 发行包与更新日志
 - [MIT 许可证](../LICENSE) - 项目开源许可条款
 - [返回项目首页](../README.md) - 项目定位、核心能力与快速开始
 
@@ -76,7 +76,7 @@ Axon 是基于 Rust 构建的专属助理（Personal Agent）与战术协同平�
 - [安全策略](../SECURITY.md) - 漏洞报告的私密渠道、支持范围与处理流程
 - [行为准则](../CODE_OF_CONDUCT.md) - 社区协作的期望行为与执行方式
 - [贡献指南](../CONTRIBUTING.md) - 开发流程、门禁要求与提交规范
-- [Issue 入口](https://github.com/a574676848/axon-code/issues/new/choose) - 缺陷报告与功能建议的结构化模板
+- [Issue 入口](https://github.com/axoncraft/axon/issues/new/choose) - 缺陷报告与功能建议的结构化模板
 
 ## 9. 开发者入口
 

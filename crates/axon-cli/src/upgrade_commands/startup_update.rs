@@ -17,7 +17,7 @@ use crate::{CliRunResult, OutputFormat, UpgradeCommand};
 
 const STARTUP_UPDATE_STATE_FILE: &str = "update.json";
 const STARTUP_UPDATE_DIR: &str = "data";
-const RELEASE_NOTES_URL: &str = "https://github.com/a574676848/axon-code/releases/latest";
+const RELEASE_NOTES_URL: &str = "https://github.com/axoncraft/axon/releases/latest";
 const UPDATE_CHOICE_NOW: &str = "1";
 const UPDATE_CHOICE_NEXT_SESSION: &str = "2";
 const UPDATE_CHOICE_SKIP_VERSION: &str = "3";

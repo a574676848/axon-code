@@ -8,8 +8,8 @@ description = "Model-routed agentic coding assistant with provider load balancin
 keywords = ["cli", "ai", "agent", "coding", "tui"]
 categories = ["command-line-utilities", "development-tools"]
 readme = "README.md"
-homepage = "https://github.com/a574676848/axon-code"
-documentation = "https://github.com/a574676848/axon-code/tree/master/docs"
+homepage = "https://github.com/axoncraft/axon"
+documentation = "https://github.com/axoncraft/axon/tree/master/docs"
 
 [dependencies]
 axon-eventlog = { path = "../axon-eventlog" }

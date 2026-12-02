@@ -425,9 +425,9 @@ mod tests {
         assert_eq!(info.repository_url, REPOSITORY_URL);
         assert_eq!(
             info.repository_url,
-            "https://github.com/a574676848/axon-code"
+            "https://github.com/axoncraft/axon"
         );
-        assert_eq!(info.repo, "a574676848/axon-code");
+        assert_eq!(info.repo, "axoncraft/axon");
         assert_eq!(info.releases_url, format!("{REPOSITORY_URL}/releases"));
         assert_eq!(info.issues_url, format!("{REPOSITORY_URL}/issues"));
         assert_eq!(info.license, "MIT");
