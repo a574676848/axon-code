@@ -89,12 +89,9 @@ pub struct DebugRealtimeMetricsCommand {
     /// 观察窗口时长（分钟：15, 30 或 60），默认 15。
     #[arg(long, default_value_t = 15)]
     pub window: u32,
-    /// 包含最近 N 条分钟持久化聚合桶摘要，默认 10。
+    /// 包含最近 N 条分钟聚合摘要，默认 10。
     #[arg(long, default_value_t = 10)]
     pub minute_limit: usize,
-    /// 可选：按时间戳物理重建指定分钟桶（用于一致性自愈修复）。
-    #[arg(long)]
-    pub rebuild_bucket: Option<u64>,
 }
 
 /// `axon debug mailbox` 参数。

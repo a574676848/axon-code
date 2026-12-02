@@ -416,133 +416,28 @@ fn idempotent_projection_leaves_minute_rollup_and_window_unchanged_on_second_run
 }
 
 #[test]
-fn rebuild_minute_bucket_is_equivalent_to_incremental_upsert() {
+fn project_facts_accumulates_day_bucket_incrementally() {
     let temp = axon_test_support::test_temp_dir();
     let mut repo = test_repository(temp.path());
 
-    let mut fact1 = sample_fact(
-        "sess-rebuild-1",
-        "part-1",
+    let fact = sample_fact(
+        "sess-day",
+        "part-day",
         UsageStatus::Completed,
         Some(120),
         Some(40.0),
-        "fp-rebuild-1",
+        "fp-day",
     );
-    fact1.recorded_at_ms = 65_000; // 落在第 1 分钟桶 (60,000)
-    fact1.cost_micros = Some(1500);
 
-    let mut fact2 = sample_fact(
-        "sess-rebuild-2",
-        "part-2",
-        UsageStatus::Completed,
-        Some(180),
-        Some(60.0),
-        "fp-rebuild-2",
-    );
-    fact2.recorded_at_ms = 75_000; // 同落在第 1 分钟桶
-    fact2.total_input_tokens = 800;
-    fact2.output_tokens = 200;
-    fact2.cost_micros = Some(2500);
+    repo.project_facts(&[fact], 1, 1_000).expect("投影应成功");
 
-    let mut fact3 = sample_fact(
-        "sess-rebuild-3",
-        "part-3",
-        UsageStatus::Failed,
-        None,
-        None,
-        "fp-rebuild-3",
-    );
-    fact3.recorded_at_ms = 85_000; // 同落在第 1 分钟桶，但为 Failed 状态且未计价
-    fact3.status = UsageStatus::Failed;
-    fact3.cost_micros = None;
-    fact3.ttft_ms = None;
-
-    // 1. 增量写入这 3 条事实
-    let changed = repo
-        .project_facts(&[fact1, fact2, fact3], 1, 90_000)
-        .expect("投影多条事实应成功");
-    assert_eq!(changed, 3);
-
-    // 2. 读取增量累加生成的分钟聚合行
-    let mut incremental_rows = repo
-        .query_minute_rollups(60_000, 10)
-        .expect("查询增量分钟聚合行");
-    incremental_rows.sort_by(|a, b| {
-        (&a.provider, &a.model, &a.status).cmp(&(&b.provider, &b.model, &b.status))
-    });
-
-    assert!(!incremental_rows.is_empty(), "必须有生成的增量分钟聚合行");
-
-    // 3. 执行按桶物理重建
-    repo.rebuild_minute_bucket(60_000)
-        .expect("按桶物理重建应成功");
-
-    // 4. 读取重建生成的分钟聚合行
-    let mut rebuilt_rows = repo
-        .query_minute_rollups(60_000, 10)
-        .expect("查询重建分钟聚合行");
-    rebuilt_rows.sort_by(|a, b| {
-        (&a.provider, &a.model, &a.status).cmp(&(&b.provider, &b.model, &b.status))
-    });
-
-    // 5. 逐行逐字段对照等价性断言
-    assert_eq!(
-        incremental_rows.len(),
-        rebuilt_rows.len(),
-        "增量累加与物理重建的聚合行数必须一致"
-    );
-    for (i, (inc, reb)) in incremental_rows.iter().zip(rebuilt_rows.iter()).enumerate() {
-        assert_eq!(
-            inc.bucket_start_ms, reb.bucket_start_ms,
-            "row {i} bucket_start_ms 等价"
-        );
-        assert_eq!(inc.provider, reb.provider, "row {i} provider 等价");
-        assert_eq!(inc.model, reb.model, "row {i} model 等价");
-        assert_eq!(inc.source, reb.source, "row {i} source 等价");
-        assert_eq!(inc.status, reb.status, "row {i} status 等价");
-        assert_eq!(
-            inc.request_count, reb.request_count,
-            "row {i} request_count 等价"
-        );
-        assert_eq!(
-            inc.total_input_tokens, reb.total_input_tokens,
-            "row {i} total_input_tokens 等价"
-        );
-        assert_eq!(
-            inc.cache_read_input_tokens, reb.cache_read_input_tokens,
-            "row {i} cache_read 等价"
-        );
-        assert_eq!(
-            inc.cache_write_input_tokens, reb.cache_write_input_tokens,
-            "row {i} cache_write 等价"
-        );
-        assert_eq!(
-            inc.output_tokens, reb.output_tokens,
-            "row {i} output_tokens 等价"
-        );
-        assert_eq!(
-            inc.reasoning_output_tokens, reb.reasoning_output_tokens,
-            "row {i} reasoning_tokens 等价"
-        );
-        assert_eq!(
-            inc.provider_duration_ms, reb.provider_duration_ms,
-            "row {i} provider_duration_ms 等价"
-        );
-        assert_eq!(
-            inc.ttft_duration_ms, reb.ttft_duration_ms,
-            "row {i} ttft_duration_ms 等价"
-        );
-        assert_eq!(
-            inc.measured_ttft_count, reb.measured_ttft_count,
-            "row {i} measured_ttft_count 等价"
-        );
-        assert_eq!(
-            inc.priced_cost_micros, reb.priced_cost_micros,
-            "row {i} priced_cost_micros 等价"
-        );
-        assert_eq!(
-            inc.unpriced_request_count, reb.unpriced_request_count,
-            "row {i} unpriced_request_count 等价"
-        );
-    }
+    let requests: i64 = repo
+        .connection()
+        .query_row(
+            "SELECT SUM(request_count) FROM usage_rollup_day",
+            [],
+            |row| row.get(0),
+        )
+        .expect("读取日桶");
+    assert_eq!(requests, 1, "首次落库必须增量累加进日桶");
 }

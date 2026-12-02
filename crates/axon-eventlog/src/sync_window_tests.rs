@@ -78,6 +78,75 @@ fn the_barrier_forces_a_sync_regardless_of_the_window() {
     assert!(!sync.has_pending());
 }
 
+/// 积压帧数到达上限时也必须落屏障：掉电丢失量因此同时有帧数上界。
+#[test]
+fn the_backlog_cap_forces_a_sync_inside_the_window() {
+    let (_directory, file) = temp_file();
+    let mut sync = SyncWindow::fresh();
+    let mut segments = AppendSegments::default();
+    // 时间窗放到极大：本用例只观察帧数上限这一条判据。
+    sync.set_window(Duration::MAX);
+    sync.set_max_pending(3);
+    sync_within_window(&file, false, &mut sync, &mut segments).expect("首帧同步");
+    assert_eq!(sync.sync_count(), 1, "首帧必须落盘");
+
+    for _ in 0..3 {
+        sync_within_window(&file, false, &mut sync, &mut segments).expect("未到上限");
+    }
+    assert_eq!(sync.sync_count(), 1, "未到上限时不得落屏障");
+    assert!(sync.has_pending(), "跳过的帧必须记为待同步");
+
+    // 第 4 个积压帧到达上限：立刻落屏障并把积压一起带下去。
+    sync_within_window(&file, false, &mut sync, &mut segments).expect("到达上限");
+    assert_eq!(sync.sync_count(), 2, "积压到达上限必须落屏障");
+    assert!(!sync.has_pending(), "同步之后不得残留待同步帧");
+}
+
+/// 批量追加与逐帧追加的屏障次数相同：屏障由窗口决定，不由批大小决定。
+///
+/// 这条断言同时给出两个方向的结论：批量化**没有把 fsync 变多**；但它也**不会让屏障更少**，
+/// 因为改造前逐帧追加已经在窗口内合并。批量化真正减少的是控制面事务次数与文件追加次数。
+/// 窗口放到极大以隔离时间因素，断言只反映「批大小」这一个自变量。
+#[test]
+fn batching_neither_adds_nor_removes_disk_barriers() {
+    let directory = tempdir().expect("临时目录");
+    let log = EventLog::open(directory.path(), "session-sync-batch");
+    let mut writer = log.writer().expect("写句柄");
+    writer.set_sync_window(Duration::MAX);
+
+    for _ in 0..4 {
+        writer
+            .append_batch(&[plain_record(writer.next_sequence())])
+            .expect("逐帧追加");
+    }
+    assert_eq!(
+        writer.sync_count(),
+        1,
+        "逐帧追加重叠在同一窗口内只落一次屏障"
+    );
+
+    let first = writer.next_sequence();
+    let batch: Vec<RuntimeEventRecord> = (0..4)
+        .map(|offset| plain_record(first.saturating_add(offset)))
+        .collect();
+    writer.append_batch(&batch).expect("整批追加");
+    assert_eq!(
+        writer.sync_count(),
+        1,
+        "同样 4 帧压成一批：屏障次数不变，追加次数从 4 降到 1"
+    );
+}
+
+/// 一帧普通（非收口）事件，供批量与逐帧两条路径共用。
+fn plain_record(sequence: u64) -> RuntimeEventRecord {
+    RuntimeEventRecord::new(
+        sequence,
+        1_000,
+        crate::RuntimeEventKind::Other("wire_event".to_owned()),
+        serde_json::json!({ "interactionId": "i1" }),
+    )
+}
+
 /// 真实追加路径：普通帧走窗口合并，收口帧立刻落盘。
 #[test]
 fn the_writer_syncs_on_terminal_frames_and_batches_the_rest() {

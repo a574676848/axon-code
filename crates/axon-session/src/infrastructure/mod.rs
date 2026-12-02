@@ -3,8 +3,16 @@
 use std::path::{Path, PathBuf};
 
 mod jsonl_store;
+/// 独立租约库：进程存活证明的真值，与业务库故障域分离。
+mod lease_store;
+/// 租约的进程内投影：事件写路径上的 fence 判定只读这里。
+mod lease_watch;
 mod session_event_body_archive;
 mod sqlite_runtime_store;
+
+pub use lease_store::{
+    ActiveHostLease, LEASE_DATABASE_FILE_NAME, lease_database_path, read_active_host_lease,
+};
 
 #[cfg(test)]
 #[path = "sqlite_runtime_store_activity_tests.rs"]
@@ -111,9 +119,8 @@ pub use sqlite_runtime_store::{
     CONTROL_DATABASE_FILE_NAME, EventBodyTieringPlan, EventBodyTieringReport,
     SESSION_EVENT_ARCHIVE_SUBDIR, SESSION_EVENT_INLINE_PAYLOAD_LIMIT_BYTES,
     SESSION_EVENT_MISSING_ARCHIVE_TYPE, SqliteRuntimeStore, ThreadTurnFacts, TurnActivity,
-    WalCheckpoint, conclusive_work_items_without_terminal_kind_sql,
-    disable_automatic_wal_checkpoint, pending_write_batches, record_write_batch,
-    reset_write_batches,
+    WalCheckpoint, conclusive_work_items_without_terminal_kind_sql, message_is_transient_busy,
+    pending_write_batches, record_write_batch, reset_write_batches,
 };
 pub use sqlite_runtime_store::{
     action_repository::ActionRepository, lease_repository::LeaseRepository,

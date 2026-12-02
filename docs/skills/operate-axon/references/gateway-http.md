@@ -78,7 +78,7 @@ Authorization: Bearer <token>
 
 `/gateway/v1/events/<provider>` 与 `/gateway/v1/events/<provider>/raw` 要求该 provider 已在运行根的 `events/<provider>/` 目录中配置（目录名即 provider 名，其中解析脚本 `parser.py` 必填、`sop.md` 可选）。未配置时返回 `404`。
 
-解析脚本的进程退出码即判定：`0` 放行；`2` 表示按业务纪律主动丢弃该事件，网关以 `400 event_filtered` 回执并在运行日志记 `[gateway-events] provider=<名> 事件被丢弃：<原因>`，调用方不得重试；其余非零一律视为脚本故障，按 `502 event_script_failed` 处理。
+解析脚本的进程退出码即判定：`0` 放行；`2` 表示按业务纪律主动丢弃该事件，网关以 `400 event_filtered` 回执并在运行日志按 `WARNING` 记 `[gateway-events] provider=<名> 事件被丢弃：<原因>`（默认 `warn` 级别可见，便于排查「请求到了但没入账」），调用方不得重试；其余非零一律视为脚本故障，按 `502 event_script_failed` 处理。
 
 ### 扩展路由族（`/api/v1`，全部需要鉴权）
 

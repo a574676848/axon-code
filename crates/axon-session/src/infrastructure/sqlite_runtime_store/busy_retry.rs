@@ -28,6 +28,14 @@ fn is_busy(error: &RuntimeStoreError) -> bool {
     let RuntimeStoreError::Storage(detail) = error else {
         return false;
     };
+    message_is_transient_busy(detail)
+}
+
+/// 文案级判据：调用方手里只有错误字符串时（例如事件通道的 `Result<_, String>`）用它。
+///
+/// 与 [`is_busy`] 共用同一份实现：同一套「库忙」口径在事件通道与存储层各写一遍，
+/// 改一处就会分叉。新增忙文案只改这里。
+pub fn message_is_transient_busy(detail: &str) -> bool {
     let lowered = detail.to_ascii_lowercase();
     lowered.contains("database is locked")
         || lowered.contains("database table is locked")

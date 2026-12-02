@@ -21,9 +21,7 @@ use super::audit::{
 use super::diagnostics::{
     RawDiagnosticFact, compute_diagnostics_report, nearest_rank_percentile, thin_equidistant,
 };
-use super::retention::{
-    TTL_DAY_ROLLUP_MS, TTL_FACTS_MS, TTL_HOUR_ROLLUP_MS, TTL_MINUTE_ROLLUP_MS, TTL_ORPHAN_ACTIVE_MS,
-};
+use super::retention::{TTL_DAY_ROLLUP_MS, TTL_FACTS_MS, TTL_ORPHAN_ACTIVE_MS};
 use crate::usage_statistics::model::{UsageFact, UsageSource, UsageStatus};
 use axon_domain::{ModelPriceRule, PricingStyle};
 
@@ -293,38 +291,6 @@ fn test_m5_five_tier_retention_and_dry_run_mirror() {
     repo.project_facts(&[stale_active, old_fact, fresh_fact], 3, now_ms)
         .expect("写入事实");
 
-    // 插入测试 minute_rollup (超 48 小时 vs 新鲜)
-    let old_minute_bucket = (now_ms - TTL_MINUTE_ROLLUP_MS - 3_600_000) as i64;
-    let fresh_minute_bucket = (now_ms - 1_800_000) as i64;
-    repo.connection()
-        .execute(
-            "INSERT INTO usage_rollup_minute (
-                bucket_start_ms, provider, model, source, status,
-                request_count, total_input_tokens, cache_read_input_tokens,
-                cache_write_input_tokens, output_tokens, reasoning_output_tokens,
-                provider_duration_ms, ttft_duration_ms, measured_ttft_count,
-                priced_cost_micros, unpriced_request_count
-             ) VALUES (?1, 'openai', 'gpt-5', 'cli', 'completed', 1, 100, 0, 0, 50, 0, 500, 200, 1, 100, 0),
-                      (?2, 'openai', 'gpt-5', 'cli', 'completed', 1, 100, 0, 0, 50, 0, 500, 200, 1, 100, 0)",
-            rusqlite::params![old_minute_bucket, fresh_minute_bucket],
-        )
-        .expect("插入测试分钟聚合");
-
-    // 插入测试 hour_rollup (超 90 天 vs 新鲜)
-    let old_hour_bucket = (now_ms - TTL_HOUR_ROLLUP_MS - 86_400_000) as i64;
-    repo.connection()
-        .execute(
-            "INSERT INTO usage_rollup_hour (
-                bucket_start_ms, provider, model, source, status,
-                request_count, provider_call_count, total_input_tokens,
-                cache_read_input_tokens, cache_write_input_tokens, output_tokens,
-                reasoning_output_tokens, provider_duration_ms, measured_latency_count,
-                priced_cost_micros, unpriced_request_count
-             ) VALUES (?1, 'openai', 'gpt-5', 'cli', 'completed', 1, 1, 100, 0, 0, 50, 0, 500, 1, 100, 0)",
-            [old_hour_bucket],
-        )
-        .expect("插入测试小时聚合");
-
     // 插入测试 day_rollup (超 365 天 vs 新鲜)
     let old_day_bucket = (now_ms - TTL_DAY_ROLLUP_MS - 86_400_000) as i64;
     repo.connection()
@@ -350,16 +316,7 @@ fn test_m5_five_tier_retention_and_dry_run_mirror() {
         "预测孤儿 active 1 条"
     );
     assert_eq!(dry_run_report.deleted_facts, 1, "预测到期 facts 1 条");
-    // project_facts 已将 stale_active 与 old_fact 累加至分钟聚合，加上手动插入的 1 条，共 3 条到期
-    assert_eq!(
-        dry_run_report.deleted_minute_rollups, 3,
-        "预测到期分钟聚合 3 条"
-    );
-    // project_facts 已将 old_fact (95天前) 聚合至小时表，加上手动插入的 1 条，共 2 条到期
-    assert_eq!(
-        dry_run_report.deleted_hour_rollups, 2,
-        "预测到期小时聚合 2 条"
-    );
+    // 分钟桶与小时桶已在 schema v7 删除，两档口径恒为 0，不再参与预测。
     assert_eq!(dry_run_report.deleted_day_rollups, 1, "预测到期日聚合 1 条");
 
     // 验证数据库未被修改
@@ -411,12 +368,12 @@ fn test_m5_five_tier_retention_and_dry_run_mirror() {
         .unwrap();
     assert_eq!(total_facts_after, 2);
 
-    // 到期分钟/小时/日聚合被删除，新鲜分钟聚合保留（fresh_fact 自动生成的分钟桶 + 手动插入的 1 个新鲜分钟桶 = 2）
-    let remaining_minutes: i64 = repo
+    // 到期日聚合被删除，新鲜日桶保留（fresh_fact 落库时由增量累加生成）
+    let remaining_days: i64 = repo
         .connection()
-        .query_row("SELECT count(*) FROM usage_rollup_minute", [], |r| r.get(0))
+        .query_row("SELECT count(*) FROM usage_rollup_day", [], |r| r.get(0))
         .unwrap();
-    assert_eq!(remaining_minutes, 2);
+    assert!(remaining_days >= 1, "新鲜的日桶必须保留");
 }
 
 #[test]
@@ -444,6 +401,5 @@ fn test_m5_auto_vacuum_migration_and_index_verification() {
     assert!(indexes.contains(&"idx_usage_facts_provider_time".to_owned()));
     assert!(indexes.contains(&"idx_usage_facts_model_status_time".to_owned()));
     assert!(indexes.contains(&"idx_usage_facts_audit_query".to_owned()));
-    assert!(indexes.contains(&"idx_rollup_min_bucket".to_owned()));
     assert!(indexes.contains(&"idx_pricing_pattern".to_owned()));
 }

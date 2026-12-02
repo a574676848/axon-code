@@ -14,11 +14,11 @@
 //! 远端适配器没有可靠来源时给空数组，任何字段都不编造。
 
 use std::path::PathBuf;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use axon_daemon::infrastructure::gateway_auth::GatewayIdentity;
 use axon_daemon::{GatewayHttpResponse, GatewayHttpRouteHandler};
-use axon_session::HealthStore;
+use axon_session::{HealthStore, RuntimeStoreError};
 use serde_json::{Map, Value, json};
 
 use crate::workbench_http_adapter::runtime_store;
@@ -51,15 +51,8 @@ const CAPABILITY_NAMES: [&str; 12] = [
 ];
 /// 构建版本：取本 crate 的版本号，与 `axon --version` 同源。
 const BUILD_VERSION: &str = env!("CARGO_PKG_VERSION");
-/// 运行态库 `daemon_instances.state` 的「运行中」取值，与 axon-session 的建库口径一致。
-const HOST_STATE_RUNNING: &str = "running";
 /// 运行态库 `inbox.status` 的「已接收待领取」取值。
 const INTERACTION_RECEIVED_STATUS: &str = "received";
-/// 读租约时等待写锁的上限。
-///
-/// 状态路由占的是网关阻塞池线程，不能为一条 `SELECT` 长时间排队；拿不到锁时
-/// 如实按「读不到」处理。
-const HOST_LEASE_BUSY_TIMEOUT: Duration = Duration::from_millis(200);
 /// 方法不匹配的错误码，与网关自身的 `405` 口径同名。
 const METHOD_NOT_ALLOWED: &str = "method_not_allowed";
 /// 网关适配器：HTTP。
@@ -190,34 +183,21 @@ impl SystemHttpAdapter {
 
     /// 读取当前 Host 租约的拥有者与绝对到期时间。
     ///
-    /// 来源是运行态库 `daemon_instances` 表：`claim_host` 领取租约、心跳按 `renew_host`
-    /// 续租，写的就是这一行，因此它是守护进程此刻真正持有的租约。只取
-    /// `state = 'running'` 里到期时间最晚的一行：被回收的旧 Host 仍留在表里，
-    /// 但它们已经不在运行。
-    fn read_host_lease(&self) -> rusqlite::Result<Option<HostLease>> {
-        let path = runtime_store(&self.axon_root).path().to_path_buf();
-        // 库还没建出来时连打开都不做：只读路由不得顺手创建运行态库。
-        if !path.is_file() {
-            return Ok(None);
-        }
-        let connection = rusqlite::Connection::open(path)?;
-        connection.busy_timeout(HOST_LEASE_BUSY_TIMEOUT)?;
-        let mut statement = connection.prepare(
-            "SELECT host_id, generation, lease_expires_at_ms FROM daemon_instances \
-             WHERE state = ?1 ORDER BY lease_expires_at_ms DESC LIMIT 1",
+    /// 来源是**独立租约库** `lease.sqlite3`（与运行态库同目录）：`claim_host` 领取租约、
+    /// 心跳按 `renew_host` 续租，真正推进的就是这一行。租约搬出业务库之后，控制面库的
+    /// `daemon_instances.lease_expires_at_ms` 只是镜像，业务库抖动期间会落后，不能拿它
+    /// 回答「此刻谁持有租约」。只取 `state = 'running'` 里到期时间最晚的一行：
+    /// 被回收的旧 Host 仍在租约库里，但它们已经不在运行。
+    fn read_host_lease(&self) -> Result<Option<HostLease>, RuntimeStoreError> {
+        // 库还没建出来时连打开都不做：只读路由不得顺手创建任何文件。
+        let lease = axon_session::infrastructure::read_active_host_lease(
+            runtime_store(&self.axon_root).path(),
         )?;
-        let mut rows = statement.query(rusqlite::params![HOST_STATE_RUNNING])?;
-        let Some(row) = rows.next()? else {
-            return Ok(None);
-        };
-        let host_id: String = row.get(0)?;
-        let generation: String = row.get(1)?;
-        let expires_at_ms: i64 = row.get(2)?;
-        Ok(Some(HostLease {
+        Ok(lease.map(|lease| HostLease {
             // 与 `DaemonHost::owner_identity` 的信息口径一致，但不带进程号：
             // 对外只讲「哪一台守护进程的哪一代」，不暴露进程身份。
-            owner: format!("{host_id}:{generation}"),
-            expires_at_ms: u64::try_from(expires_at_ms).unwrap_or(0),
+            owner: format!("{}:{}", lease.host_id, lease.generation),
+            expires_at_ms: lease.lease_expires_at_ms,
         }))
     }
 

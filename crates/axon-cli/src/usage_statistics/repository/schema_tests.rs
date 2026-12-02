@@ -103,11 +103,11 @@ fn schema_v3_to_v6_migration_preserves_data_without_drop() {
     // 2. 执行平滑迁移升级
     initialize_schema(&connection).expect("平滑迁移应成功");
 
-    // 3. 校验 user_version 升至 6
+    // 3. 校验 user_version 升至 7
     let version_after: i64 = connection
         .query_row("PRAGMA user_version", [], |row| row.get(0))
         .unwrap();
-    assert_eq!(version_after, 6, "PRAGMA user_version 必须为 6");
+    assert_eq!(version_after, 7, "PRAGMA user_version 必须为 7");
 
     // 4. 校验既有数据零丢失（未走 DROP 分支）
     let count_after: i64 = connection
@@ -161,16 +161,6 @@ fn schema_v3_to_v6_migration_preserves_data_without_drop() {
     assert!(index_names.contains(&"idx_usage_facts_audit_query".to_owned()));
     assert!(!index_names.contains(&"idx_usage_facts_model_time".to_owned()));
     assert!(!index_names.contains(&"idx_usage_facts_status_time".to_owned()));
-
-    // 7. 校验 usage_rollup_minute 表与索引存在
-    let minute_indices: Vec<String> = connection
-        .prepare("SELECT name FROM pragma_index_list('usage_rollup_minute')")
-        .unwrap()
-        .query_map([], |row| row.get(0))
-        .unwrap()
-        .collect::<rusqlite::Result<Vec<_>>>()
-        .unwrap();
-    assert!(minute_indices.contains(&"idx_rollup_min_bucket".to_owned()));
 }
 
 #[test]
@@ -207,7 +197,7 @@ fn schema_v4_to_v6_migration_preserves_data_without_drop() {
     let version_after: i64 = connection
         .query_row("PRAGMA user_version", [], |row| row.get(0))
         .unwrap();
-    assert_eq!(version_after, 6);
+    assert_eq!(version_after, 7);
 
     let count_after: i64 = connection
         .query_row("SELECT COUNT(*) FROM usage_facts", [], |row| row.get(0))
@@ -234,20 +224,6 @@ fn schema_v4_to_v6_migration_preserves_data_without_drop() {
                 cache_write_price_per_m_micros, multiplier_basis_points,
                 priority, created_at_ms, updated_at_ms
              ) VALUES ('r1', 'gpt-4o', 'openai', 2500000, 10000000, 1250000, 0, 10000, 1, 1000, 1000)",
-            [],
-        )
-        .unwrap();
-
-    // 校验 usage_rollup_minute 表存在且可写
-    connection
-        .execute(
-            "INSERT INTO usage_rollup_minute (
-                bucket_start_ms, provider, model, source, status,
-                request_count, total_input_tokens, cache_read_input_tokens,
-                cache_write_input_tokens, output_tokens, reasoning_output_tokens,
-                provider_duration_ms, ttft_duration_ms, measured_ttft_count,
-                priced_cost_micros, unpriced_request_count
-             ) VALUES (60000, 'openai', 'gpt-4o', 'cli', 'completed', 1, 10, 0, 0, 5, 0, 100, 50, 1, 100, 0)",
             [],
         )
         .unwrap();
@@ -291,7 +267,7 @@ fn schema_v5_to_v6_migration_preserves_data_without_drop() {
     let version_after: i64 = connection
         .query_row("PRAGMA user_version", [], |row| row.get(0))
         .unwrap();
-    assert_eq!(version_after, 6, "PRAGMA user_version 必须升级为 6");
+    assert_eq!(version_after, 7, "PRAGMA user_version 必须升级为 7");
 
     let count_after: i64 = connection
         .query_row("SELECT COUNT(*) FROM usage_facts", [], |row| row.get(0))
@@ -299,25 +275,6 @@ fn schema_v5_to_v6_migration_preserves_data_without_drop() {
     assert_eq!(count_after, 1, "迁移后既有数据行数未变（零丢失）");
 
     // 验证 usage_rollup_minute 表与索引已建立且支持写入
-    connection
-        .execute(
-            "INSERT INTO usage_rollup_minute (
-                bucket_start_ms, provider, model, source, status,
-                request_count, total_input_tokens, cache_read_input_tokens,
-                cache_write_input_tokens, output_tokens, reasoning_output_tokens,
-                provider_duration_ms, ttft_duration_ms, measured_ttft_count,
-                priced_cost_micros, unpriced_request_count
-             ) VALUES (60000, 'prov-v5', 'mod-v5', 'axon_cli', 'completed', 1, 300, 150, 0, 80, 20, 600, 120, 1, 1200, 0)",
-            [],
-        )
-        .unwrap();
-
-    let inserted_count: i64 = connection
-        .query_row("SELECT COUNT(*) FROM usage_rollup_minute", [], |row| {
-            row.get(0)
-        })
-        .unwrap();
-    assert_eq!(inserted_count, 1);
 }
 
 #[test]
@@ -328,9 +285,9 @@ fn clean_v6_database_creates_all_columns_and_indices() {
     let version: i64 = connection
         .query_row("PRAGMA user_version", [], |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 6, "全新建库 user_version 必须为 6");
+    assert_eq!(version, 7, "全新建库 user_version 必须为 7");
 
-    // 校验 usage_facts, pricing_rules, usage_rollup_minute 均存在
+    // 校验 usage_facts、pricing_rules 与日桶均存在（分钟桶/小时桶已在 v7 删除）
     connection
         .execute(
             "INSERT INTO usage_facts (
@@ -365,23 +322,14 @@ fn clean_v6_database_creates_all_columns_and_indices() {
 
     connection
         .execute(
-            "INSERT INTO usage_rollup_minute (
+            "INSERT INTO usage_rollup_day (
                 bucket_start_ms, provider, model, source, status,
-                request_count, total_input_tokens, cache_read_input_tokens,
-                cache_write_input_tokens, output_tokens, reasoning_output_tokens,
-                provider_duration_ms, ttft_duration_ms, measured_ttft_count,
+                request_count, provider_call_count, total_input_tokens,
+                cache_read_input_tokens, cache_write_input_tokens, output_tokens,
+                reasoning_output_tokens, provider_duration_ms, measured_latency_count,
                 priced_cost_micros, unpriced_request_count
-             ) VALUES (60000, 'prov-v6', 'mod-v6', 'axon_cli', 'completed', 1, 200, 100, 50, 100, 0, 500, 180, 1, 0, 1)",
+             ) VALUES (86400000, 'prov-v6', 'mod-v6', 'axon_cli', 'completed', 1, 1, 200, 100, 50, 100, 0, 500, 1, 0, 1)",
             [],
         )
         .unwrap();
-
-    let minute_indices: Vec<String> = connection
-        .prepare("SELECT name FROM pragma_index_list('usage_rollup_minute')")
-        .unwrap()
-        .query_map([], |row| row.get(0))
-        .unwrap()
-        .collect::<rusqlite::Result<Vec<_>>>()
-        .unwrap();
-    assert!(minute_indices.contains(&"idx_rollup_min_bucket".to_owned()));
 }

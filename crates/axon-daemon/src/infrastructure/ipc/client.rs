@@ -20,6 +20,12 @@ use super::{CONNECTION_THREAD_NAME, local_socket_name};
 
 const SUBSCRIPTION_CLIENT_QUEUE_LIMIT: usize = 64;
 const SUBSCRIPTION_READER_POLL_INTERVAL: Duration = Duration::from_millis(50);
+
+/// 订阅 reader 允许的连续错误次数。
+///
+/// 每次错误后等待 [`SUBSCRIPTION_READER_POLL_INTERVAL`]，因此 20 次约等于 1 秒：足够把
+/// 一次管道状态抖动吸收掉，又能在对端真的关闭时于 1 秒内退出并关闭连接。
+const SUBSCRIPTION_READER_MAX_CONSECUTIVE_ERRORS: u32 = 20;
 /// 订阅握手（写出 `SubscribeEvents` → 收到 `subscription_ready`）的上限。
 ///
 /// Daemon 卡死时 `subscribe` 必须失败返回而不是永久阻塞：无界等待会把调用方
@@ -352,17 +358,40 @@ impl JsonlIpcClient {
         thread::Builder::new()
             .name(CONNECTION_THREAD_NAME.to_owned())
             .spawn(move || {
+                /*
+                 * 连续错误计数：一次瞬时 IO 失败不得判死整条订阅。
+                 *
+                 * 改造前这里是「任何非轮询超时错误立即 break」：高负载下的一次管道状态
+                 * 抖动就会让 reader 退出、发送端随之 drop，订阅方只拿到 `UnexpectedEof`，
+                 * 用户侧表现为「订阅无缘无故断了」。真关闭时 `read_step` 会连续返回同一个
+                 * EOF 错误，因此用「连续 N 次」而不是「一次」作终态判据：既吸收抖动，
+                 * 又不掩盖真实断开。
+                 */
+                let mut consecutive_errors: u32 = 0;
                 while !reader_flag.load(Ordering::Acquire) {
                     // 有界等待：句柄释放后一个等待周期内即可退出并关闭连接。
                     match client.receive_timeout(SUBSCRIPTION_READER_WAIT) {
                         Ok(Some(response)) => {
+                            consecutive_errors = 0;
                             if sender.send(response).is_err() {
                                 break;
                             }
                         }
-                        Ok(None) => continue,
-                        Err(error) if is_reader_poll_timeout(&error) => continue,
-                        Err(_) => break,
+                        Ok(None) => {
+                            consecutive_errors = 0;
+                            continue;
+                        }
+                        Err(error) if is_reader_poll_timeout(&error) => {
+                            consecutive_errors = 0;
+                            continue;
+                        }
+                        Err(_) => {
+                            consecutive_errors = consecutive_errors.saturating_add(1);
+                            if consecutive_errors >= SUBSCRIPTION_READER_MAX_CONSECUTIVE_ERRORS {
+                                break;
+                            }
+                            thread::sleep(SUBSCRIPTION_READER_POLL_INTERVAL);
+                        }
                     }
                 }
             })

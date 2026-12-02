@@ -12,6 +12,13 @@ mod doctor_daemon_check;
 mod doctor_invariants;
 
 #[cfg(feature = "tui")]
+#[path = "doctor_store_io.rs"]
+mod doctor_store_io;
+
+#[cfg(feature = "tui")]
+pub(crate) use doctor_store_io::doctor_store_io_check;
+
+#[cfg(feature = "tui")]
 pub use doctor_commands::{DoctorCheck, DoctorReport, DoctorStatus};
 
 #[cfg(feature = "tui")]

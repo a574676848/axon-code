@@ -64,22 +64,52 @@ pub fn read_latest_per_interaction(
     };
     let mut file = std::fs::File::open(path)?;
     let distinct: HashSet<&str> = wanted.iter().copied().collect();
-    let mut remaining = distinct.len();
     let mut found: HashMap<&str, RuntimeEventRecord> = HashMap::new();
     let frame_budget = MAX_READING_FRAMES
         .max(wanted.len().saturating_mul(PER_INTERACTION_FRAMES))
         .min(MAX_READING_FRAMES_CEILING);
-    let tags: Vec<u32> = wanted
+    /*
+     * 页面上限是一百轮：逐条 `tags.iter().any(...)` 会把「索引条目数 × 页内轮次」放大成
+     * 平方级。改成集合后每条条目只做一次哈希查找。`interaction_tag == 0` 是跨交互帧，
+     * 语义与 `may_hold` 完全一致（保守候选，命中后仍逐条比对归属）。
+     */
+    let tags: HashSet<u32> = wanted
         .iter()
         .map(|id| index::interaction_tag(Some(id)))
         .collect();
+    let mut remaining = distinct.len();
     if let Some(index) = index::load(path, len) {
+        /*
+         * 预扫描只读元数据：索引此时已经加载，这里是纯内存遍历，**不解压任何帧**。
+         *
+         * 索引里一帧都没有的交互永远找不到。若仍把它计入 `remaining`，循环就永远不满足
+         * 「全部找到」，只能一路撞满帧预算——现场一条 106 轮会话因此冷开 19 至 48 秒，
+         * 而且扫完仍然填不满最后几轮，工作全部作废。
+         *
+         * 混合帧（`interaction_tag == 0`）一帧里含多条交互，可能承载任意目标交互，
+         * 只要有它就完全不剪枝，宁可慢也不漏。
+         */
+        let mut present_tags: HashSet<u32> = HashSet::new();
+        let mut mixed_frames = false;
+        for entry in index.entries() {
+            if entry.interaction_tag == 0 {
+                mixed_frames = true;
+                break;
+            }
+            present_tags.insert(entry.interaction_tag);
+        }
+        if !mixed_frames {
+            remaining = wanted
+                .iter()
+                .filter(|id| present_tags.contains(&index::interaction_tag(Some(*id))))
+                .count();
+        }
         let mut scanned = 0_usize;
         for entry in index.entries().iter().rev() {
             if remaining == 0 || scanned >= frame_budget {
                 break;
             }
-            if !tags.iter().any(|tag| entry.may_hold(*tag)) {
+            if entry.interaction_tag != 0 && !tags.contains(&entry.interaction_tag) {
                 continue;
             }
             let (Ok(start), Ok(end)) =
@@ -89,7 +119,7 @@ pub fn read_latest_per_interaction(
             };
             scanned += 1;
             for record in frame_records(&mut file, &FrameSpan { start, end })? {
-                remaining = collect_latest(&wanted, event_type, record, &mut found, remaining);
+                remaining = collect_latest(&distinct, event_type, record, &mut found, remaining);
             }
         }
     } else {
@@ -107,7 +137,7 @@ pub fn read_latest_per_interaction(
                 break;
             }
             for record in frame_records(&mut file, &span)? {
-                remaining = collect_latest(&wanted, event_type, record, &mut found, remaining);
+                remaining = collect_latest(&distinct, event_type, record, &mut found, remaining);
             }
         }
     }
@@ -124,8 +154,11 @@ pub fn read_latest_per_interaction(
 }
 
 /// 收下一条命中记录；返回还差几条交互没有取到。
+///
+/// `wanted` 用集合而不是切片：解压出来的每条记录都要按交互归属匹配一次，线性扫描会把
+/// 「帧数 × 页内轮次」放大成平方级（一页一百轮、一条日志上万帧）。集合查找是 O(1)。
 fn collect_latest<'a>(
-    wanted: &[&'a str],
+    wanted: &HashSet<&'a str>,
     event_type: &str,
     record: RuntimeEventRecord,
     found: &mut HashMap<&'a str, RuntimeEventRecord>,
@@ -137,7 +170,7 @@ fn collect_latest<'a>(
     let Some(id) = record.interaction_id.as_deref() else {
         return remaining;
     };
-    let Some(key) = wanted.iter().copied().find(|candidate| **candidate == *id) else {
+    let Some(key) = wanted.get(id).copied() else {
         return remaining;
     };
     if found.contains_key(key) {

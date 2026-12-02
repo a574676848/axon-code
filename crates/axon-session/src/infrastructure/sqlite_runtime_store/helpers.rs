@@ -3,6 +3,7 @@ use super::{
     SessionActionStatus, SessionIngressCursorStore, SessionRuntimeRecord, SqliteRuntimeStore,
 };
 use crate::domain::runtime::{SessionKind, SessionTrustScope};
+use crate::infrastructure::lease_watch::{self, FenceDecision};
 use crate::ports::{NewSessionRequest, RuntimeStore};
 use axon_domain::{DaemonSessionId, GoalId, RuntimeHostId, SessionActionId, SessionRuntimeStatus};
 use rusqlite::{OptionalExtension, params};
@@ -259,30 +260,57 @@ impl SqliteRuntimeStore {
         rows.collect::<Result<Vec<_>, _>>().map_err(storage)
     }
 
+    /// 控制面 fence 校验：先读进程内租约快照，命中即纯内存放行。
+    ///
+    /// 判据的三条分支见 [`lease_watch::decide`]：`Allow` 直接放行（不再查任何库），
+    /// `Deny` 立刻 fail-closed，`Unknown`（本进程没有这一代的快照）回落到改造前的
+    /// `daemon_instances` 条件更新。回落分支的语义与改造前逐字一致，因此既有调用方与
+    /// 测试的可见行为不变。
+    ///
+    /// `Allow` 分支**不**做「写入同值」的哨兵 UPDATE：它不改任何列，只用来把
+    /// `daemon_instances` 保持在正确的行上供 JOIN、清理任务与只读路由使用，而续租线程
+    /// 每一拍已经在维护同一行。业务库抖动时这条写锁要等满一整个 `busy_timeout`（实测
+    /// 2 秒），换来的只是一次同值赋值；镜像落后本身不构成失效，回落分支的判据已经承认
+    /// 这一点，因此放行路径不再付这笔钱。
     pub(crate) fn ensure_fence(
         transaction: &rusqlite::Transaction<'_>,
         host: &DaemonHostRecord,
         now_ms: u64,
     ) -> Result<(), RuntimeStoreError> {
-        let changed = transaction.execute("UPDATE daemon_instances SET updated_at_ms = updated_at_ms WHERE host_id = ?1 AND generation = ?2 AND state = ?3 AND lease_expires_at_ms > ?4", params![host.host_id.as_str(), host.generation, HOST_STATE_RUNNING, i64_value(now_ms)?]).map_err(storage)?;
-        if changed == 0 {
-            return Err(RuntimeStoreError::Fenced);
+        match lease_watch::decide(host, now_ms) {
+            // 内存判定为放行时以它为准，且不需要任何 IO。
+            FenceDecision::Allow => return Ok(()),
+            FenceDecision::Deny => return Err(RuntimeStoreError::Fenced),
+            // 本进程没有这一代的快照：回落到改造前的条件更新，语义逐字一致。
+            FenceDecision::Unknown => {}
         }
-        Ok(())
+        let changed = transaction.execute("UPDATE daemon_instances SET updated_at_ms = updated_at_ms WHERE host_id = ?1 AND generation = ?2 AND state = ?3 AND lease_expires_at_ms > ?4", params![host.host_id.as_str(), host.generation, HOST_STATE_RUNNING, i64_value(now_ms)?]).map_err(storage)?;
+        if changed > 0 {
+            return Ok(());
+        }
+        Err(RuntimeStoreError::Fenced)
     }
 
-    /// 只读 fence 校验：同一判据，但不写 `daemon_instances`。
+    /// 事件写入路径上的 fence 校验：命中内存快照即零 IO。
     ///
-    /// 事件写入是最高频的写路径（每个流式帧一批）。每批都 `UPDATE daemon_instances`
-    /// 会让租约行随帧数一起进 WAL，把「续租」这条低频写的代价绑到帧率上。这里改为按主键
-    /// 读一次租约行：判据完全相同（`state = running` 且未过期的同一代际），fail-closed
-    /// 语义不变，但不再产生 WAL 记录。控制面事务（claim / 结算）仍用 `ensure_fence`，
-    /// 它们需要与状态更新共用同一次写锁。
+    /// 事件写入是最高频的写路径（每个流式帧一批），因此这里的判据必须是常数级：
+    /// 一次序号校验读、四次字段读、一次哈希比对，**不加锁、不分配、不查任何库**。
+    /// 快照由续租线程在 `lease.sqlite3` 写成功后刷新（见 [`lease_watch`]），
+    /// 因此业务库再抖，这一层也不会有任何感知，更不会把抖动误判成代际失效。
+    ///
+    /// 快照里没有这一代时（本进程还没领取过、或宿主处于 `upgrade_requested` 等非运行态、
+    /// 或测试里手工构造的记录），回落到原有的只读判据：一条按主键的 SELECT，判据与
+    /// 改造前完全相同，fail-closed 语义不变。
     pub(crate) fn check_fence(
         transaction: &rusqlite::Transaction<'_>,
         host: &DaemonHostRecord,
         now_ms: u64,
     ) -> Result<(), RuntimeStoreError> {
+        match lease_watch::decide(host, now_ms) {
+            FenceDecision::Allow => return Ok(()),
+            FenceDecision::Deny => return Err(RuntimeStoreError::Fenced),
+            FenceDecision::Unknown => {}
+        }
         let active = transaction
             .query_row(
                 "SELECT 1 FROM daemon_instances WHERE host_id = ?1 AND generation = ?2 AND state = ?3 AND lease_expires_at_ms > ?4",

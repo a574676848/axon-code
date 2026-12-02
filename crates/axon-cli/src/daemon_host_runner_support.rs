@@ -176,15 +176,18 @@ pub fn spawn_lease_fence_wake(endpoint: &str, host_fenced: Arc<AtomicBool>) {
     });
 }
 
-/// Daemon 打开运行态库：关掉自动 WAL 回写，并对账重建水位超前的会话。
+/// Daemon 打开运行态库：保持 SQLite 默认的自动 WAL 回写，并对账重建水位超前的会话。
 ///
-/// 自动回写由本模块的回写线程驱动，留在提交线程里会让每一批写入替别人的回写排队；
-/// 但纯 CLI 进程没有这条线程，所以开关按进程设置，不能写死在建库路径上。
+/// 2026-12-02 之前关掉自动回写、改由本模块的回写线程驱动，理由是「回写是提交路径上的
+/// 同步动作，每帧延迟被回写时长决定」。现场证明该前提不成立：PASSIVE 回写后 WAL 仍停在
+/// 16 MiB 高水位，单帧 671 字节的写要 1266 ms（空闲时 0.03 ms），冷读撞破 15 秒超时。
 ///
 /// 启动对账针对「投影水位超过事件水位」的会话：日志被截断或整体替换过，投影已经错位。
 /// 启动时是单写者窗口，重建不会与投影 worker 并发；数量通常为 0。
 pub(super) fn open_runtime_store(runtime_root: &std::path::Path) -> SqliteRuntimeStore {
-    axon_session::disable_automatic_wal_checkpoint();
+    // SQLite 自动 WAL 回写保持默认（1000 页）：2026-12-02 实测关掉它之后，PASSIVE 回写
+    // 后 WAL 仍停在 16 MiB 高水位，单帧 671 字节的写要 1266 ms（空闲时 0.03 ms），冷读
+    // 直接撞破桌面端 15 秒超时。自动回写只回写无读者引用的页，不会让写者等待。
     let store = SqliteRuntimeStore::from_root(runtime_root);
     match store.rebuild_rewound_projections() {
         Ok(0) => {}

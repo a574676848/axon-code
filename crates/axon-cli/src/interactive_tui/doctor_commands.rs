@@ -88,6 +88,7 @@ impl DoctorReport {
             Some(DOCTOR_CHECK_INV7A) => vec![doctor_invariant_check(DOCTOR_CHECK_INV7A)],
             Some(DOCTOR_CHECK_INV7B) => vec![doctor_invariant_check(DOCTOR_CHECK_INV7B)],
             Some(DOCTOR_CHECK_SMOKE) => vec![doctor_smoke_check()],
+            Some(DOCTOR_CHECK_STORE_IO) => vec![doctor_store_io_check()],
             Some(unknown) => vec![DoctorCheck::failed(
                 unknown,
                 format!("未知 doctor 检查项：{unknown}"),
@@ -109,6 +110,10 @@ impl DoctorReport {
                 ];
                 // 存储不变式（INV-2 / INV-7a / INV-7b）：缺少 Daemon 时如实标「无法检查」。
                 checks.extend(doctor_invariant_checks());
+                // 写路径与 WAL 读数只在 verbose 下追加：它们是诊断读数，不是默认体检项。
+                if verbose {
+                    checks.push(doctor_store_io_check());
+                }
                 checks
             }
         };

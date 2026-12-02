@@ -1,4 +1,5 @@
 use std::path::Path;
+use std::time::{Duration, Instant};
 
 use axon_crypto::sha256_hex;
 use axon_session::{JsonlThreadEventStore, ThreadService};
@@ -8,20 +9,56 @@ use super::{
     model::{ThreadUsageRecord, UsageFact, UsageProjectionReport, UsageSource, UsageStatus},
     repository::{UsageRepository, UsageSourceRow},
 };
+/// 逐 thread 水位推进项：`(thread_id, 已处理到的最大时间)`。
+///
+/// 通常是该 thread 已投影的最大轮次时间；索引里只剩条目、分片已被删掉时是索引行的
+/// `updated_at_ms`，用来把这条记录永久移出增量集合，而不是每轮都重新选中再跳过。
+type ThreadWatermark = (String, u64);
+
+/// 增量集合里的候选项：`(thread_id, 索引行的最近更新时间)`。
+type IndexedThread = (String, u64);
+
+/// 增量读取结果：待投影的源行、本次真正推进的 thread 水位，以及本轮退役的索引条目数。
+type UsageSourceRead = (Vec<UsageSourceRow>, Vec<ThreadWatermark>, u64);
+
+/// 变更 thread 的读取结果：投影明细、本次真正推进的 thread 水位，以及退役的索引条目数。
+type ChangedThreadRead = (Vec<axon_session::ThreadDetail>, Vec<ThreadWatermark>, u64);
+
 const ACTIVE_FACT_RECONCILIATION_LIMIT: usize = 256;
 /// 增量读取单个会话时尾部占用的字节预算。
-const CHANGED_THREAD_TAIL_BUDGET_BYTES: u64 = 16 * 1024 * 1024;
+///
+/// 由 16 MiB 降到 1 MiB：单会话分片最大约 8 MiB，16 MiB 预算几乎等于整条读，
+/// 而尾部读一旦判定「不安全」就会退化成整条重读。1 MiB 足以覆盖最近数百轮，配合
+/// 逐 thread 水位定位增量；越界时仍由整条重读兜底，正确性不变。
+const CHANGED_THREAD_TAIL_BUDGET_BYTES: u64 = 1024 * 1024;
+
+/// 单轮投影的时间预算。
+///
+/// 到点即截断，剩余交给下一轮。没有预算时一次投影可能跑到 411 秒（停机后追平积压），
+/// 期间持续占用磁盘、把运行态库的写事务从亚毫秒拖到秒级。截断之所以安全，是因为
+/// 水位按 thread 记录：被截断的 thread 水位不推进，下一轮必然重试它。
+///
+/// 取 5 秒的依据：1 MiB 尾读在本地 SSD 上单 thread 约 5 至 20 毫秒，5 秒可覆盖两三百
+/// 个 thread；即使触发整条重读（单分片上限约 8 MiB）也能处理十来个，追平速度与写
+/// 路径保护之间取得平衡。再小会让积压追平退化到数小时，再大则重新逼近巡检窗口。
+const PROJECTION_TIME_BUDGET: Duration = Duration::from_secs(5);
 
 pub(crate) fn run_usage_rollup_once(config_path: &Path) -> Result<UsageProjectionReport, String> {
     let axon_root = crate::runtime_paths::runtime_axon_root_path_static(config_path)
         .map_err(ToOwned::to_owned)?;
     let mut repository = UsageRepository::open(&axon_root)?;
     let state = repository.projection_state()?;
+    let thread_watermarks = repository.thread_watermarks()?;
     let active_keys = repository.active_fact_keys(ACTIVE_FACT_RECONCILIATION_LIMIT)?;
-    let source_rows =
-        read_thread_usage_rows(&axon_root, state.source_watermark_rowid, &active_keys)?;
+    let deadline = Instant::now() + PROJECTION_TIME_BUDGET;
+    let (source_rows, advanced_threads, index_only_threads) =
+        read_thread_usage_rows(&axon_root, &thread_watermarks, &active_keys, deadline)?;
     let projected_records = u64::try_from(source_rows.len()).unwrap_or(u64::MAX);
 
+    /*
+     * 全局水位只留作观测：它是本批已处理事实里最大的 recorded_at_ms，不再参与
+     * 「下次该读哪些 thread」的判定。真正的增量位移键是逐 thread 水位。
+     */
     let mut source_watermark_rowid = state.source_watermark_rowid;
     let pricing_rules = repository.list_pricing_rules()?;
     let mut facts = Vec::with_capacity(source_rows.len());
@@ -34,11 +71,16 @@ pub(crate) fn run_usage_rollup_once(config_path: &Path) -> Result<UsageProjectio
         )?);
     }
     let completed_at_ms = axon_time::unix_now_ms();
-    let changed_facts =
-        repository.project_facts(&facts, source_watermark_rowid, completed_at_ms)?;
+    let changed_facts = repository.project_facts_with_watermarks(
+        &facts,
+        source_watermark_rowid,
+        completed_at_ms,
+        &advanced_threads,
+    )?;
     Ok(UsageProjectionReport {
         projected_records,
         changed_facts,
+        index_only_threads,
         source_watermark_rowid,
         completed_at_ms,
     })
@@ -54,14 +96,15 @@ pub(crate) fn run_usage_rollup_once(config_path: &Path) -> Result<UsageProjectio
 /// 头部分片 + 尾部分片；索引缺失（旧库首次运行）才回退整表投影。
 fn read_thread_usage_rows(
     axon_root: &Path,
-    watermark_ms: u64,
+    thread_watermarks: &std::collections::HashMap<String, u64>,
     reconcile_keys: &[(String, String)],
-) -> Result<Vec<UsageSourceRow>, String> {
+    deadline: Instant,
+) -> Result<UsageSourceRead, String> {
     let store = JsonlThreadEventStore;
     let reconcile = reconcile_keys
         .iter()
         .collect::<std::collections::HashSet<_>>();
-    let details = match store
+    let (details, advanced, index_only_threads) = match store
         .read_thread_index(axon_root)
         .map_err(|error| format!("读取 thread 索引失败：{error}"))?
     {
@@ -70,21 +113,30 @@ fn read_thread_usage_rows(
                 .entries
                 .into_iter()
                 .filter(|entry| {
-                    entry.updated_at_ms >= watermark_ms
+                    let previous = thread_watermarks
+                        .get(&entry.thread_id)
+                        .copied()
+                        .unwrap_or(0);
+                    entry.updated_at_ms > previous
                         || reconcile
                             .iter()
                             .any(|(session_id, _)| session_id == &entry.thread_id)
                 })
-                .map(|entry| entry.thread_id)
+                .map(|entry| (entry.thread_id, entry.updated_at_ms))
                 .collect::<Vec<_>>();
             if changed.is_empty() {
-                return Ok(Vec::new());
+                return Ok((Vec::new(), Vec::new(), 0));
             }
-            read_changed_threads(axon_root, &changed, watermark_ms)?
+            read_changed_threads(axon_root, &changed, thread_watermarks, deadline)?
         }
-        None => ThreadService::new(JsonlThreadEventStore)
-            .scan_threads(axon_root)
-            .map_err(|error| format!("扫描 thread 事件面失败：{error}"))?,
+        None => {
+            // 索引缺失（旧库首次运行）：全量扫描一次，水位按各 thread 的最大轮次推进。
+            let details = ThreadService::new(JsonlThreadEventStore)
+                .scan_threads(axon_root)
+                .map_err(|error| format!("扫描 thread 事件面失败：{error}"))?;
+            let advanced = details.iter().filter_map(thread_advanced_to).collect();
+            (details, advanced, 0)
+        }
     };
     let mut rows = Vec::new();
     for detail in &details {
@@ -98,7 +150,15 @@ fn read_thread_usage_rows(
                 .or(turn.interrupted_at_ms)
                 .unwrap_or(turn.started_at_ms);
             let key = (thread.thread_id.clone(), metadata.assistant_part_id.clone());
-            if recorded_at_ms < watermark_ms && !reconcile.contains(&key) {
+            /*
+             * 逐 thread 比较水位，而不是一条全局时间戳。全局键下，任何一条落后的 thread
+             * 都会把其他 thread 已投影过的轮次重新拉进来重算一遍。
+             */
+            let thread_watermark = thread_watermarks
+                .get(&thread.thread_id)
+                .copied()
+                .unwrap_or(0);
+            if recorded_at_ms < thread_watermark && !reconcile.contains(&key) {
                 continue;
             }
             rows.push(UsageSourceRow {
@@ -129,7 +189,7 @@ fn read_thread_usage_rows(
             });
         }
     }
-    Ok(rows)
+    Ok((rows, advanced, index_only_threads))
 }
 
 /// 轮次 metadata 的只读解码；缺失时该轮不参与用量投影。
@@ -144,12 +204,23 @@ fn turn_metadata(
 /// 尾部覆盖不足且水位早于尾部起点时，这部分轮次可能被漏掉，因此该会话回退整条读。
 fn read_changed_threads(
     axon_root: &Path,
-    thread_ids: &[String],
-    watermark_ms: u64,
-) -> Result<Vec<axon_session::ThreadDetail>, String> {
+    indexed_threads: &[IndexedThread],
+    thread_watermarks: &std::collections::HashMap<String, u64>,
+    deadline: Instant,
+) -> Result<ChangedThreadRead, String> {
     let store = JsonlThreadEventStore;
-    let mut details = Vec::with_capacity(thread_ids.len());
-    for thread_id in thread_ids {
+    let mut details = Vec::with_capacity(indexed_threads.len());
+    let mut advanced = Vec::with_capacity(indexed_threads.len());
+    let mut index_only_threads = 0_u64;
+    for (index, (thread_id, updated_at_ms)) in indexed_threads.iter().enumerate() {
+        /*
+         * 时间预算到点即截断，剩余留给下一轮。第一个 thread 无论如何都要跑完：
+         * 否则一旦上一轮把预算耗尽，下一轮会在同一个位置再次立刻超时，永远没有进展。
+         */
+        if index > 0 && Instant::now() >= deadline {
+            break;
+        }
+        let previous = thread_watermarks.get(thread_id).copied().unwrap_or(0);
         let head = store
             .read_thread_head(axon_root, thread_id)
             .map_err(|error| format!("读取 thread 头部失败：{error}"))?;
@@ -157,23 +228,47 @@ fn read_changed_threads(
             .read_thread_tail(axon_root, thread_id, CHANGED_THREAD_TAIL_BUDGET_BYTES)
             .map_err(|error| format!("读取 thread 尾部失败：{error}"))?;
         /*
-         * 索引里还挂着、分片却已经不在了：跳过这一条并留痕。
+         * 索引里还挂着、分片却已经不在了。这是**派生缓存与文件面的失配**，不是故障：
+         * thread 索引（`axon-session` 侧的 `thread-index.v1.jsonl`）只是缓存，它的删除
+         * 补丁尽力而为（写失败只丢缓存），分片也可能被仓库之外的清理动作直接删掉，
+         * 两种情形都会留下这种「只有索引、没有分片」的条目。
          *
-         * 一条被外部删掉分片的 thread 不能把整桶用量统计永久打死：聚合是按轮次累加的，
-         * 少一条幽灵记录只是少一份历史用量，而 hard fail 会让看板从此停在旧水位不动。
-         * 头部与尾部都读不到任何记录，就说明这个 thread 已经没有任何可投影的事实。
+         * 它对用量没有任何含义：头部与尾部都读不到记录，就没有可投影的轮次。跳过它
+         * 不会丢已汇总的用量，因为事实与日桶都落在 usage 库的 `usage_facts` /
+         * `usage_rollup_day` 里，按 `(session_id, assistant_part_id)` 记账，与 thread
+         * 索引无关；一条被外部删掉分片的 thread 也不能把整桶统计永久打死。
+         *
+         * 所以这里只留 DEBUG：现场没有可执行动作，WARNING 只会按 5 分钟的汇总周期刷屏。
+         *
+         * 但必须把它**移出增量集合**，否则每轮都会重新选中再跳过，白吃时间预算：水位是
+         * 「已处理到这个时刻」的持久记录，推进到索引行的 `updated_at_ms` 之后
+         * `updated_at_ms > 水位` 不再成立。它是自愈的：分片若因新事件重新出现，
+         * `updated_at_ms` 会越过水位，该 thread 自然回到增量集合。
          */
         if head.is_empty() && tail.records.is_empty() {
-            axon_logger::warning(&format!(
-                "[usage-rollup] 跳过索引中已无分片的 thread：{thread_id}"
-            ));
+            advanced.push((thread_id.clone(), *updated_at_ms));
+            index_only_threads = index_only_threads.saturating_add(1);
+            /*
+             * 只在水位真的推进时留痕：极端情况下这条 thread 还有 active 事实留在对账
+             * 集合里，它会绕过水位被重新选中，此时再打印一遍没有任何信息量。
+             */
+            if *updated_at_ms > previous {
+                axon_logger::debug(&format!(
+                    "[usage-rollup] 跳过索引中已无分片的 thread：{thread_id}"
+                ));
+            }
             continue;
         }
         let tail_start_ms = tail.records.first().map(|record| record.recorded_at_ms);
-        let safe = tail.complete || tail_start_ms.is_some_and(|earliest| watermark_ms >= earliest);
+        let safe = tail.complete || tail_start_ms.is_some_and(|earliest| previous >= earliest);
         if !safe {
             match ThreadService::new(JsonlThreadEventStore).read_thread(axon_root, thread_id) {
-                Ok(detail) => details.push(detail),
+                Ok(detail) => {
+                    if let Some(entry) = thread_advanced_to(&detail) {
+                        advanced.push(entry);
+                    }
+                    details.push(detail);
+                }
                 // 同一类幽灵记录：预算外要整条重读时才发现分片不完整，同样跳过而不是整体失败。
                 Err(error) => axon_logger::warning(&format!(
                     "[usage-rollup] 跳过不可读 thread {thread_id}（{error}），本次不投影该条"
@@ -185,9 +280,29 @@ fn read_changed_threads(
         records.extend(tail.records);
         records.sort_by_key(|record| record.sequence);
         records.dedup_by_key(|record| record.sequence);
-        details.extend(axon_session::project_threads(&records));
+        let projected = axon_session::project_threads(&records);
+        for detail in &projected {
+            if let Some(entry) = thread_advanced_to(detail) {
+                advanced.push(entry);
+            }
+        }
+        details.extend(projected);
     }
-    Ok(details)
+    Ok((details, advanced, index_only_threads))
+}
+
+/// 该 thread 本次已投影到的最大轮次时间；没有任何轮次时返回 `None`（水位不动）。
+fn thread_advanced_to(detail: &axon_session::ThreadDetail) -> Option<(String, u64)> {
+    let latest = detail
+        .turns
+        .iter()
+        .map(|turn| {
+            turn.completed_at_ms
+                .or(turn.interrupted_at_ms)
+                .unwrap_or(turn.started_at_ms)
+        })
+        .max()?;
+    Some((detail.thread.thread_id.clone(), latest))
 }
 
 fn fact_from_source(

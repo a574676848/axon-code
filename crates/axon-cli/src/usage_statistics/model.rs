@@ -295,6 +295,8 @@ pub(super) struct UsageProjectionView {
 pub(crate) struct UsageProjectionReport {
     pub projected_records: u64,
     pub changed_facts: u64,
+    /// 本轮退役的「只有索引、没有分片」thread 数：它们已被水位移出增量集合，只记一次。
+    pub index_only_threads: u64,
     pub source_watermark_rowid: u64,
     pub completed_at_ms: u64,
 }

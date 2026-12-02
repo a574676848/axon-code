@@ -394,7 +394,7 @@ where
         &self,
         limit: u32,
     ) -> Result<super::primary_turn_service::PrimaryTurnTickReport, DaemonHostError> {
-        if self.status() != DaemonHostStatus::Running {
+        if !self.accepting_work() {
             return Ok(Default::default());
         }
         let host = self.started_host()?.clone();
@@ -421,14 +421,16 @@ where
         }
         service
             .tick_concurrent(limit, PRIMARY_TURN_MAX_CONCURRENCY)
-            .map_err(|error| DaemonHostError::Worker(error.to_string()))
+            // 不折成 `Worker` 文案：代际失效必须保留 `Store(Fenced)`，否则 tick 循环
+            // 会把「已被接管」当成可重试的瞬时故障一直跑下去。
+            .map_err(DaemonHostError::from)
     }
 
     /// 恢复租约失效的 Session，并直接按 `work_items` 驱动执行 Worker。
     pub fn supervisor_tick(&self, limit: u32) -> Result<HostTickReport, DaemonHostError> {
         let host = self.started_host()?.clone();
         let now_ms = self.clock.now_ms();
-        let accepting_work = self.status() == DaemonHostStatus::Running;
+        let accepting_work = self.accepting_work();
         let recovered = if accepting_work {
             self.store.recover_expired_sessions(&host, now_ms, limit)?
         } else {
@@ -536,7 +538,7 @@ where
         schedule_lease_duration_ms: u64,
         limit: u32,
     ) -> Result<SchedulerTickReport, DaemonHostError> {
-        if self.status() != DaemonHostStatus::Running {
+        if !self.accepting_work() {
             return Ok(Default::default());
         }
         let host = self.started_host()?;
@@ -546,7 +548,8 @@ where
             schedule_lease_duration_ms,
         )
         .tick(host, self.clock.now_ms(), limit)
-        .map_err(|error| DaemonHostError::Worker(error.to_string()))
+        // 同上：保留 store 变体，`Fenced` 与「库忙」在 tick 循环里必须走两条分支。
+        .map_err(DaemonHostError::from)
     }
 
     /// 持续运行 Host supervisor；连接生命周期与 Worker 生命周期彼此独立。
@@ -667,6 +670,21 @@ where
 
     pub(super) fn started_host(&self) -> Result<&DaemonHostRecord, DaemonHostError> {
         self.host.as_ref().ok_or(DaemonHostError::NotStarted)
+    }
+
+    /// 是否还接收**新**工作。
+    ///
+    /// 这是「续租线程活着但慢」与「真的被接管」的分界：宿主状态不再是 `running`（排空、
+    /// 停机）不接收；租约越过硬到期时刻也不接收，后者立刻只收紧**准入**，存量工作仍按
+    /// 维护路径收口（那条路径上的 fence 有 TTL/2 宽限）。越过硬到期时刻而豁免判死，是因为
+    /// 这个时刻由本进程续租线程刷新，它只是「这一拍续租没成功」的观测，不是「代际失效」的
+    /// 证据；真正的失效由租约库的续租结果给出，落成 `Fenced` 后走退出路径。
+    fn accepting_work(&self) -> bool {
+        if self.status() != DaemonHostStatus::Running {
+            return false;
+        }
+        let expires_at_ms = self.lease_expires_at_ms.load(Ordering::Acquire);
+        expires_at_ms == NO_LEASE_MS || self.clock.now_ms() <= expires_at_ms
     }
 
     fn set_status(&self, status: DaemonHostStatus) {

@@ -29,6 +29,8 @@ pub const DOCTOR_CHECK_RUNTIME: &str = "runtime";
 pub const DOCTOR_CHECK_DAEMON: &str = "daemon";
 /// doctor 跨平台最小 smoke 检查名称。
 pub const DOCTOR_CHECK_SMOKE: &str = "smoke";
+/// doctor 写路径与 WAL 运行态读数名称（仅 `--verbose` 参与全量检查）。
+pub const DOCTOR_CHECK_STORE_IO: &str = "store-io";
 /// doctor 存储不变式检查组名：一次跑 INV-2、INV-7a、INV-7b。
 pub const DOCTOR_CHECK_INVARIANTS: &str = "invariants";
 /// INV-2：结论状态的工作项必须带 `terminal_kind`。

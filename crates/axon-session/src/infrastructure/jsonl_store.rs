@@ -149,10 +149,12 @@ impl JsonlThreadEventStore {
             .map_err(|_| "无法删除 thread 事件文件".to_owned())?;
         // 正文与分片同生命周期：分片没了而正文还在，只会留下永远读不到的副本。
         super::thread_event_body::remove_bodies(root, thread_id)?;
-        if removed {
-            // 同步删除索引条目，否则名册与保留判定会把已删会话当成幽灵继续返回。
-            super::thread_index::append_thread_removed(root, thread_id);
-        }
+        /*
+         * 墓碑**无条件**写：分片可能已被仓库之外的清理动作先删掉，此时 `removed=false`；
+         * 只在 `removed` 时写补丁，这条索引就会永久留成幽灵（现场 usage-rollup 每 5 分钟
+         * 选中再跳过一条这样的条目）。补丁按 thread_id 折叠，对不存在的 thread 写墓碑是幂等的。
+         */
+        super::thread_index::append_thread_removed(root, thread_id);
         Ok(removed)
     }
 

@@ -102,18 +102,46 @@ fn parse_provider_payload(
         .run_parser(provider, &payload, received_at_ms)
         .map_err(|error| {
             let (status, code) = script_failure_response(&error);
-            let level = rejection_level(&error);
+            // 过滤是正常态：首条与每满 N 条各曝光一次，其余落 INFO，避免高过滤率刷爆日志。
+            let level = match &error {
+                EventScriptError::Filtered { .. } if filtered_warn_due() => "WARNING",
+                _ => rejection_level(&error),
+            };
             audit_event_rejection(audit, level, provider, &error.to_string());
             json_error(status, code)
         })
 }
 
-/// 拒绝的审计级别：业务过滤是正常运行态，脚本故障才按错误曝光。
+/// 被业务规则过滤的事件计数。
+///
+/// 过滤是正常运行态（脚本按业务纪律主动丢弃），高过滤率下逐条 WARNING 会把日志刷爆，
+/// 反而淹掉真正的首因。因此只在**首条**与**每满 [`FILTERED_WARN_EVERY`] 条**记 WARNING，
+/// 其余落 INFO：首因看得到，频率有上界，且不需要跨请求的时钟状态。
+static FILTERED_TOTAL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// 过滤告警的采样间隔。
+const FILTERED_WARN_EVERY: u64 = 100;
+
+/// 拒绝的审计级别：只看错误类型，**纯函数、无副作用**。
+///
+/// 业务过滤本身是正常运行态（INFO）；「是否升到 WARNING」由调用方按
+/// [`filtered_warn_due`] 的采样决定。两者分开是为了让本函数可以被安全地重复调用，
+/// 读到它的人不需要怀疑「调一次会不会推进全局计数」。
 fn rejection_level(error: &EventScriptError) -> &'static str {
     match error {
         EventScriptError::Filtered { .. } => "INFO",
         _ => "ERROR",
     }
+}
+
+/// 被业务规则过滤时是否该升到 WARNING：首条与每满 [`FILTERED_WARN_EVERY`] 条各一次。
+///
+/// 这是模块里**唯一**推进 [`FILTERED_TOTAL`] 的地方，副作用因此只有一个显式落点。
+fn filtered_warn_due() -> bool {
+    let total = FILTERED_TOTAL
+        .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        .saturating_add(1);
+    total == 1 || total.is_multiple_of(FILTERED_WARN_EVERY)
 }
 
 fn script_failure_response(error: &EventScriptError) -> (u16, &'static str) {

@@ -65,7 +65,13 @@ pub fn fact_column_to_metric(column_name: &str) -> Option<&'static str> {
 pub(crate) const USAGE_ROLLUP_CRON_SCRIPT: &str = "axon.internal.usage-rollup";
 pub(crate) const USAGE_ROLLUP_CRON_JOB_ID: &str = "axon.system.usage-rollup";
 pub(crate) const USAGE_ROLLUP_CRON_JOB_NAME: &str = "Usage statistics rollup";
-pub(crate) const USAGE_ROLLUP_INTERVAL_MS: u64 = 60_000;
+/// Usage 投影的执行周期。
+///
+/// 2026-12-02 由 60 秒放宽到 5 分钟。实测单次投影耗时均值 8.6 秒、最坏 411 秒，
+/// 在 60 秒周期下占空比过高：它每次都要读事件面分片（403 个分片、284 MB），
+/// 与运行态库的写路径争抢磁盘，把写事务从 0.39 ms 拖到秒级，最终让租约续不上
+/// 而触发 daemon 停摆。用量统计是分钟粒度的观测数据，5 分钟新鲜度完全够用。
+pub(crate) const USAGE_ROLLUP_INTERVAL_MS: u64 = 300_000;
 pub(crate) const USAGE_PROJECTOR_NAME: &str = "thread-usage-v1";
 
 /*

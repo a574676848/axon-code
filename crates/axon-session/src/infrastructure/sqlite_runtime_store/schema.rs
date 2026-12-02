@@ -284,6 +284,12 @@ pub(super) fn initialize_schema(
 }
 
 /// 控制面库：长期保留的状态机、目标与账本。
+///
+/// `daemon_instances.lease_expires_at_ms` 自租约解耦之后**不再是租约真值**，只是续租
+/// 成功后的镜像：真值在独立的 `lease.sqlite3`（见 `infrastructure::lease_store`），
+/// 内存投影见 `infrastructure::lease_watch`。这张表继续保留行与 `state`，因为
+/// `sessions.owner_host_id` 的 JOIN、`delete_expired_daemon_instances` 的保留期清理、
+/// 只读路由与 pid/进程启动标识都还依赖它，而它们都不用这个字段做 fence 判定。
 const CONTROL_DDL: &str = "
         CREATE TABLE IF NOT EXISTS daemon_instances (
             host_id TEXT PRIMARY KEY, generation TEXT NOT NULL, pid INTEGER NOT NULL,

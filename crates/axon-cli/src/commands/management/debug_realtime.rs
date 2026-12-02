@@ -1,4 +1,4 @@
-//! `axon debug realtime-metrics`：查询实时可观测性内存滑动窗口与分钟级持久化聚合（M3 只读观测面）。
+//! `axon debug realtime-metrics`：查询实时可观测性内存滑动窗口与分钟级聚合（只读观测面）。
 
 use std::fmt::Write as _;
 use std::path::Path;
@@ -21,7 +21,7 @@ pub struct RealtimeMetricsDebugReport {
     pub window_minutes: u32,
     /// 内存滑动窗口快照（对齐 SSOT §5.2 响应模型）。
     pub window_report: RealtimeWindowReport,
-    /// 最近 N 条分钟级持久化聚合桶摘要。
+    /// 最近 N 条分钟级聚合摘要。
     pub recent_minute_rollups: Vec<MinuteRollupRow>,
 }
 
@@ -41,14 +41,9 @@ pub(crate) fn run_realtime_metrics_debug(
         None => Path::new("."),
     };
 
+    // 分钟聚合直接对 usage_facts 分组，没有可重建的持久化桶，因此不提供重建开关。
     let minute_rollups = match UsageRepository::open(axon_root) {
-        Ok(mut repo) => {
-            if let Some(rebuild_ts) = command.rebuild_bucket {
-                match repo.rebuild_minute_bucket(rebuild_ts) {
-                    Ok(()) => {}
-                    Err(error) => return cli_error(format!("重建分钟桶失败：{error}")),
-                }
-            }
+        Ok(repo) => {
             let window_ms = u64::from(command.window).saturating_mul(60_000);
             let since_ms = now.saturating_sub(window_ms);
             repo.query_minute_rollups(since_ms, command.minute_limit)
@@ -173,7 +168,6 @@ mod tests {
         let cmd = DebugRealtimeMetricsCommand {
             window: 15,
             minute_limit: 5,
-            rebuild_bucket: None,
         };
 
         // 1. Text 输出

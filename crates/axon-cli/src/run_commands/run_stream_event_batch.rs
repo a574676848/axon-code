@@ -9,6 +9,14 @@ use axon_session_runtime::{TurnEventSink, wire_event_to_runtime_event};
 const TEXT_BATCH_FLUSH_INTERVAL: Duration = Duration::from_millis(12);
 const TEXT_BATCH_MAX_BYTES: usize = 16 * 1024;
 const TEXT_EVENT_CHANNEL_CAPACITY: usize = 128;
+/// 库忙时的总尝试次数（含首次）。
+///
+/// 运行态库自己已按 `busy_timeout` 重试过一轮，这里只兜「更长一拍」的争用：现场出现过
+/// 单帧事务 1 至 39 秒的写锁等待，锁的持有者最终会放掉，多等一拍就能保住这一批帧。
+/// 终止 worker 的代价是整条实时通道死亡、后续每一帧都被丢弃，远大于多等几秒。
+const COMMIT_BUSY_RETRY_ATTEMPTS: u32 = 3;
+/// 线性退避的基准间隔：第 n 次重试前等 `n * 基准`。
+const COMMIT_BUSY_RETRY_BASE_DELAY: Duration = Duration::from_millis(40);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum TextBatchKey {
@@ -87,13 +95,54 @@ fn is_first_visible_text(class: TextEventClass) -> bool {
     matches!(class, TextEventClass::Assistant | TextEventClass::Reasoning)
 }
 
+/// 是否为「库正忙」这一类瞬时错误。
+///
+/// 判据只有一份实现（[`axon_session::message_is_transient_busy`]）：事件通道与存储层
+/// 各写一遍会在改口径时分叉；宽泛匹配 `busy` 还会把网关侧的 `gateway_busy` 当成存储忙
+/// 来白等一轮。
+fn is_transient_busy(error: &str) -> bool {
+    axon_session::message_is_transient_busy(error)
+}
+
+/// 提交一批事件；瞬时锁争用按有界退避重试，其余失败立刻上抛。
+///
+/// 失败即终止 worker 的契约不变（禁止带缺口收口），变的只是「瞬时忙」不再算失败：现场
+/// 一次 `database is locked` 就让整条实时投影通道永久死亡，后续 1169 帧全部被丢弃，
+/// 投影再也追不上事件水位。重试只作用于未提交成功的整批，不会重复推进水位。
+///
+/// **为什么不复用 `axon_session::with_busy_retry`**：那个入口绑定在 `RuntimeStoreError`
+/// 上，而这里的 `TurnEventSink::publish_batch` 返回 `String`，泛型化它需要改动存储层的
+/// 公开签名。三者（判据、次数、退避）里只有**判据**会因口径变化而分叉，因此只共享判据
+/// （见 [`is_transient_busy`]）；次数与退避是本地常量，改动时不需要跨 crate 协调。
 fn commit_events(sink: &dyn TurnEventSink, events: &mut Vec<RuntimeEvent>) -> Result<(), String> {
     if events.is_empty() {
         return Ok(());
     }
-    sink.publish_batch(events)?;
-    events.clear();
-    Ok(())
+    let mut attempt: u32 = 0;
+    loop {
+        match sink.publish_batch(events) {
+            Ok(()) => {
+                if attempt > 0 {
+                    axon_logger::warning(&format!(
+                        "实时事件在库忙第 {attempt} 次重试后落盘成功（{} 帧）",
+                        events.len()
+                    ));
+                }
+                events.clear();
+                return Ok(());
+            }
+            Err(error) if is_transient_busy(&error) && attempt + 1 < COMMIT_BUSY_RETRY_ATTEMPTS => {
+                attempt = attempt.saturating_add(1);
+                let delay = COMMIT_BUSY_RETRY_BASE_DELAY.saturating_mul(attempt);
+                axon_logger::debug(&format!(
+                    "实时事件遇到库忙，{}ms 后重试（第 {attempt} 次）: {error}",
+                    delay.as_millis()
+                ));
+                std::thread::sleep(delay);
+            }
+            Err(error) => return Err(error),
+        }
+    }
 }
 
 fn flush_pending(
@@ -261,6 +310,70 @@ mod tests {
         fn publish(&self, _event: &RuntimeEvent) -> Result<(), String> {
             Err("测试提交失败".to_owned())
         }
+    }
+
+    /// 先按库忙失败指定次数、之后成功的 sink。
+    #[derive(Default)]
+    struct BusyThenOkSink {
+        busy_remaining: Mutex<u32>,
+        committed: Mutex<usize>,
+    }
+
+    impl TurnEventSink for BusyThenOkSink {
+        fn publish(&self, event: &RuntimeEvent) -> Result<(), String> {
+            self.publish_batch(std::slice::from_ref(event))
+        }
+
+        fn publish_batch(&self, events: &[RuntimeEvent]) -> Result<(), String> {
+            let mut remaining = self.busy_remaining.lock().expect("忙计数锁");
+            if *remaining > 0 {
+                *remaining -= 1;
+                return Err("运行时持久化失败：database is locked".to_owned());
+            }
+            *self.committed.lock().expect("提交计数锁") += events.len();
+            Ok(())
+        }
+    }
+
+    /// 瞬时库忙必须被重试掉：终止 worker 会让整条实时通道死亡、后续每一帧都被丢弃。
+    #[test]
+    fn transient_busy_is_retried_instead_of_killing_the_channel() {
+        let sink = BusyThenOkSink {
+            busy_remaining: Mutex::new(2),
+            committed: Mutex::new(0),
+        };
+        let mut events = vec![
+            wire_event_to_runtime_event(&assistant(1, "part", "a")).expect("wire 事件应可转换"),
+        ];
+        commit_events(&sink, &mut events).expect("两次库忙后必须落盘成功");
+        assert!(events.is_empty(), "提交成功后必须清空待提交批");
+        assert_eq!(
+            *sink.committed.lock().expect("提交计数锁"),
+            1,
+            "同一批只能提交一次，重试不得重复推进水位"
+        );
+    }
+
+    /// 一直忙仍然算失败：禁止带缺口收口这条契约不能被重试改写。
+    #[test]
+    fn permanent_busy_still_stops_the_channel() {
+        let sink = BusyThenOkSink {
+            busy_remaining: Mutex::new(u32::MAX),
+            committed: Mutex::new(0),
+        };
+        let mut events = vec![
+            wire_event_to_runtime_event(&assistant(1, "part", "a")).expect("wire 事件应可转换"),
+        ];
+        assert!(
+            commit_events(&sink, &mut events).is_err(),
+            "一直忙必须按失败上抛"
+        );
+        assert_eq!(events.len(), 1, "失败时不得清空待提交批");
+        assert_eq!(
+            *sink.committed.lock().expect("提交计数锁"),
+            0,
+            "失败不得提交任何帧"
+        );
     }
 
     #[test]

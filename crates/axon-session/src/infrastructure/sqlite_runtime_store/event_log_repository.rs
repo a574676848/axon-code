@@ -4,10 +4,13 @@
 //! 写入顺序固定为「先控制面事务、后文件追加」：崩溃时最多出现"水位大于文件尾"，
 //! 恢复逻辑据此回退水位并补一条 `session_recovered`。
 
-use rusqlite::{OptionalExtension, TransactionBehavior, params};
+use rusqlite::{OptionalExtension, params};
 
 use super::SqliteRuntimeStore;
-use super::helpers::{i64_value, storage};
+// `i64_value` 只剩单测（水位夹具）在用：生产路径的号段分配已随合并写入整体迁到 `merge`。
+#[cfg(test)]
+use super::helpers::i64_value;
+use super::helpers::storage;
 use crate::domain::runtime::{DaemonHostRecord, SessionEventRecord};
 use crate::ports::RuntimeStoreError;
 use axon_domain::{DaemonSessionId, InteractionId};
@@ -30,6 +33,14 @@ mod projection_worker;
 /// 派生投影的重建入口：按会话从事件日志整体重放。
 #[path = "projection_rebuild.rs"]
 mod projection_rebuild;
+
+/// 事件帧的合并写入：会话级单写者队列与按批提交。
+#[path = "event_log_merge.rs"]
+mod merge;
+
+/// 事件回源的分页限时读取。
+#[path = "event_log_replay.rs"]
+mod replay;
 
 /// 刷投影身份：正文分级与修复重排共用。
 pub(super) fn refresh_projection_identity(
@@ -102,187 +113,39 @@ fn append_events_with(
     if events.is_empty() {
         return Ok(Vec::new());
     }
-
     /*
-     * 分配序号与落盘必须在同一把会话锁里完成。
+     * 写入交给 [`merge`]：同一会话的帧在那里合批，一批只付一次控制面事务与一次文件追加。
      *
-     * 两步之间原本没有互斥：两个写者按相反顺序落盘时，后落盘的一方必然撞上「序号与
-     * 文件尾不一致」，只能回退水位并按文件尾重排；重排会改掉已经发布的序号，订阅端
-     * 把这一批当成重复帧丢掉，界面上就是「服务端已收口、界面还在跑」。
+     * 「分配序号与落盘必须在同一把会话锁里完成」这条不变量没有变：合并写者仍然持
+     * `event_log_write_lock` 完成这两步（见 `event_log_merge` 模块文档）。它改变的只是
+     * 「一帧一次提交」变成「一批一次提交」，以及同一会话同时只允许一个写者在提交。
      */
-    let write_lock = store.event_log_write_lock(session_id);
-    let write_guard = write_lock
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-
-    /*
-     * 先做一次日志身份对账：日志被外部重写或替换时，把会话标记为待重建，避免这一批
-     * 投影到一份与历史不一致的日志上。查不到身份（从未投影过）时不判定。
-     */
-    projection_watermark::detect_log_rewrite(store, session_id);
-
-    /*
-     * 阶段 1：控制面事务。fence 校验、租约校验、分配序号、推进水位。
-     *
-     * 写锁争用是瞬时的（持有者几毫秒到几百毫秒后放锁），交给 `with_busy_retry` 重试；
-     * 事务在错误路径整体回滚，重来一次不会把水位推进两次。
-     */
-    let allocate_started = std::time::Instant::now();
-    let (start, end) = super::with_busy_retry(|| {
-        allocate_event_sequence(
-            store,
-            session_id,
-            host,
-            events.len(),
-            now_ms,
-            interaction_lease,
-        )
-    })?;
-    /*
-     * 序号事务这一段不会进事件日志写者的分段埋点：它发生在控制面库，跨 crate 边界。
-     * 超过 100ms 单独留痕，便于把「慢在号段分配」与「慢在写帧/fsync」区分开。
-     */
-    let allocate_ms = allocate_started.elapsed().as_millis();
-    if allocate_ms >= 100 {
-        axon_logger::warning(&format!(
-            "事件序号分配偏慢：session={} 帧数={} 事务耗时={allocate_ms}ms",
-            session_id.as_str(),
-            events.len()
-        ));
-    }
-
-    // 阶段 2：事件面追加。不持有任何数据库锁。
-    let interaction_column = attribution
-        .or(interaction_lease.map(|(interaction_id, _)| interaction_id))
-        .map(InteractionId::as_str);
-    let origin_channel = interaction_channel(store, interaction_column)?;
-    let mut records = build_records(session_id, host, events, start, now_ms);
-    let mut runtime_records = records
-        .iter()
-        .map(|record| to_runtime_record(record, interaction_column, origin_channel.as_deref()))
-        .collect::<Vec<_>>();
-    write_failure::append_preallocated(store, session_id, now_ms, &mut runtime_records, end)?;
-    // 失败重试可能按文件尾重排了序号：返回给调用方的记录必须与落盘一致。
-    for (record, runtime) in records.iter_mut().zip(&runtime_records) {
-        record.sequence = runtime.sequence;
-    }
-    // 事件面追加是守护进程最大的写入源：WAL 回写线程按这个计数判断攒够了没有。
-    super::record_write_batch();
-    // 重排会改掉分配时的序号：投影水位跟落盘的真实批首序号走，才与日志里的帧对得上。
-    let projected_from = records.first().map_or(start, |record| record.sequence);
-    /*
-     * 落盘序号小于分配序号，说明事件日志尾被清空或按更短的尾重排过：水位仍停在旧的高
-     * 序号上，闸门会把这一批以及之后每一批都当成已投影而整批跳过。标记随批投递，由
-     * worker 在执行前重置水位。
-     */
-    let log_rewound = projected_from < start;
-    /*
-     * 派生表投影在锁内投递、锁外执行。同一会话的批在写锁内按序号顺序入队，单 worker 按
-     * 投递顺序消费，水位因此单调推进；投影若不在锁内投递，后一批可能先进队列，先跑完并
-     * 把水位推高，前一批随后整批被跳过。
-     */
-    apply_projections(
+    merge::submit(
         store,
         session_id,
-        projected_from,
+        host,
         events,
-        origin_channel.as_deref(),
         now_ms,
-        log_rewound,
-    );
-    drop(write_guard);
-    Ok(records)
-}
-
-/// 阶段 1：控制面事务里分配本批序号并推进水位。
-///
-/// 单独成函数是为了让「一个完整事务」能整体交给 `with_busy_retry`：重试必须从事务
-/// 开头重来，否则水位这种单调计数会被推进两次。成功时返回本批的 `(start, end)`。
-fn allocate_event_sequence(
-    store: &SqliteRuntimeStore,
-    session_id: &DaemonSessionId,
-    host: &DaemonHostRecord,
-    event_count: usize,
-    now_ms: u64,
-    interaction_lease: Option<(&InteractionId, &str)>,
-) -> Result<(u64, u64), RuntimeStoreError> {
-    let mut connection = store.connection()?;
-    let transaction = connection
-        .transaction_with_behavior(TransactionBehavior::Immediate)
-        .map_err(storage)?;
-    SqliteRuntimeStore::check_fence(&transaction, host, now_ms)?;
-    if let Some((interaction_id, lease_token)) = interaction_lease {
-        let active = transaction
-            .query_row(
-                "SELECT 1 FROM work_items WHERE inbox_id=?1 AND status='running' \
-                 AND lease_token=?2 AND lease_expires_at_ms>?3",
-                params![interaction_id.as_str(), lease_token, i64_value(now_ms)?],
-                |row| row.get::<_, i64>(0),
-            )
-            .optional()
-            .map_err(storage)?;
-        if active.is_none() {
-            return Err(RuntimeStoreError::Fenced);
-        }
-    }
-    let previous: i64 = transaction
-        .query_row(
-            "SELECT last_event_sequence FROM sessions WHERE session_id=?1",
-            params![session_id.as_str()],
-            |row| row.get(0),
-        )
-        .optional()
-        .map_err(storage)?
-        .ok_or_else(|| RuntimeStoreError::NotFound(session_id.to_string()))?;
-    let start = u64::try_from(previous)
-        .map_err(|_| RuntimeStoreError::Storage("事件序号超出范围".to_owned()))?
-        .checked_add(1)
-        .ok_or_else(|| RuntimeStoreError::Storage("事件序号溢出".to_owned()))?;
-    let count = u64::try_from(event_count)
-        .map_err(|_| RuntimeStoreError::Storage("事件批次过大".to_owned()))?;
-    let end = start
-        .checked_add(count.saturating_sub(1))
-        .ok_or_else(|| RuntimeStoreError::Storage("事件序号溢出".to_owned()))?;
-    transaction
-        .execute(
-            "UPDATE sessions SET last_event_sequence=?1,last_activity_at_ms=?2,\
-             owner_host_id=?3,owner_generation=?4 WHERE session_id=?5",
-            params![
-                i64_value(end)?,
-                i64_value(now_ms)?,
-                host.host_id.as_str(),
-                host.generation,
-                session_id.as_str()
-            ],
-        )
-        .map_err(storage)?;
-    transaction.commit().map_err(storage)?;
-    Ok((start, end))
+        interaction_lease,
+        attribution,
+    )
 }
 
 /// 读取序号严格大于 `after_sequence` 的至多 `limit` 条事件。
+///
+/// 分块限时读取：单次调用有时间上界，超出预算就返回已读部分（见 `event_log_replay`）。
 pub(super) fn replay_events(
     store: &SqliteRuntimeStore,
     session_id: &DaemonSessionId,
     after_sequence: u64,
     limit: u32,
 ) -> Result<Vec<SessionEventRecord>, RuntimeStoreError> {
-    let path = store.event_log(session_id).path();
-    if !path.exists() {
-        return Ok(Vec::new());
-    }
-    let limit = usize::try_from(limit).unwrap_or(usize::MAX);
-    // 分页只解压覆盖请求范围的尾部帧：历史越长越不能每次全量解压。
-    let records = axon_eventlog::read_after(&path, after_sequence, limit).map_err(log_error)?;
-    // 整条会话回放同样要拿到正文：被分级的旧交互按归档回源，归档缺失时降级为占位。
-    let records = super::event_body_tiering::hydrate_archived_page(store, session_id, records);
-    Ok(records
-        .iter()
-        .map(|record| from_runtime_record(session_id, record))
-        .collect())
+    replay::read_events(store, session_id, after_sequence, limit)
 }
 
 /// 读取某条 Interaction 在 `after_sequence` 之后的至多 `limit` 条事件。
+///
+/// 与 [`replay_events`] 同一套分块限时口径：单次调用有时间上界，调用方按游标续读。
 pub(super) fn replay_interaction_events(
     store: &SqliteRuntimeStore,
     session_id: &DaemonSessionId,
@@ -290,30 +153,7 @@ pub(super) fn replay_interaction_events(
     after_sequence: u64,
     limit: u32,
 ) -> Result<Vec<SessionEventRecord>, RuntimeStoreError> {
-    let path = store.event_log(session_id).path();
-    if !path.exists() {
-        return Ok(Vec::new());
-    }
-    let limit = usize::try_from(limit).unwrap_or(usize::MAX);
-    // 按键取帧：索引的交互指纹把解压范围收窄到这条交互自己的帧，不再整会话解压。
-    let records = axon_eventlog::read_interaction_after(
-        &path,
-        interaction_id.as_str(),
-        after_sequence,
-        limit,
-    )
-    .map_err(log_error)?;
-    // 被分级的正文按需从归档回源；归档已回收时降级为占位记录。
-    let records = super::event_body_tiering::hydrate_archived_records(
-        store,
-        session_id,
-        interaction_id.as_str(),
-        records,
-    );
-    Ok(records
-        .iter()
-        .map(|record| from_runtime_record(session_id, record))
-        .collect())
+    replay::read_interaction_events(store, session_id, interaction_id, after_sequence, limit)
 }
 
 /// 读取一组 Interaction 各自最近一条 `turn_metrics` 事件。
@@ -390,29 +230,6 @@ pub(super) fn durable_tail(
     }
     let tail = axon_eventlog::read_tail_record(&path).map_err(log_error)?;
     Ok(tail.map(|record| (record.sequence, record.generation.clone())))
-}
-
-/// 会话事件日志的物理路径（供诊断与清理使用）。
-#[must_use]
-fn build_records(
-    session_id: &DaemonSessionId,
-    host: &DaemonHostRecord,
-    events: &[(String, String)],
-    start: u64,
-    now_ms: u64,
-) -> Vec<SessionEventRecord> {
-    events
-        .iter()
-        .enumerate()
-        .map(|(offset, (event_type, payload_json))| SessionEventRecord {
-            session_id: session_id.clone(),
-            sequence: start.saturating_add(u64::try_from(offset).unwrap_or(0)),
-            generation: host.generation.clone(),
-            event_type: event_type.clone(),
-            payload_json: payload_json.clone(),
-            emitted_at_ms: now_ms,
-        })
-        .collect()
 }
 
 fn to_runtime_record(

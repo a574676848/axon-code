@@ -2,11 +2,64 @@
 use super::HOST_STATE_RUNNING;
 use super::SqliteRuntimeStore;
 use super::helpers::{i64_value, parse_session_id, session_runtime_row, storage};
+use super::lease_mirror::mirror_lease_expiry;
 use crate::domain::runtime::{DaemonHostRecord, SessionRuntimeRecord};
+use crate::infrastructure::lease_store::{
+    HOST_STATE_HANDOFF_READY, HOST_STATE_UPGRADE_REQUESTED, LeaseStore, LegacyHostRow, RenewOutcome,
+};
+use crate::infrastructure::lease_watch;
 use crate::ports::{RecoveringSettlement, RuntimeStore, RuntimeStoreError};
 use axon_domain::RuntimeHostId;
 use rusqlite::{OptionalExtension, TransactionBehavior, params};
 use uuid::Uuid;
+
+/// 控制面库同目录下的租约库句柄（只带路径，连接现开现关）。
+fn lease_db(store: &SqliteRuntimeStore) -> LeaseStore {
+    LeaseStore::beside(store.path())
+}
+
+/// 把现网 `daemon_instances` 的历史行一次性搬进租约库。
+///
+/// 只在**租约库第一次建立**时执行：完成标记写下之后每次启动只做一次主键点查就返回，
+/// 全表读取因此不进启动热路径。标记与写入同事务，崩溃重入幂等。
+fn migrate_legacy_host_leases(
+    store: &SqliteRuntimeStore,
+    now_ms: u64,
+) -> Result<(), RuntimeStoreError> {
+    let lease = lease_db(store);
+    lease.ensure_schema()?;
+    if lease.legacy_migration_done()? {
+        return Ok(());
+    }
+    let rows = store.with_snapshot_connection(read_legacy_host_rows)?;
+    let migrated = lease.migrate_legacy_rows(&rows, now_ms)?;
+    axon_logger::info(&format!(
+        "租约库首次建立：已从运行时库迁移 {migrated} 条历史 Host 记录（共扫描 {} 条）",
+        rows.len()
+    ));
+    Ok(())
+}
+
+/// 只读扫描 `daemon_instances`；迁移专用，不参与任何常规路径。
+fn read_legacy_host_rows(
+    connection: &rusqlite::Connection,
+) -> rusqlite::Result<Vec<LegacyHostRow>> {
+    let mut statement = connection.prepare(
+        "SELECT host_id,generation,pid,process_start_id,state,lease_expires_at_ms \
+         FROM daemon_instances",
+    )?;
+    let rows = statement.query_map([], |row| {
+        Ok(LegacyHostRow {
+            host_id: row.get(0)?,
+            generation: row.get(1)?,
+            pid: u32::try_from(row.get::<_, i64>(2)?).unwrap_or(0),
+            process_start_id: row.get(3)?,
+            state: row.get(4)?,
+            lease_expires_at_ms: u64::try_from(row.get::<_, i64>(5)?).unwrap_or(0),
+        })
+    })?;
+    rows.collect()
+}
 
 /// 回收仍标记为活动、但对应进程已经退出的 Host lease。
 ///
@@ -41,6 +94,7 @@ pub(super) fn reap_dead_hosts(
     drop(statement);
 
     let mut reaped = 0_u32;
+    let mut reaped_hosts = Vec::new();
     for (host_id, pid, process_start_id) in hosts {
         let lease_active: bool = transaction
             .query_row(
@@ -73,9 +127,14 @@ pub(super) fn reap_dead_hosts(
                 params![i64_value(now_ms)?, host_id],
             )
             .map_err(storage)?;
+        reaped_hosts.push(host_id);
         reaped = reaped.saturating_add(u32::try_from(stopped).unwrap_or(u32::MAX));
     }
     transaction.commit().map_err(storage)?;
+    // 租约库的活跃行必须跟着停掉，否则只读路由会把已退出的进程当所有者，下一次领取也会被它挡住。
+    for host_id in reaped_hosts {
+        lease_db(store).stop_host(&host_id, now_ms)?;
+    }
     Ok(reaped)
 }
 
@@ -107,6 +166,8 @@ pub(super) fn claim_host(
     lease_duration_ms: u64,
 ) -> Result<DaemonHostRecord, RuntimeStoreError> {
     store.initialize()?;
+    // 迁移必须早于任何领取：老库的活跃行要先在租约库里可见，否则换代瞬间只读路由读不到它。
+    migrate_legacy_host_leases(store, now_ms)?;
     let mut connection = store.connection()?;
     let transaction = connection
         .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -151,14 +212,19 @@ pub(super) fn claim_host(
         )
         .map_err(storage)?;
     transaction.commit().map_err(storage)?;
-    Ok(DaemonHostRecord {
+    let record = DaemonHostRecord {
         host_id: host_id.clone(),
         generation,
         pid,
         process_start_id: process_start_id.map(str::to_owned),
         state: HOST_STATE_RUNNING.to_owned(),
         lease_expires_at_ms: expires,
-    })
+    };
+    // 租约真值落独立库，并把内存投影刷新到这一代。领取失败必须上抛：没有租约行就没有
+    // 可信的 fence 判据，宁可启动失败也不要带着无法判定的身份进业务。
+    lease_db(store).claim(&record, now_ms)?;
+    lease_watch::publish_running(&record, expires);
+    Ok(record)
 }
 
 pub(super) fn renew_host(
@@ -167,24 +233,28 @@ pub(super) fn renew_host(
     now_ms: u64,
     lease_duration_ms: u64,
 ) -> Result<(), RuntimeStoreError> {
-    let connection = store.connection()?;
-    let changed = connection
-        .execute(
-            "UPDATE daemon_instances SET lease_expires_at_ms=?1,updated_at_ms=?2 \
-             WHERE host_id=?3 AND generation=?4 AND state IN ('running','upgrade_requested') \
-               AND lease_expires_at_ms > ?2",
-            params![
-                i64_value(now_ms.saturating_add(lease_duration_ms))?,
-                i64_value(now_ms)?,
-                host.host_id.as_str(),
-                host.generation,
-            ],
-        )
-        .map_err(storage)?;
-    if changed == 0 {
-        return Err(RuntimeStoreError::Fenced);
+    let expires_at_ms = now_ms.saturating_add(lease_duration_ms);
+    // 判定顺序固定为「先租约库、后业务库镜像」：上一版直接在业务库上做条件 UPDATE，抖动期间
+    // 必然失败，租约行停在旧值，fence 判定把「行没被刷新」读成「代际已失效」并停摆。
+    match lease_db(store).renew(host, expires_at_ms, now_ms) {
+        Ok(RenewOutcome::Renewed) => {
+            // 先刷内存，再写镜像：镜像只记 DEBUG 且不上抛，跨库失败不能反过来影响 fence 判据。
+            lease_watch::publish_running(host, expires_at_ms);
+            mirror_lease_expiry(store, host, expires_at_ms, now_ms);
+            Ok(())
+        }
+        // 不可重试的终态，也是「真的被另一个 Host 接管了 generation」的唯一信号。
+        Ok(RenewOutcome::Rejected) => {
+            lease_watch::publish_fenced(host);
+            Err(RuntimeStoreError::Fenced)
+        }
+        // 独立库自己抖了：可重试的瞬时错误。宽限期放宽到「到期时刻 + TTL/2」，存量工作得以
+        // 收口，越过宽限期仍然 fail-closed；续租线程按固定退避继续重试。
+        Err(error) => {
+            lease_watch::open_renew_grace(host, lease_duration_ms);
+            Err(error)
+        }
     }
-    Ok(())
 }
 
 pub(super) fn request_upgrade(
@@ -224,7 +294,11 @@ pub(super) fn request_upgrade(
             i64_value(now_ms)?
         ],
     ).map_err(storage)?;
-    transaction.commit().map_err(storage)
+    transaction.commit().map_err(storage)?;
+    // 租约库同步进入排空态：只影响「还能不能续租」，判定仍回落控制面库的既有判据。
+    lease_db(store).mark_state(host, HOST_STATE_UPGRADE_REQUESTED, now_ms)?;
+    lease_watch::publish_not_running(host, host.lease_expires_at_ms);
+    Ok(())
 }
 
 pub(super) fn mark_handoff_ready(
@@ -274,7 +348,11 @@ pub(super) fn mark_handoff_ready(
     if admission == 0 {
         return Err(RuntimeStoreError::Fenced);
     }
-    transaction.commit().map_err(storage)
+    transaction.commit().map_err(storage)?;
+    // 进入 handoff_ready 之后不再续租（与控制面库既有判据一致），判定回落旧口径。
+    lease_db(store).mark_state(host, HOST_STATE_HANDOFF_READY, now_ms)?;
+    lease_watch::publish_not_running(host, host.lease_expires_at_ms);
+    Ok(())
 }
 
 pub(super) fn claim_upgrade_replacement(
@@ -331,14 +409,18 @@ pub(super) fn claim_upgrade_replacement(
         params![host_id.as_str(), i64_value(now_ms)?, handoff_token],
     ).map_err(storage)?;
     transaction.commit().map_err(storage)?;
-    Ok(DaemonHostRecord {
+    let record = DaemonHostRecord {
         host_id: host_id.clone(),
         generation,
         pid,
         process_start_id: process_start_id.map(str::to_owned),
         state: HOST_STATE_RUNNING.to_owned(),
         lease_expires_at_ms: expires,
-    })
+    };
+    // 换代：新代际在独立租约库里领取，老代际那一行同时被停掉，它的下一次续租必然落空。
+    lease_db(store).claim(&record, now_ms)?;
+    lease_watch::publish_running(&record, expires);
+    Ok(record)
 }
 
 /// 恢复租约失效的 Session，并把水位与事件面对齐。
@@ -485,13 +567,20 @@ fn plan_recovery(
              LEFT JOIN daemon_instances AS owner ON owner.host_id = runtime.owner_host_id AND owner.generation = runtime.owner_generation \
              WHERE runtime.status IN ('running','compacting','waiting') \
              AND (runtime.owner_host_id IS NULL OR owner.host_id IS NULL OR owner.lease_expires_at_ms <= ?1) \
+             AND NOT (runtime.owner_host_id = ?3 AND runtime.owner_generation = ?4) \
              ORDER BY runtime.last_activity_at_ms ASC LIMIT ?2",
         )
         .map_err(storage)?;
     let candidates = statement
-        .query_map(params![i64_value(now_ms)?, i64::from(limit)], |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
-        })
+        .query_map(
+            params![
+                i64_value(now_ms)?,
+                i64::from(limit),
+                host.host_id.as_str(),
+                host.generation
+            ],
+            |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?)),
+        )
         .map_err(storage)?
         .collect::<Result<Vec<_>, _>>()
         .map_err(storage)?;

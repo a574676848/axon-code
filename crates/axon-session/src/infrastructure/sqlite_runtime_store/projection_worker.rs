@@ -43,6 +43,12 @@ use super::super::SqliteRuntimeStore;
 use super::projection_watermark;
 use crate::ports::RuntimeStoreError;
 
+/// 一批投影的两段式落库：先在事务外解码，再按预算切小事务写。
+///
+/// 队列只负责「按投递顺序执行一批」，批内怎么把写锁窗口压短是这一层的事。
+#[path = "projection_batch.rs"]
+mod projection_batch;
+
 /// 投影队列容量（按批计）。
 ///
 /// 一批对应一次事件追加。正常情况下 worker 几乎立刻消费完，1024 批的积压意味着写路径已经
@@ -140,6 +146,10 @@ fn run(job: ProjectionJob) {
 ///
 /// 这是写路径（worker）与重建入口共用的实现，不复制逻辑。重建时把整条日志按批喂进来，
 /// 因此签名只依赖「一批事件」，不依赖投递上下文。
+///
+/// 批内怎么落库由 [`projection_batch`] 决定：整批帧的遍历与解析在任何写事务之外完成，
+/// 落库按条数与字节双预算切成小事务，水位只在最后一个事务里推进。因此「本函数返回
+/// `Ok`」仍然等于「这批的三个投影与水位全部提交」，语义与拆批前一致。
 pub(super) fn project_events(
     store: &SqliteRuntimeStore,
     session_id: &DaemonSessionId,
@@ -148,69 +158,14 @@ pub(super) fn project_events(
     origin_channel: Option<&str>,
     now_ms: u64,
 ) -> Result<(), RuntimeStoreError> {
-    /*
-     * 逐轮事实的准备（解析、缺工具名时的日志回扫）先做完：文件 IO 不放进写事务，否则
-     * 无工具的普通回合每轮都要持着写锁解压事件日志。
-     */
-    let activities = super::super::turn_activity_projection::prepare_turn_activities(
-        store, session_id, events, now_ms,
-    )?;
-    /*
-     * 三个投影、水位与日志身份放进同一次 IMMEDIATE 提交：任一失败整批回滚，不会留下
-     * 「逐轮读数写了、累计指标没写」的半批状态，水位也不会先于投影推进。
-     */
-    let mut connection = store.connection()?;
-    let transaction = connection
-        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
-        .map_err(|error| RuntimeStoreError::Storage(error.to_string()))?;
-    super::super::turn_activity_projection::write_turn_activities(
-        &transaction,
-        &activities,
-        now_ms,
-    )?;
-    super::super::context_snapshot_projection::project_context_snapshot_in(
-        &transaction,
+    projection_batch::apply(
+        store,
         session_id,
-        events,
-        now_ms,
-    )?;
-    for (event_type, payload_json) in events {
-        if event_type != "turn_metrics" {
-            continue;
-        }
-        let Ok(metrics) = serde_json::from_str::<axon_eventlog::TurnMetrics>(payload_json) else {
-            continue;
-        };
-        super::super::session_metrics_repository::apply_turn_metrics_in(
-            &transaction,
-            session_id,
-            &metrics,
-            origin_channel,
-            now_ms,
-        )?;
-    }
-    /*
-     * 会话级事实（计划快照与作业清单）同批投影：它们不属于任何一轮，因此不能从逐轮
-     * 投影里派生。放进同一次提交之后，「水位到齐」就同时意味着这两份事实也到齐，
-     * 读侧不必再维护第二套水位。
-     */
-    super::super::session_facts_projection::project_session_facts_in(
-        &transaction,
-        session_id.as_str(),
         start_sequence,
         events,
+        origin_channel,
         now_ms,
-    )?;
-    /*
-     * 水位记「已投影到的最后一条序号」：一批事件是连续序号的一段，记末尾才能让
-     * 「是否落后」判定精确到批。水位与身份和三个投影同一次提交，失败整批回滚。
-     */
-    let batch_end =
-        start_sequence.saturating_add(u64::try_from(events.len().saturating_sub(1)).unwrap_or(0));
-    super::projection_watermark::advance_in(&transaction, store, session_id, batch_end, now_ms)?;
-    transaction
-        .commit()
-        .map_err(|error| RuntimeStoreError::Storage(error.to_string()))
+    )
 }
 
 /// 一批投影的完整执行：闸门判定、三个投影、成功后推进水位。

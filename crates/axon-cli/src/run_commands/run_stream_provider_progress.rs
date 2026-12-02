@@ -49,6 +49,12 @@ pub(super) fn run_with_progress(
             ));
             let run_result;
             {
+                /*
+                 * 通道断开后每一帧的发送都会失败。逐帧记 WARNING 会把日志刷爆（现场一轮
+                 * 1169 条），把真正的首因淹掉；这里只记第一帧，后续按丢弃计数。
+                 */
+                let mut channel_broken = false;
+                let mut dropped_frames = 0_u64;
                 let mut observe = |event: RunProgressWireEvent| {
                     if let Some(performance) = &observed_performance
                         && first_visible_wire_event(&event.event.kind)
@@ -56,7 +62,13 @@ pub(super) fn run_with_progress(
                         performance.record(TurnPerformanceStage::ProviderFirstDeltaParsed);
                     }
                     if let Err(error) = frames.send(event.event) {
-                        axon_logger::warning(&format!("Daemon 实时投影批处理通道已断开: {error}"));
+                        dropped_frames = dropped_frames.saturating_add(1);
+                        if !channel_broken {
+                            channel_broken = true;
+                            axon_logger::warning(&format!(
+                                "Daemon 实时投影批处理通道已断开: {error}；后续帧将全部丢弃，收口时汇总"
+                            ));
+                        }
                     }
                 };
                 // 子代理进度总线闭包持有的发送端会随后台作业的终端保留窗（5 分钟）
@@ -99,6 +111,15 @@ pub(super) fn run_with_progress(
                 // 父 run 已收口：摘除总线发送端，事件通道随即断开，worker 排空后立即退出。
                 bus_sender_cell.lock().expect("子代理进度总线锁").take();
                 drop(question_registration);
+                /*
+                 * 丢弃帧必须可观测：通道断开后投影不再前进，历史页会回落到事件日志补帧，
+                 * 因此这一轮的正确性仍以事件日志为准，但滞后量要留在日志里。
+                 */
+                if dropped_frames > 0 {
+                    axon_logger::warning(&format!(
+                        "实时投影通道本轮共丢弃 {dropped_frames} 帧，投影将滞后到下一次回源补帧"
+                    ));
+                }
             }
             if let Err(error) = frames.finish() {
                 axon_logger::debug(&format!("流式帧通道收口补发失败: {error}"));

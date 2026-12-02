@@ -1,11 +1,12 @@
 //! 数据生命周期与防膨胀清理（SSOT §7.1 / §2.2 - M5）。
 //!
-//! 1. 五档 TTL 淘汰契约：
-//!    - usage_rollup_minute: 48h
-//!    - usage_rollup_hour: 90d
+//! 1. TTL 淘汰契约：
 //!    - usage_rollup_day: 365d
 //!    - usage_facts: 90d
 //!    - 孤儿 active 事实: > 7d 停滞标记 abandoned 后回收
+//!
+//!    分钟桶与小时桶已在 schema v7 删除（两者都是事实的纯派生，读取路径已切回
+//!    `usage_facts`），因此不再有对应档位。
 //! 2. Dry-Run 100% 镜像覆盖过滤谓词；
 //! 3. 严格短事务分批 (≤ 256 条/批)，级联全桶重建；
 //! 4. auto_vacuum 一次性平滑迁移（事务外，退避重试，绝不 panic）；
@@ -18,14 +19,12 @@ use std::time::Duration;
 
 use rusqlite::{Connection, params};
 
-use super::{UsageRepository, db_error, from_i64, rebuild_day_bucket, rebuild_hour_bucket, to_i64};
+use super::{UsageRepository, db_error, from_i64, rebuild_day_bucket, to_i64};
 
 /// 分批清理单批上限。
 pub const USAGE_CLEANUP_BATCH_LIMIT: usize = 256;
 
-/// 五档 TTL 常量定义（毫秒）。
-pub const TTL_MINUTE_ROLLUP_MS: u64 = 48 * 60 * 60 * 1_000; // 48 小时
-pub const TTL_HOUR_ROLLUP_MS: u64 = 90 * 24 * 60 * 60 * 1_000; // 90 天
+/// TTL 常量定义（毫秒）。
 pub const TTL_DAY_ROLLUP_MS: u64 = 365 * 24 * 60 * 60 * 1_000; // 365 天
 pub const TTL_FACTS_MS: u64 = 90 * 24 * 60 * 60 * 1_000; // 90 天
 pub const TTL_ORPHAN_ACTIVE_MS: u64 = 7 * 24 * 60 * 60 * 1_000; // 7 天
@@ -70,16 +69,6 @@ pub fn facts_retention_cutoff_ms(now_ms: u64) -> u64 {
 }
 
 #[must_use]
-pub fn minute_rollup_cutoff_ms(now_ms: u64) -> u64 {
-    now_ms.saturating_sub(TTL_MINUTE_ROLLUP_MS)
-}
-
-#[must_use]
-pub fn hour_rollup_cutoff_ms(now_ms: u64) -> u64 {
-    now_ms.saturating_sub(TTL_HOUR_ROLLUP_MS)
-}
-
-#[must_use]
 pub fn day_rollup_cutoff_ms(now_ms: u64) -> u64 {
     now_ms.saturating_sub(TTL_DAY_ROLLUP_MS)
 }
@@ -113,8 +102,6 @@ impl UsageRepository {
     ) -> Result<UsageCleanupReport, String> {
         let orphan_cutoff = to_i64(orphan_active_cutoff_ms(now_ms))?;
         let facts_cutoff = to_i64(facts_retention_cutoff_ms(now_ms))?;
-        let minute_cutoff = to_i64(minute_rollup_cutoff_ms(now_ms))?;
-        let hour_cutoff = to_i64(hour_rollup_cutoff_ms(now_ms))?;
         let day_cutoff = to_i64(day_rollup_cutoff_ms(now_ms))?;
 
         if dry_run {
@@ -136,23 +123,10 @@ impl UsageRepository {
                 )
                 .map_err(db_error("统计到期 usage facts"))?;
 
-            let deleted_minute_rollups = self
-                .connection
-                .query_row(
-                    "SELECT COUNT(*) FROM usage_rollup_minute WHERE bucket_start_ms < ?1",
-                    [minute_cutoff],
-                    |row| from_i64(row.get(0)?),
-                )
-                .map_err(db_error("统计到期分钟聚合"))?;
-
-            let deleted_hour_rollups = self
-                .connection
-                .query_row(
-                    "SELECT COUNT(*) FROM usage_rollup_hour WHERE bucket_start_ms < ?1",
-                    [hour_cutoff],
-                    |row| from_i64(row.get(0)?),
-                )
-                .map_err(db_error("统计到期小时聚合"))?;
+            // 分钟桶与小时桶已在 schema v7 删除，两档口径恒为 0；
+            // 保留报告字段只为兼容既有调用方与 dry-run 输出格式。
+            let deleted_minute_rollups = 0_u64;
+            let deleted_hour_rollups = 0_u64;
 
             let deleted_day_rollups = self
                 .connection
@@ -209,16 +183,7 @@ impl UsageRepository {
             }
         }
 
-        // 记录事实级联删除前到期的小时/日聚合总数，确保与 dry-run 统计口径 100% 镜像一致
-        let initial_expired_hour: u64 = self
-            .connection
-            .query_row(
-                "SELECT COUNT(*) FROM usage_rollup_hour WHERE bucket_start_ms < ?1",
-                [hour_cutoff],
-                |row| from_i64(row.get(0)?),
-            )
-            .map_err(db_error("统计清理前到期小时聚合"))?;
-
+        // 记录事实级联删除前到期的日聚合总数，确保与 dry-run 统计口径 100% 镜像一致
         let initial_expired_day: u64 = self
             .connection
             .query_row(
@@ -236,10 +201,10 @@ impl UsageRepository {
                 .transaction()
                 .map_err(db_error("启动到期 facts 删除事务"))?;
 
-            let selected: Vec<(i64, u64, u64)> = {
+            let selected: Vec<(i64, u64)> = {
                 let mut stmt = tx
                     .prepare(
-                        "SELECT rowid, hour_bucket_ms, day_bucket_ms
+                        "SELECT rowid, day_bucket_ms
                          FROM usage_facts
                          WHERE status <> 'active' AND recorded_at_ms < ?1
                          ORDER BY recorded_at_ms ASC, rowid ASC
@@ -252,13 +217,7 @@ impl UsageRepository {
                             facts_cutoff,
                             i64::try_from(USAGE_CLEANUP_BATCH_LIMIT).unwrap_or(i64::MAX)
                         ],
-                        |row| {
-                            Ok((
-                                row.get::<_, i64>(0)?,
-                                from_i64(row.get(1)?)?,
-                                from_i64(row.get(2)?)?,
-                            ))
-                        },
+                        |row| Ok((row.get::<_, i64>(0)?, from_i64(row.get(1)?)?)),
                     )
                     .map_err(db_error("查询到期 facts 批次"))?;
                 let mut batch = Vec::new();
@@ -273,19 +232,14 @@ impl UsageRepository {
             }
 
             let batch_count = selected.len();
-            let mut touched_hours = BTreeSet::new();
             let mut touched_days = BTreeSet::new();
 
-            for (rowid, hour, day) in selected {
+            for (rowid, day) in selected {
                 tx.execute("DELETE FROM usage_facts WHERE rowid = ?1", [rowid])
                     .map_err(db_error("删除到期 usage fact"))?;
-                touched_hours.insert(hour);
                 touched_days.insert(day);
             }
 
-            for hour in touched_hours {
-                rebuild_hour_bucket(&tx, hour)?;
-            }
             for day in touched_days {
                 rebuild_day_bucket(&tx, day)?;
             }
@@ -299,21 +253,8 @@ impl UsageRepository {
             }
         }
 
-        // 3. 真实物理删除到期聚合表记录 (minute, hour, day)
-        let deleted_minute_rollups = self
-            .connection
-            .execute(
-                "DELETE FROM usage_rollup_minute WHERE bucket_start_ms < ?1",
-                [minute_cutoff],
-            )
-            .map_err(db_error("物理删除到期分钟聚合"))? as u64;
-
-        self.connection
-            .execute(
-                "DELETE FROM usage_rollup_hour WHERE bucket_start_ms < ?1",
-                [hour_cutoff],
-            )
-            .map_err(db_error("物理删除到期小时聚合"))?;
+        // 3. 真实物理删除到期聚合表记录（只剩日桶）
+        let deleted_minute_rollups = 0_u64;
 
         self.connection
             .execute(
@@ -321,15 +262,6 @@ impl UsageRepository {
                 [day_cutoff],
             )
             .map_err(db_error("物理删除到期日聚合"))?;
-
-        let final_expired_hour: u64 = self
-            .connection
-            .query_row(
-                "SELECT COUNT(*) FROM usage_rollup_hour WHERE bucket_start_ms < ?1",
-                [hour_cutoff],
-                |row| from_i64(row.get(0)?),
-            )
-            .map_err(db_error("统计清理后剩余到期小时聚合"))?;
 
         let final_expired_day: u64 = self
             .connection
@@ -340,7 +272,7 @@ impl UsageRepository {
             )
             .map_err(db_error("统计清理后剩余到期日聚合"))?;
 
-        let deleted_hour_rollups = initial_expired_hour.saturating_sub(final_expired_hour);
+        let deleted_hour_rollups = 0_u64;
         let deleted_day_rollups = initial_expired_day.saturating_sub(final_expired_day);
 
         // 4. 同步更新 usage_projection_state 中的 projected_fact_count
@@ -438,16 +370,6 @@ impl UsageRepository {
             found_indexes.push(r.map_err(db_error("解析 usage_facts 索引名"))?);
         }
 
-        let mut stmt_min = connection
-            .prepare("PRAGMA index_list('usage_rollup_minute')")
-            .map_err(db_error("读取 usage_rollup_minute 索引列表"))?;
-        let rows_min = stmt_min
-            .query_map([], |row| row.get::<_, String>(1))
-            .map_err(db_error("查询 usage_rollup_minute 索引列表"))?;
-        for r in rows_min {
-            found_indexes.push(r.map_err(db_error("解析 usage_rollup_minute 索引名"))?);
-        }
-
         let mut stmt_pr = connection
             .prepare("PRAGMA index_list('pricing_rules')")
             .map_err(db_error("读取 pricing_rules 索引列表"))?;
@@ -470,7 +392,6 @@ mod tests {
     fn test_cutoff_constants_monotonic() {
         let now_ms = 1_000_000_000_000_u64;
         assert!(orphan_active_cutoff_ms(now_ms) > facts_retention_cutoff_ms(now_ms));
-        assert!(minute_rollup_cutoff_ms(now_ms) > hour_rollup_cutoff_ms(now_ms));
-        assert!(hour_rollup_cutoff_ms(now_ms) > day_rollup_cutoff_ms(now_ms));
+        assert!(facts_retention_cutoff_ms(now_ms) > day_rollup_cutoff_ms(now_ms));
     }
 }

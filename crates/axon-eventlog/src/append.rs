@@ -145,7 +145,7 @@ impl EventLogWriter {
             generation: 0,
             modified: None,
             segments: AppendSegments::default(),
-            sync: SyncWindow::fresh(),
+            sync: SyncWindow::configured(),
         })
     }
 
@@ -460,7 +460,7 @@ impl EventLogWriter {
             generation: 0,
             modified,
             segments: AppendSegments::default(),
-            sync: SyncWindow::fresh(),
+            sync: SyncWindow::configured(),
         })
     }
 }

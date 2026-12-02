@@ -65,7 +65,7 @@ axon debug builtin list
 axon debug builtin run --args <json> [--timeout-secs <sec>] <TOOL>
 axon debug channel-metrics [--since-hours <HOURS>] [--model <MODEL>] [--provider <PROVIDER>] [--limit <COUNT>]
 axon debug mailbox [--owner <id>] [--recipient <id>] [--state <state>] [--limit <n>]
-axon debug realtime-metrics [--window <w>] [--minute-limit <n>] [--rebuild-bucket]
+axon debug realtime-metrics [--window <w>] [--minute-limit <n>]
 
 axon serve [--host <host>] [--port <port>] [--auth-token-file <path>]    # 默认 127.0.0.1:3000，仅接受 GET
 axon usage [--period today|7d|30d|all] [--provider <name>] [--model <name>] [--source all|axon-cli|subagent] [--session <id>] [--run <id>] [--limit <n>] [--refresh] [--format text|json]
@@ -117,6 +117,7 @@ axon upgrade [--manifest-url <url>] [--download] [--apply] [--rollback] [--outpu
 - `axon debug session prune --orphans` 清理归属已经消失的非主会话：子代理与目标会话按 `root_session_id` 判定，Cron 会话按「是否仍有 Cron 任务引用它」判定；归属仍在、仍有任务引用或仍在运行的一律跳过并在回执里给出原因。不写 `--orphans` 时命令拒绝执行。单个会话删除仍用 `axon sessions delete <id>`。
 
 - `axon debug session repair` 修复存量事件日志：`--reorder` 按序号重排（INV-1 的存量入口），`--attribute` 按派发 join 给子代理会话里没有归属的帧补写归属（INV-4 的存量入口）。两个能力一次只能选一个；默认只出清单（等价 `--dry-run`），执行必须显式 `--apply`。执行前先在同目录写带时间戳的备份，重写是原子替换；日志在读取之后被追加过则本轮放弃、原文件不动。重复执行幂等。
+- `axon doctor --check store-io` 读运行态库的 WAL 体量、主库体量与放大率；`--verbose` 全量检查时自动附带这一项。运行态库未创建时如实报「无法检查」。事件合并计数是进程内静态量，独立 CLI 进程读到的恒为 0，因此计数为 0 时不输出该段，只显示 WAL 读数。
 - `axon doctor --check` 可取 `invariants`（三条不变式一起）、`inv-2`（结论状态必须带终态类别）、`inv-7a`（`recovering` 会话必须有在途工作项）、`inv-7b`（`recovering` 不允许超时停留）。守护进程未运行或运行态库未建时这三项如实报「无法检查」，不是零行通过。
 - 接续既有会话（`--continue`、`--session` 或同一会话的后续 turn）且未传 `--model` 时：只有会话仍在运行（上一轮还没收口）才沿用最近一轮的模型与思考强度，模型按**名称**匹配启用模型，同名的多条渠道交给渠道均衡重新选择；会话已完成、中断或失败后再继续，一律从 `agent.default_model` 与 `agent.reasoning_effort` 起步。本轮显式 `--model` 与 `--reasoning-effort` 永远最高优先，TUI `/model`、`/think` 的选择随该轮下传。
 - `axon debug channel-metrics` 查询已持久化的渠道性能、缓存与连接指标。`--since-hours` 默认读取最近 24 小时，设置为 `0` 取消时间过滤；可用 `--model`、`--provider` 过滤，`--limit` 控制最多输出的渠道数。只有启用 `channel_balancer.telemetry_persistence_enabled` 后，运行遥测才会写入 `~/.axon/data/channel-metrics`。

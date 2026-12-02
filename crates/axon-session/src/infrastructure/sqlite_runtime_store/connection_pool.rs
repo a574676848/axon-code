@@ -5,10 +5,10 @@
 //! 同一线程嵌套取用会拿到另一条连接，因此不会自死锁；多条连接在 WAL 下可并行
 //! 读取，写事务仍由 SQLite 自身的写锁串行化。
 
-use super::{RuntimeStoreError, storage};
+use super::{RuntimeStoreError, SqliteRuntimeStore, storage};
 use rusqlite::Connection;
 use std::ops::{Deref, DerefMut};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
@@ -16,13 +16,29 @@ use std::time::Duration;
 const MAX_IDLE_CONNECTIONS: usize = 8;
 /// 单条连接等待写锁的毫秒数；超时返回 Busy 交由上层可观测地失败，而不是无限阻塞。
 ///
-/// 预算按「最长合法写事务」定：一次 `PASSIVE` 回写（体量上限 64 MiB）叠上杀毒扫描可以
-/// 吃掉数百毫秒，突发写入再排几拍，1 秒会给出误报。这里放宽到 2 秒，配合
-/// `with_busy_retry` 吃掉的瞬时争用，实测里的 `database is locked` 属于「等不到」而不是
-/// 「库坏了」。
+/// 预算按「最长合法写事务」定：一次 `PASSIVE` 回写要搬的页数（受上面
+/// [`WAL_JOURNAL_SIZE_LIMIT_BYTES`] 约束）叠上杀毒扫描仍可以吃掉数百毫秒，突发写入再排
+/// 几拍，1 秒会给出误报。这里放宽到 2 秒，配合 `with_busy_retry` 吃掉的瞬时争用，实测里的
+/// `database is locked` 属于「等不到」而不是「库坏了」。
 const BUSY_TIMEOUT_MS: u64 = 2_000;
 /// 生产默认的写锁等待上限。
 const DEFAULT_BUSY_TIMEOUT: Duration = Duration::from_millis(BUSY_TIMEOUT_MS);
+/// WAL 文件的上限（16 MiB）。
+///
+/// 依据来自 2026-12-02 的现场：`control.sqlite3-wal` 实测 25.79 MiB，而主库只有 6.36 MiB
+/// （4 倍）。旧上限 64 MiB 在这条现场里根本没有生效过，因为 `journal_size_limit` 只在回写
+/// 把 WAL **完整重置**之后、且文件大于该值时才截断：文件只有 25.79 MiB 时一次也不截，
+/// 25.79 MiB 的高水位就被永久留住，下一轮写入继续往上叠。
+///
+/// 取 16 MiB 的依据是「低于现场高水位、明显高于主库」：一旦高水位超过它，下一次成功重置
+/// 就把文件截回来，WAL 从此会收敛而不是只涨不落；同时 16 MiB 远大于主库的 6.36 MiB，
+/// 正常一轮写入不会被反复截断。
+///
+/// 下调不改变回写频率：回写判据在 Daemon 的独立线程里按「写批次数 >= 4096 或周期 >=
+/// 5 分钟」触发（见 `axon-cli` 的 `daemon_host_runner_workers`），既不读文件长度也不读
+/// 这个上限；`journal_size_limit` 本身从不触发 checkpoint，只在重置之后决定文件留在多大。
+/// 因此变的只是「重置后 WAL 留多大」，不是「多久重置一次」。
+const WAL_JOURNAL_SIZE_LIMIT_BYTES: u64 = 16 * 1024 * 1024;
 /// 每条连接共享的 PRAGMA 配置。
 ///
 /// `synchronous=NORMAL` 是 WAL 下的推荐档位：`COMMIT` 不再逐事务 `fsync`，只在
@@ -35,40 +51,26 @@ const DEFAULT_BUSY_TIMEOUT: Duration = Duration::from_millis(BUSY_TIMEOUT_MS);
 /// 会在并发读写下反复争抢该锁并以 `SQLITE_BUSY` 失败（实测 busy_timeout 到期仍失败）。
 /// WAL 由建库路径按需确保一次，见 `schema` 模块。
 ///
-/// `journal_size_limit` 是 WAL 的硬上限：没有它，WAL 会随着每次写入无限增长
+/// `journal_size_limit` 决定回写重置之后 WAL 文件留在多大（取
+/// [`WAL_JOURNAL_SIZE_LIMIT_BYTES`]）：没有它，WAL 会随着每次写入无限增长
 /// （实测 743 MB，与主库同量级），而一次 checkpoint 要把这些页全部回写主库，
-/// 期间独占写锁数十秒，所有写者按 busy_timeout 排队失败。上限一旦生效，
-/// checkpoint 只在有界体量上发生，写锁抖动不再波及无关写入方。
+/// 期间独占写锁数十秒，所有写者按 busy_timeout 排队失败。
 ///
 /// `wal_autocheckpoint = 0` 关闭 SQLite 的自动回写。自动回写是提交路径上的同步动作：
-/// 触发阈值（旧值 1000 页，约 4 MB）的那次 `COMMIT` 必须等回写做完才返回，重写负载下
-/// 每个写者都在替别人的回写排队，单帧延迟因此被回写时长直接决定。关掉之后回写改由
-/// Daemon 的独立线程驱动（`axon-cli` 的 `daemon_host_runner_workers`）：每 30 秒比较
-/// 一次「自上次回写以来的写批次数」，攒到 4096 批立即 `PASSIVE` 回写，未攒够则按
-/// 5 分钟周期兜底。
+/// 自动回写页数：保持 SQLite 默认的 1000 页。
 ///
-/// 关掉自动回写不会让 WAL 无界增长，三处机制共同兜住体量：
-/// 1. 上一条 `journal_size_limit`：每次成功回写重置 WAL 之后，第一次提交把文件截到
-///    64 MiB，文件长度此后是「高水位」而不是当前帧量，同一轮里反复回写不再叠加。
-///    这同时意味着文件长度不能当判据用：长度恰好等于 64 MiB 时 WAL 里可能一帧都没有，
-///    而任意一次写入又会让长度严格大于 64 MiB；按长度触发会在「刚好被截到高水位」与
-///    「回写长期不完整」两种情况下退化成每个 tick 都回写一次。判据因此取写批次数
-///    （回写后归零），文件长度只作为占用空间的观察量；
-/// 2. Daemon 回写线程：4096 个写批次与 5 分钟周期双触发。批次由写者在提交后自行累加，
-///    不依赖回写线程去比对文件变化，因此不存在「写了但没被算到」的窗口；回写动作本身
-///    的执行延迟上界是一个 tick（30 秒）；
-/// 3. 进程退出：最后一个连接关闭时 SQLite 会做一次完整回写并删除 WAL，`axon run` 这类
-///    短命进程不会留下没回写的日志。
+/// 2026-11-26 曾把它设成 0、改由 Daemon 线程周期 `PASSIVE` 回写，理由是「回写是提交
+/// 路径上的同步动作，单帧延迟被回写时长决定」。2026-12-02 的现场推翻了那个前提：
+/// `PRAGMA wal_checkpoint(PASSIVE)` 返回 `busy=0`（没有长读者挡着），WAL 文件却仍停在
+/// 16 MiB 高水位，单帧 671 字节的写要 1266 ms，而同一份库空闲时只要 0.03 ms，差四个
+/// 数量级。真正的原因是「一次回写攒得太多、持锁太久」，不是「自动回写本身慢」。
 ///
-/// 自动回写页数按进程分档：默认保留 SQLite 的 1000 页兜底（CLI 直跑的长轮次与批量修复
-/// 没有别的回写驱动），Daemon 在启动时把它设为 0，改由独立线程按写批次与周期驱动。
+/// 恢复默认之后，回写由提交路径增量驱动（每 1000 页一次、只回写无读者引用的页），
+/// Daemon 的周期线程保留做兜底。`journal_size_limit` 仍把文件截到
+/// [`WAL_JOURNAL_SIZE_LIMIT_BYTES`] 高水位；文件长度不是当前帧量，因此回写判据看写批次
+/// 而不是文件大小（见 `daemon_host_runner_workers` 的 `WRITE_BATCH_CHECKPOINT_THRESHOLD`）。
 static WAL_AUTOCHECKPOINT_PAGES: std::sync::atomic::AtomicUsize =
     std::sync::atomic::AtomicUsize::new(1000);
-
-/// 设定本进程连接的自动回写页数；必须在建立连接之前调用。
-pub(super) fn set_wal_autocheckpoint_pages(pages: usize) {
-    WAL_AUTOCHECKPOINT_PAGES.store(pages, std::sync::atomic::Ordering::Relaxed);
-}
 
 /// 连接建立时执行的 PRAGMA 批次。
 ///
@@ -77,7 +79,8 @@ pub(super) fn set_wal_autocheckpoint_pages(pages: usize) {
 fn connection_pragmas(read_only: bool) -> String {
     let base = format!(
         "PRAGMA foreign_keys = ON; PRAGMA synchronous = NORMAL; \
-         PRAGMA journal_size_limit = 67108864; PRAGMA wal_autocheckpoint = {};",
+         PRAGMA journal_size_limit = {WAL_JOURNAL_SIZE_LIMIT_BYTES}; \
+         PRAGMA wal_autocheckpoint = {};",
         WAL_AUTOCHECKPOINT_PAGES.load(std::sync::atomic::Ordering::Relaxed)
     );
     if read_only {
@@ -223,6 +226,75 @@ pub fn reset_write_batches() {
     WRITE_BATCHES.store(0, std::sync::atomic::Ordering::Relaxed);
 }
 
+/// WAL 边车文件的后缀。
+const WAL_SIDECAR_SUFFIX: &str = "-wal";
+
+/// 一次 WAL 体量观测。
+///
+/// 只有两个文件长度，没有任何副作用：这是给监控与诊断循环调用的取值接口，不进提交路径、
+/// 也不驱动回写。帧数不在这里给：要看「WAL 里还有多少帧没回写」请用
+/// [`SqliteRuntimeStore::checkpoint_wal`] 的返回值，那次回写本来就要发生。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WalSizeSnapshot {
+    /// WAL 文件当前字节数（文件不存在时按 0）。
+    pub wal_bytes: u64,
+    /// 主库文件当前字节数（文件不存在时按 0）。
+    pub database_bytes: u64,
+}
+
+impl WalSizeSnapshot {
+    /// WAL 相对主库的体量倍率；主库为空或不存在时按 0 返回。
+    ///
+    /// 现场告警口径就是它：WAL 与主库同量级（实测 25.79 MiB 对 6.36 MiB）才说明回写没有
+    /// 收敛，单看 WAL 的绝对字节数分不清「刚写完一大批」与「回写长期不完整」。
+    #[must_use]
+    pub fn amplification(&self) -> f64 {
+        if self.database_bytes == 0 {
+            return 0.0;
+        }
+        self.wal_bytes as f64 / self.database_bytes as f64
+    }
+
+    /// 观测某个数据库文件及其 `-wal` 边车文件。
+    fn observe(database: &Path) -> Result<Self, RuntimeStoreError> {
+        Ok(Self {
+            wal_bytes: sidecar_bytes(database)?,
+            database_bytes: file_bytes(database)?,
+        })
+    }
+}
+
+impl SqliteRuntimeStore {
+    /// 观测控制面库的 WAL 体量。
+    ///
+    /// 只 stat 主库与 `<主库>-wal` 两个文件。**刻意不执行** `PRAGMA wal_checkpoint(PASSIVE)`：
+    /// 那个 PRAGMA 会真的尝试回写，把它当「读一个指标」放进循环就等于加了第二个检查点
+    /// 驱动，与 Daemon「按写批次回写」的既有设计打架。
+    ///
+    /// 返回的 `wal_bytes` 是文件长度，即「高水位」而不是当前帧量（见
+    /// [`WAL_JOURNAL_SIZE_LIMIT_BYTES`]）：判断回写是否收敛要看
+    /// [`WalSizeSnapshot::amplification`] 的变化趋势，不要看单次绝对值。
+    pub fn wal_size(&self) -> Result<WalSizeSnapshot, RuntimeStoreError> {
+        WalSizeSnapshot::observe(&self.control.path)
+    }
+}
+
+/// 取某个文件的字节数；文件不存在时按 0（还没写过 WAL 是正常状态，不是错误）。
+fn file_bytes(path: &Path) -> Result<u64, RuntimeStoreError> {
+    match std::fs::metadata(path) {
+        Ok(metadata) => Ok(metadata.len()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(0),
+        Err(error) => Err(RuntimeStoreError::Storage(error.to_string())),
+    }
+}
+
+/// 取某个数据库文件的 `-wal` 边车文件字节数。
+fn sidecar_bytes(database: &Path) -> Result<u64, RuntimeStoreError> {
+    let mut raw = database.as_os_str().to_os_string();
+    raw.push(WAL_SIDECAR_SUFFIX);
+    file_bytes(&PathBuf::from(raw))
+}
+
 #[cfg(test)]
 mod wal_autocheckpoint_tests {
     use super::*;
@@ -243,6 +315,57 @@ mod wal_autocheckpoint_tests {
         assert_eq!(
             pages, 1000,
             "默认连接必须保留 SQLite 的兜底回写，否则纯 CLI 进程的 WAL 会随写入量无界增长"
+        );
+    }
+}
+
+#[cfg(test)]
+mod wal_size_limit_tests {
+    use super::*;
+    use crate::ports::RuntimeStore as _;
+
+    /// 上限必须真的写进连接：pragma 名字或取值写错都不会编译失败，只会静默沿用 SQLite
+    /// 的默认（-1，即永不截断）或旧值，WAL 又回到只涨不落。
+    #[test]
+    fn journal_size_limit_is_applied_to_pooled_connections() {
+        let directory = axon_test_support::test_temp_dir();
+        let pool = ConnectionPool::new(directory.path().join("control.sqlite3"));
+        let connection = pool.acquire().expect("连接池应能建立连接");
+        let limit: i64 = connection
+            .query_row("PRAGMA journal_size_limit", [], |row| row.get(0))
+            .expect("读取 journal_size_limit");
+
+        assert_eq!(
+            limit,
+            i64::try_from(WAL_JOURNAL_SIZE_LIMIT_BYTES).expect("上限必须落在 i64 范围"),
+            "回写重置之后 WAL 必须能被截到 16 MiB 这一档，否则 25 MiB 级的高水位会被永久留住"
+        );
+    }
+
+    /// 体量观测必须量到真实的边车文件，而且不能有副作用：建库写入留在 WAL 里时，
+    /// 主库与 `-wal` 都能量到，倍率为正。
+    #[test]
+    fn wal_size_measures_the_sidecar_file() {
+        let directory = axon_test_support::test_temp_dir();
+        let store = SqliteRuntimeStore::new(directory.path().join("control.sqlite3"));
+        store.initialize().expect("初始化运行态库");
+
+        let snapshot = store.wal_size().expect("观测 WAL 体量");
+
+        assert!(
+            snapshot.database_bytes > 0,
+            "建库之后主库必须有内容，实际 {}",
+            snapshot.database_bytes
+        );
+        assert!(
+            snapshot.wal_bytes > 0,
+            "建库写入必须落在 WAL 里（自动回写默认 1000 页，远未触发），实际 {}",
+            snapshot.wal_bytes
+        );
+        assert!(
+            snapshot.amplification() > 0.0,
+            "主库非空时倍率必须为正，实际 {}",
+            snapshot.amplification()
         );
     }
 }

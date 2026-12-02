@@ -8,7 +8,7 @@ use std::{
 use axon_domain::{ModelPriceRule, calculate_cost_micros, match_rule};
 use rusqlite::{Connection, TransactionBehavior, params};
 
-use super::{db_error, from_i64, rebuild_day_bucket, rebuild_hour_bucket, to_i64};
+use super::{db_error, from_i64, rebuild_day_bucket, to_i64};
 
 /// 单批重算限制（与清理限额 256 对齐）。
 pub(crate) const RECALCULATE_BATCH_LIMIT: usize = 256;
@@ -35,7 +35,6 @@ struct FactRecalculateRow {
     session_id: String,
     assistant_part_id: String,
     recorded_at_ms: u64,
-    hour_bucket_ms: u64,
     day_bucket_ms: u64,
     model: String,
     total_input_tokens: u64,
@@ -68,7 +67,6 @@ pub(super) fn recalculate_batch(
 
     let mut updated_count = 0_u64;
     let mut skipped_count = 0_u64;
-    let mut touched_hours = BTreeSet::new();
     let mut touched_days = BTreeSet::new();
 
     for row in &rows {
@@ -112,16 +110,12 @@ pub(super) fn recalculate_batch(
                 )
                 .map_err(db_error("更新 usage fact 计费列"))?;
 
-            touched_hours.insert(row.hour_bucket_ms);
             touched_days.insert(row.day_bucket_ms);
             updated_count += 1;
         }
     }
 
-    // 仅刷新发生变更的 rollup 桶
-    for hour in touched_hours {
-        rebuild_hour_bucket(&transaction, hour)?;
-    }
+    // 仅刷新发生变更的日桶。小时桶已随 schema v7 删除：它随时可由事实表重算。
     for day in touched_days {
         rebuild_day_bucket(&transaction, day)?;
     }
@@ -148,7 +142,7 @@ fn fetch_batch_rows(
     if let Some(c) = cursor {
         let mut stmt = connection
             .prepare(
-                "SELECT session_id, assistant_part_id, recorded_at_ms, hour_bucket_ms, day_bucket_ms,
+                "SELECT session_id, assistant_part_id, recorded_at_ms, day_bucket_ms,
                         model, total_input_tokens, cache_read_input_tokens, cache_write_input_tokens,
                         output_tokens, cost_micros, pricing_rule_id
                  FROM usage_facts
@@ -178,7 +172,7 @@ fn fetch_batch_rows(
     } else {
         let mut stmt = connection
             .prepare(
-                "SELECT session_id, assistant_part_id, recorded_at_ms, hour_bucket_ms, day_bucket_ms,
+                "SELECT session_id, assistant_part_id, recorded_at_ms, day_bucket_ms,
                         model, total_input_tokens, cache_read_input_tokens, cache_write_input_tokens,
                         output_tokens, cost_micros, pricing_rule_id
                  FROM usage_facts
@@ -200,20 +194,19 @@ fn fetch_batch_rows(
 }
 
 fn map_fact_recalculate_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<FactRecalculateRow> {
-    let cost_raw: Option<i64> = row.get(10)?;
+    let cost_raw: Option<i64> = row.get(9)?;
     let cost_micros = cost_raw.map(from_i64).transpose()?;
     Ok(FactRecalculateRow {
         session_id: row.get(0)?,
         assistant_part_id: row.get(1)?,
         recorded_at_ms: from_i64(row.get(2)?)?,
-        hour_bucket_ms: from_i64(row.get(3)?)?,
-        day_bucket_ms: from_i64(row.get(4)?)?,
-        model: row.get(5)?,
-        total_input_tokens: from_i64(row.get(6)?)?,
-        cache_read_input_tokens: from_i64(row.get(7)?)?,
-        cache_write_input_tokens: from_i64(row.get(8)?)?,
-        output_tokens: from_i64(row.get(9)?)?,
+        day_bucket_ms: from_i64(row.get(3)?)?,
+        model: row.get(4)?,
+        total_input_tokens: from_i64(row.get(5)?)?,
+        cache_read_input_tokens: from_i64(row.get(6)?)?,
+        cache_write_input_tokens: from_i64(row.get(7)?)?,
+        output_tokens: from_i64(row.get(8)?)?,
         cost_micros,
-        pricing_rule_id: row.get(11)?,
+        pricing_rule_id: row.get(10)?,
     })
 }

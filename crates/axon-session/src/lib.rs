@@ -45,7 +45,7 @@ pub use infrastructure::{
     SESSION_EVENT_INLINE_PAYLOAD_LIMIT_BYTES, SESSION_EVENT_MISSING_ARCHIVE_TYPE, SessionJobFact,
     SessionPlanFact, SessionPlanStepFact, SqliteRuntimeStore, ThreadTurnFacts, TurnActivity,
     WalCheckpoint, body_archive_path, body_archive_ref,
-    conclusive_work_items_without_terminal_kind_sql, disable_automatic_wal_checkpoint,
+    conclusive_work_items_without_terminal_kind_sql, message_is_transient_busy,
     pending_write_batches, plan_fact_of, read_body_archive, record_write_batch,
     reset_write_batches,
 };

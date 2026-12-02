@@ -34,6 +34,19 @@ fn log_mtime_ns(metadata: &std::fs::Metadata) -> i64 {
 /// 单次重放的记录数：与写路径的批次规模同量级，避免一次把整条日志读进内存。
 const REBUILD_BATCH_RECORDS: usize = 256;
 
+/// 投影落后多少条事件才值得在启动时重建。
+///
+/// 一个实时批次是 64 帧：落后不足一批的会话下一拍就会自己追上，重建只是白读整条日志。
+/// 超过这个量说明这一批帧已经丢了（现场：实时投影通道在 `database is locked` 之后退出，
+/// 之后每一帧都被丢弃），不重建就永远是缺口。
+const PROJECTION_LAG_REBUILD_THRESHOLD: i64 = 64;
+
+/// 单次启动最多重建多少个会话。
+///
+/// 重建要重放整条日志（单会话实测可达 1.8 万条），会话多了会把启动窗口拖长；按落后量
+/// 取最狠的几个，其余的留到后续启动继续收敛。
+const PROJECTION_REBUILD_LIMIT: usize = 8;
+
 impl SqliteRuntimeStore {
     /// 重建一个会话的三张投影，返回重放的记录数。
     ///
@@ -109,17 +122,26 @@ impl SqliteRuntimeStore {
         Ok(replayed)
     }
 
-    /// Daemon 启动对账：水位超过事件水位的会话，日志必然被截断或整体替换过。
-    ///
-    /// 启动时是单写者窗口，重建不会与投影 worker 并发；返回重建的会话数。
+    /// Daemon 启动对账：水位与事件尾脱钩的会话，日志必然被截断、整体替换过，或者
+    /// 实时投影通道中途死掉留下缺口。启动时是单写者窗口，重建不会与投影 worker 并发；
+    /// 返回重建的会话数。
     pub fn rebuild_rewound_projections(&self) -> Result<usize, RuntimeStoreError> {
         let sessions = self.with_read_connection(|connection| {
             let mut statement = connection.prepare(
                 "SELECT s.session_id FROM sessions AS s \
                    JOIN projection_state AS p ON p.session_id = s.session_id \
-                  WHERE p.last_projected_seq > s.last_event_sequence",
+                  WHERE p.last_projected_seq > s.last_event_sequence \
+                     OR s.last_event_sequence - p.last_projected_seq > ?1 \
+                  ORDER BY s.last_event_sequence - p.last_projected_seq DESC \
+                  LIMIT ?2",
             )?;
-            let rows = statement.query_map([], |row| row.get::<_, String>(0))?;
+            let rows = statement.query_map(
+                rusqlite::params![
+                    PROJECTION_LAG_REBUILD_THRESHOLD,
+                    i64::try_from(PROJECTION_REBUILD_LIMIT).unwrap_or(i64::MAX)
+                ],
+                |row| row.get::<_, String>(0),
+            )?;
             rows.collect::<rusqlite::Result<Vec<String>>>()
         })?;
         let mut rebuilt = 0usize;

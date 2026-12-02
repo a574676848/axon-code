@@ -220,7 +220,7 @@ mod tests {
             let (priced_cost, unpriced_count): (i64, i64) = repo
                 .connection()
                 .query_row(
-                    "SELECT SUM(priced_cost_micros), SUM(unpriced_request_count) FROM usage_rollup_hour",
+                    "SELECT SUM(COALESCE(cost_micros, 0)), SUM(CASE WHEN cost_micros IS NULL THEN 1 ELSE 0 END) FROM usage_facts",
                     [],
                     |row| Ok((row.get(0)?, row.get(1)?)),
                 )
@@ -262,7 +262,7 @@ mod tests {
             let (priced_cost, unpriced_count): (i64, i64) = repo
                 .connection()
                 .query_row(
-                    "SELECT SUM(priced_cost_micros), SUM(unpriced_request_count) FROM usage_rollup_hour",
+                    "SELECT SUM(COALESCE(cost_micros, 0)), SUM(CASE WHEN cost_micros IS NULL THEN 1 ELSE 0 END) FROM usage_facts",
                     [],
                     |row| Ok((row.get(0)?, row.get(1)?)),
                 )

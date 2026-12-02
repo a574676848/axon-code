@@ -372,6 +372,66 @@ fn usage_rollup_skips_threads_whose_shard_is_gone() {
         report.projected_records, 1,
         "只投影仍有分片的那一条，幽灵记录被跳过"
     );
+    assert_eq!(
+        report.index_only_threads, 1,
+        "本轮应退役一条「只有索引、没有分片」的 thread"
+    );
+
+    // 幽灵条目的索引时间就是水位该落的位置：它是「已处理到这里」的持久标记。
+    let index_updated_at = axon_session::JsonlThreadEventStore
+        .read_thread_index(&root)
+        .expect("thread 索引应可读取")
+        .expect("thread 索引应存在")
+        .entries
+        .into_iter()
+        .find(|entry| entry.thread_id == "session-ghost")
+        .expect("幽灵条目仍应留在索引里")
+        .updated_at_ms;
+    let usage_path = crate::runtime_paths::runtime_axon_root_path_static(&config_path)
+        .expect("usage root 应可解析")
+        .join("usage")
+        .join("usage.sqlite3");
+    let usage = Connection::open(&usage_path).expect("usage SQLite 应可打开");
+    let ghost_watermark: i64 = usage
+        .query_row(
+            "SELECT watermark_ms FROM usage_thread_watermarks WHERE thread_id = ?1",
+            ["session-ghost"],
+            |row| row.get(0),
+        )
+        .expect("幽灵条目必须留下水位");
+    drop(usage);
+    assert_eq!(
+        ghost_watermark,
+        i64::try_from(index_updated_at).expect("索引时间应可表示"),
+        "水位必须落到索引行的更新时间上"
+    );
+
+    // 第二轮：幽灵已被水位移出增量集合，不再每轮重复选中。
+    let repeated = crate::usage_statistics::run_usage_rollup_once(&config_path)
+        .expect("重复 usage projection 应成功");
+    assert_eq!(repeated.index_only_threads, 0, "幽灵条目不得每轮重复退役");
+
+    // 分片因新事件重新出现时，该 thread 必须自然回到增量集合：水位不是墓碑。
+    seed_usage_turn(
+        &root,
+        &TestUsageTurn {
+            session_id: "session-ghost",
+            sequence: 0,
+            assistant_part_id: "assistant-ghost-revived",
+            parent_session_id: None,
+            provider: "provider-a",
+            model: "model-a",
+            input_tokens: 1,
+            output_tokens: 2,
+        },
+        true,
+    );
+    let revived = crate::usage_statistics::run_usage_rollup_once(&config_path)
+        .expect("分片恢复后 usage projection 应成功");
+    assert!(
+        revived.projected_records >= 1,
+        "重新出现的分片必须重新进入增量集合"
+    );
 }
 
 /// 删除某个 thread 的分片文件；分片名是 thread 标识的十六进制编码，索引分片名不含它。
