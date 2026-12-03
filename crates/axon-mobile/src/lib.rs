@@ -40,9 +40,9 @@ use commands::conversation::{
 use commands::gateway_extra::{
     attachment_pick, config_read, cron_get, input_history_append, input_history_list,
     mcp_runtime_refresh, mcp_runtime_status, memory_archive, memory_forget, memory_get,
-    memory_remove, memory_unarchive, memory_write, mobile_consume_deep_link, mobile_haptic,
-    mobile_push_deep_link, mobile_set_foreground, mobile_sync_system_bars, skills_list,
-    usage_diagnostics, usage_distribution, usage_events, workspace_list_entries,
+    memory_remove, memory_unarchive, memory_write, mobile_consume_deep_link, mobile_consume_share,
+    mobile_haptic, mobile_push_deep_link, mobile_set_foreground, mobile_sync_system_bars,
+    skills_list, usage_diagnostics, usage_distribution, usage_events, workspace_list_entries,
     workspace_read_file, workspace_stat_path,
 };
 use commands::preferences::{
@@ -52,6 +52,10 @@ use commands::preferences::{
 };
 use commands::readonly::{
     goal_get, goal_list, memory_list, memory_scopes, memory_stats, usage_overview, usage_realtime,
+};
+use commands::voice::{
+    voice_audio, voice_cancel, voice_microphone_status, voice_open_microphone_settings,
+    voice_playback_drained, voice_runtime_status, voice_start, voice_stop, voice_tts,
 };
 use commands::workspace::{
     session_create, session_draft, session_rename, session_reorder, session_set_archived,
@@ -196,9 +200,19 @@ pub fn run() {
             workspace_stat_path,
             mobile_set_foreground,
             mobile_consume_deep_link,
+            mobile_consume_share,
             mobile_push_deep_link,
             mobile_sync_system_bars,
             mobile_haptic,
+            voice_start,
+            voice_audio,
+            voice_stop,
+            voice_cancel,
+            voice_playback_drained,
+            voice_runtime_status,
+            voice_tts,
+            voice_microphone_status,
+            voice_open_microphone_settings,
         ])
         .run(tauri::generate_context!())
         .expect("启动 Axon 移动端失败");

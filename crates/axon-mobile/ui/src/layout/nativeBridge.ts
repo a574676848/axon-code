@@ -5,10 +5,12 @@ export type MobileHapticKind = 'selection' | 'long_press' | 'confirm';
 declare global {
   interface Window {
     __axonHandleBack?: () => boolean;
+    __axonOnAppBackground?: () => void;
   }
 }
 
 const backStack: Array<() => boolean> = [];
+const backgroundListeners = new Set<() => void>();
 
 /** 同步 Android 顶部状态栏与底部导航栏图标极性（纸白用深色图标，黑曜石用浅色图标）。 */
 export function syncSystemBars(dark: boolean): void {
@@ -62,5 +64,23 @@ export function registerBackHandler(handler: () => boolean): () => void {
     if (typeof window !== 'undefined' && backStack.length === 0) {
       window.__axonHandleBack = dispatchMobileBack;
     }
+  };
+}
+
+/** 派发系统切后台信号（来电/锁屏/切出应用），用于 0 延迟释放麦克风与租约。 */
+export function dispatchAppBackground(): void {
+  for (const listener of backgroundListeners) {
+    listener();
+  }
+}
+
+/** 注册切后台实时回调，返回注销函数。 */
+export function registerBackgroundHandler(handler: () => void): () => void {
+  backgroundListeners.add(handler);
+  if (typeof window !== 'undefined') {
+    window.__axonOnAppBackground = dispatchAppBackground;
+  }
+  return () => {
+    backgroundListeners.delete(handler);
   };
 }

@@ -42,6 +42,20 @@ pub struct PathStatDto {
     pub display_path: String,
 }
 
+/// 移动端共享接收载荷（OS Share Sheet）。
+#[derive(Debug, Clone, serde::Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SharedPayloadDto {
+    /// 载荷类型：`"text"` 或 `"image"`。
+    pub kind: String,
+    /// 共享纯文本正文。
+    pub text: Option<String>,
+    /// 共享图片文件名。
+    pub name: Option<String>,
+    /// 共享图片 Base64 内容。
+    pub data_base64: Option<String>,
+}
+
 /// 移动端深链解析结构（WBS 8.3.1）。
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -297,10 +311,57 @@ pub fn workspace_stat_path(root: String, relative_path: String) -> PathStatDto {
     }
 }
 
-/// 同步移动端前后台可见态，用于在线通知前后台分流。
+/// 同步移动端前后台可见态：切入后台立即释放语音采集与服务端租约。
 #[tauri::command(async)]
 pub fn mobile_set_foreground(foreground: bool) {
     notifications::set_foreground(foreground);
+    if !foreground {
+        axon_client_core::voice::stop_active_session();
+    }
+}
+
+#[cfg(target_os = "android")]
+fn take_android_pending_share() -> Option<String> {
+    use jni::objects::JString;
+
+    let outcome = android_tls::with_android_bridge(|env, handles| {
+        let value = env.call_static_method(
+            &handles.share_class,
+            jni::jni_str!("takePending"),
+            jni::jni_sig!("()Ljava/lang/String;"),
+            &[],
+        )?;
+        let obj = value.l()?;
+        if obj.is_null() {
+            return Ok(None);
+        }
+        let j_str = env.cast_local::<JString>(obj)?;
+        let decoded = j_str.try_to_string(env)?;
+        Ok(Some(decoded))
+    });
+    match outcome {
+        Ok(found) => found,
+        Err(reason) => {
+            eprintln!("WARNING: 读取 Android 系统分享内容失败：{reason}");
+            None
+        }
+    }
+}
+
+#[cfg(not(target_os = "android"))]
+fn take_android_pending_share() -> Option<String> {
+    None
+}
+
+/// 消费一条来自系统 Share Sheet 传入的文本或图片。
+#[tauri::command(async)]
+pub fn mobile_consume_share() -> Result<Option<SharedPayloadDto>, String> {
+    let Some(raw) = take_android_pending_share() else {
+        return Ok(None);
+    };
+    serde_json::from_str::<SharedPayloadDto>(&raw)
+        .map(Some)
+        .map_err(|error| format!("解析系统分享内容失败：{error}"))
 }
 
 /// 消费一条待处理的 `axon://session/...` 深链或通知直达目标。

@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
+import { registerBackgroundHandler } from './nativeBridge';
 
 /**
  * 计算移动端软键盘抬起导致的底部避让高度（逻辑像素）。
@@ -62,10 +63,18 @@ export function useViewportInsets(): ViewportInsetsState {
 
     const onCompStart = (): void => setImeComposing(true);
     const onCompEnd = (): void => setImeComposing(false);
+    const releaseMicOnBackground = (): void => {
+      void invoke('mobile_set_foreground', { foreground: false }).catch(() => {});
+      void invoke('voice_cancel', { reason: 'client_close' }).catch(() => {});
+    };
     const onVisibility = (): void => {
-      void invoke('mobile_set_foreground', { foreground: !document.hidden }).catch(() => {
+      const foreground = !document.hidden;
+      void invoke('mobile_set_foreground', { foreground }).catch(() => {
         /* 预览环境无宿主页签状态时忽略 */
       });
+      if (!foreground) {
+        void invoke('voice_cancel', { reason: 'client_close' }).catch(() => {});
+      }
     };
 
     updateInset();
@@ -74,16 +83,20 @@ export function useViewportInsets(): ViewportInsetsState {
     const vv = window.visualViewport;
     vv?.addEventListener('resize', updateInset);
     window.addEventListener('resize', updateInset);
+    window.addEventListener('pagehide', releaseMicOnBackground);
     document.addEventListener('compositionstart', onCompStart);
     document.addEventListener('compositionend', onCompEnd);
     document.addEventListener('visibilitychange', onVisibility);
+    const offBackground = registerBackgroundHandler(releaseMicOnBackground);
 
     return () => {
       vv?.removeEventListener('resize', updateInset);
       window.removeEventListener('resize', updateInset);
+      window.removeEventListener('pagehide', releaseMicOnBackground);
       document.removeEventListener('compositionstart', onCompStart);
       document.removeEventListener('compositionend', onCompEnd);
       document.removeEventListener('visibilitychange', onVisibility);
+      offBackground();
       document.documentElement.style.removeProperty('--keyboard-inset');
     };
   }, []);

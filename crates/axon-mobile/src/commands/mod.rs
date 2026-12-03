@@ -10,5 +10,7 @@ pub mod gateway_extra;
 pub mod preferences;
 /// 目标看板、记忆与用量统计只读命令。
 pub mod readonly;
+/// 移动端连续语音双脑对话命令。
+pub mod voice;
 /// 工作区与会话目录命令。
 pub mod workspace;

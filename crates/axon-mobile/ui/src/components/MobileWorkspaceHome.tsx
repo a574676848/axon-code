@@ -9,6 +9,7 @@ import {
   type ConnectionFact,
 } from '@axon/ui-core/connectionState';
 import type { SessionSelection } from '@axon/ui-core/conversation/useConversation';
+import type { AttachmentRef } from '@axon/ui-core/conversation/transcript';
 import { useWorkspacesFeed } from '@axon/ui-core/useWorkspacesFeed';
 import { goalSessionSelection } from '@axon/ui-core/sessionOpening';
 import * as ipc from '@axon/ui-core/ipc';
@@ -21,11 +22,7 @@ import { Button, IconButton, Input } from '@axon/ui-core/components/ui/controls'
 import { Banner, Chip, Panel, StateDot, Text } from '@axon/ui-core/components/ui/surfaces';
 import {
   AlertCircleIcon,
-  ChartIcon,
-  ChecklistIcon,
-  DatabaseIcon,
   GlobeIcon,
-  IconNewChat,
   IconPanelLeft,
   KeyIcon,
   PlusIcon,
@@ -35,6 +32,7 @@ import { registerBackHandler, syncSystemBars, triggerHaptic } from '../layout/na
 import type { MobileWindowClass } from '../layout/windowClass';
 import { useViewportInsets } from '../layout/useViewportInsets';
 import { useMobileShortcuts } from '../layout/useMobileShortcuts';
+import { MobileBottomTabs } from './MobileBottomTabs';
 import { MobileHostSheet } from './MobileHostSheet';
 import { MobileConversationView, type MobileConversationMeta } from './MobileConversationView';
 import { MobileNavDrawer, type MobileNavSection } from './MobileNavDrawer';
@@ -51,6 +49,13 @@ export interface MobileWorkspaceHomeProps {
 
 interface DeepLinkTargetDto {
   sessionId: string;
+}
+
+interface SharedPayloadDto {
+  kind: string;
+  text?: string | null;
+  name?: string | null;
+  dataBase64?: string | null;
 }
 
 interface LocalNoticePayload {
@@ -100,6 +105,8 @@ export const MobileWorkspaceHome: React.FC<MobileWorkspaceHomeProps> = ({
   const [railExpanded, setRailExpanded] = useState(windowClass === 'expanded');
   const [selection, setSelection] = useState<SessionSelection | null>(null);
   const [pendingDeepLinkSession, setPendingDeepLinkSession] = useState<string | null>(null);
+  const [incomingShareText, setIncomingShareText] = useState<string | null>(null);
+  const [incomingShareAttachment, setIncomingShareAttachment] = useState<AttachmentRef | null>(null);
   const [localNotice, setLocalNotice] = useState<LocalNoticePayload | null>(null);
   const [theme, setTheme] = useState<ThemeId>(() => currentTheme());
   const [notificationsEnabled, setNotificationsEnabled] = useState(true);
@@ -197,6 +204,19 @@ export const MobileWorkspaceHome: React.FC<MobileWorkspaceHomeProps> = ({
       .then((target) => {
         if (target !== null && target.sessionId.trim().length > 0) {
           openSessionById(target.sessionId.trim());
+        }
+      })
+      .catch(() => {});
+    void invoke<SharedPayloadDto | null>('mobile_consume_share')
+      .then(async (payload) => {
+        if (payload === null) return;
+        if (payload.kind === 'text' && payload.text) {
+          setIncomingShareText(payload.text);
+          setSection('chat');
+        } else if (payload.kind === 'image' && payload.name && payload.dataBase64) {
+          const staged = await ipc.attachmentStage(payload.name, payload.dataBase64);
+          setIncomingShareAttachment(staged);
+          setSection('chat');
         }
       })
       .catch(() => {});
@@ -586,6 +606,10 @@ export const MobileWorkspaceHome: React.FC<MobileWorkspaceHomeProps> = ({
                 subagentsOpen={subagentsOpen}
                 onCloseSubagents={() => setSubagentsOpen(false)}
                 onMetaChange={setChatMeta}
+                incomingShareText={incomingShareText}
+                incomingShareAttachment={incomingShareAttachment}
+                onClearIncomingShareText={() => setIncomingShareText(null)}
+                onClearIncomingShareAttachment={() => setIncomingShareAttachment(null)}
                 onSelectSession={(next) => {
                   setSelection(next);
                   setSection('chat');
@@ -616,43 +640,7 @@ export const MobileWorkspaceHome: React.FC<MobileWorkspaceHomeProps> = ({
         )}
 
         {compactTabsVisible && (
-          <nav
-            aria-label="主功能导航"
-            className="shrink-0 hairline-t border-border-hairline bg-canvas grid grid-cols-4 gap-1 px-2 py-1.5"
-          >
-            {[
-              { id: 'chat' as const, label: '对话', icon: <IconNewChat size={17} /> },
-              { id: 'goals' as const, label: '目标', icon: <ChecklistIcon size={17} /> },
-              { id: 'memory' as const, label: '记忆', icon: <DatabaseIcon size={17} /> },
-              { id: 'usage' as const, label: '用量', icon: <ChartIcon size={17} /> },
-            ].map((tab) => {
-              const active = section === tab.id;
-              return (
-                <button
-                  key={tab.id}
-                  type="button"
-                  className={`mobile-pressable min-h-[46px] flex flex-col items-center justify-center gap-0.5 rounded-xl text-[11px] ${
-                    active ? 'text-text-link font-medium' : 'text-text-secondary'
-                  }`}
-                  onClick={() => {
-                    if (section !== tab.id) {
-                      triggerHaptic('selection');
-                      setSection(tab.id);
-                    }
-                  }}
-                >
-                  <span
-                    className={`px-3.5 py-0.5 rounded-full inline-flex items-center justify-center ${
-                      active ? 'bg-focus-soft' : ''
-                    }`}
-                  >
-                    {tab.icon}
-                  </span>
-                  <span>{tab.label}</span>
-                </button>
-              );
-            })}
-          </nav>
+          <MobileBottomTabs section={section} onSelectSection={setSection} />
         )}
       </main>
 

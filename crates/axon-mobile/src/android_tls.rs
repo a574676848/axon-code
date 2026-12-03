@@ -33,6 +33,8 @@ mod imp {
         pub deeplink_class: Global<JClass<'static>>,
         /// `com.axon.mobile.AxonNativeUi` 类引用。
         pub native_ui_class: Global<JClass<'static>>,
+        /// `com.axon.mobile.AxonShareBridge` 类引用。
+        pub share_class: Global<JClass<'static>>,
     }
 
     static HANDLES: OnceLock<AndroidBridgeHandles> = OnceLock::new();
@@ -68,6 +70,8 @@ mod imp {
         let dl_global = env.new_global_ref(&dl_cls)?;
         let ui_cls = env.find_class(jni::jni_str!("com/axon/mobile/AxonNativeUi"))?;
         let ui_global = env.new_global_ref(&ui_cls)?;
+        let sh_cls = env.find_class(jni::jni_str!("com/axon/mobile/AxonShareBridge"))?;
+        let sh_global = env.new_global_ref(&sh_cls)?;
         let _ = HANDLES.set(AndroidBridgeHandles {
             vm,
             context: ctx_global,
@@ -75,6 +79,7 @@ mod imp {
             notifier_class: nt_global,
             deeplink_class: dl_global,
             native_ui_class: ui_global,
+            share_class: sh_global,
         });
         Ok(())
     }

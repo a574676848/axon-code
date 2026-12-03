@@ -36,7 +36,8 @@ import { useRuntimeFactsReport } from '@axon/ui-core/components/conversation/use
 import { useSessionBootstrap } from '@axon/ui-core/components/conversation/useSessionBootstrap';
 import { useSettledValue } from '@axon/ui-core/components/conversation/conversationViewUtils';
 import { useExpiringNotice } from '@axon/ui-core/components/conversation/composerNotice';
-import { Banner, Chip } from '@axon/ui-core/components/ui/surfaces';
+import { Button } from '@axon/ui-core/components/ui/controls';
+import { Banner, Chip, Panel, Text } from '@axon/ui-core/components/ui/surfaces';
 import { AlertCircleIcon, CloseIcon } from '@axon/ui-core/icons';
 import { triggerHaptic } from '../layout/nativeBridge';
 import { MobileSubagentsSheet } from './MobileSubagentsSheet';
@@ -71,6 +72,14 @@ export interface MobileConversationViewProps {
   onCloseSubagents: () => void;
   /** 向单一原生顶栏回传模型与运行态元数据。 */
   onMetaChange?: (meta: MobileConversationMeta) => void;
+  /** 来自系统 Share Sheet 的待确认文本。 */
+  incomingShareText?: string | null;
+  /** 来自系统 Share Sheet 的已暂存图片附件。 */
+  incomingShareAttachment?: AttachmentRef | null;
+  /** 消费系统分享文本回调。 */
+  onClearIncomingShareText?: () => void;
+  /** 消费系统分享图片回调。 */
+  onClearIncomingShareAttachment?: () => void;
 }
 
 const fileToBase64 = (file: File): Promise<string> =>
@@ -95,6 +104,10 @@ export const MobileConversationView: React.FC<MobileConversationViewProps> = ({
   subagentsOpen,
   onCloseSubagents,
   onMetaChange,
+  incomingShareText = null,
+  incomingShareAttachment = null,
+  onClearIncomingShareText,
+  onClearIncomingShareAttachment,
 }) => {
   const target = useMemo(() => (selection === null ? null : targetOfSession(selection)), [selection]);
   const snapshotSessionId = selection?.sessionId ?? null;
@@ -160,6 +173,17 @@ export const MobileConversationView: React.FC<MobileConversationViewProps> = ({
   useEffect(() => {
     setStagedAttachments([]);
   }, [sessionKey]);
+
+  useEffect(() => {
+    if (incomingShareAttachment !== null) {
+      setStagedAttachments((prev) =>
+        prev.some((item) => item.path === incomingShareAttachment.path)
+          ? prev
+          : [...prev, incomingShareAttachment],
+      );
+      onClearIncomingShareAttachment?.();
+    }
+  }, [incomingShareAttachment, onClearIncomingShareAttachment]);
 
   useEffect(() => {
     let cancelled = false;
@@ -425,6 +449,41 @@ export const MobileConversationView: React.FC<MobileConversationViewProps> = ({
                     </button>
                   </Chip>
                 ))}
+              </div>
+            )}
+            {incomingShareText !== null && incomingShareText.length > 0 && (
+              <div className="px-3 pb-2">
+                <Panel clip className="p-2.5 space-y-2">
+                  <Text size="xs" strong className="block">
+                    已收到系统分享内容
+                  </Text>
+                  <Text tone="secondary" size="micro" className="block line-clamp-3">
+                    {incomingShareText}
+                  </Text>
+                  <div className="flex items-center justify-end gap-2">
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      className="min-h-[36px]"
+                      onClick={() => onClearIncomingShareText?.()}
+                    >
+                      忽略
+                    </Button>
+                    <Button
+                      variant="primary"
+                      size="sm"
+                      className="min-h-[36px] mobile-pressable"
+                      disabled={!gate.ready || gate.readOnly}
+                      onClick={() => {
+                        const text = incomingShareText;
+                        onClearIncomingShareText?.();
+                        handleSubmit(text, [], '');
+                      }}
+                    >
+                      直接发送
+                    </Button>
+                  </div>
+                </Panel>
               </div>
             )}
             <PlanDock key={shown.key} plan={dockPlan} />

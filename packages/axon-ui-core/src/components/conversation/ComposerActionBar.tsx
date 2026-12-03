@@ -128,7 +128,7 @@ export const ComposerActionBar: React.FC<ComposerActionBarProps> = ({
         />
       )}
 
-      {!compact && !mobile && (
+      {!compact && (
         <button
           type="button"
           aria-label={
@@ -144,7 +144,9 @@ export const ComposerActionBar: React.FC<ComposerActionBarProps> = ({
           }
           disabled={!voiceAvailable}
           onClick={onToggleVoice}
-          className={`shrink-0 w-7 h-7 rounded-sm flex items-center justify-center transition-colors duration-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-focus active:scale-95 disabled:cursor-not-allowed disabled:opacity-40 ${
+          className={`shrink-0 rounded-sm flex items-center justify-center transition-colors duration-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-focus active:scale-95 disabled:cursor-not-allowed disabled:opacity-40 ${
+            mobile ? 'w-9 h-9' : 'w-7 h-7'
+          } ${
             voicePhase === 'speaking'
               ? 'bg-ok-soft text-ok-ink hairline border-ok/30'
               : voicePhase !== 'idle' || voiceHolding
@@ -152,7 +154,7 @@ export const ComposerActionBar: React.FC<ComposerActionBarProps> = ({
                 : 'text-text-secondary hover:bg-hover hover:text-text-primary'
           }`}
         >
-          <MicrophoneIcon size={16} />
+          <MicrophoneIcon size={mobile ? 18 : 16} />
         </button>
       )}
 

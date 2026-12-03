@@ -14,6 +14,7 @@ Axon 是基于 Rust 构建的专属助理（Personal Agent）与战术协同平�
 | 尽快装好并跑通第一个任务 | [快速开始](./quickstart.md) |
 | 接入自己的模型供应商 | [配置参考指南](./configuration.md) → [Provider 与模型路由](./providers.md) |
 | 用桌面端或终端界面工作 | [Axon Desktop 桌面工作台](./desktop.md) → [终端 TUI 交互](./tui.md) |
+| 在手机或平板上遥控工作台 | [Axon Mobile 移动端](./mobile.md) |
 | 扩展工具、技能与 MCP 能力 | [内置工具契约](./tool-schema.md) → [Skill 技能系统](./skills.md) → [MCP 协议集成](./mcp.md) |
 | 管理记忆与长周期认知 | [记忆管理系统](./memory-management.md) |
 | 调整 Axon 的人格与表达 | [人格系统](./persona.md) |
@@ -27,6 +28,7 @@ Axon 是基于 Rust 构建的专属助理（Personal Agent）与战术协同平�
 - [核心概念](./concepts.md) - 会话、轮次、交互、后台工作与工作区
 - [快速开始](./quickstart.md) - 安装、配置向导与首次任务
 - [Axon Desktop 桌面工作台](./desktop.md) - 图形化多会话工作台操作手册
+- [Axon Mobile 移动端](./mobile.md) - 手机与平板遥控客户端指南
 - [终端 TUI 交互](./tui.md) - 全屏终端操作、状态读数与按键绑定
 - [CLI 命令参考](./cli.md) - 命令、参数与无头自动化运行
 

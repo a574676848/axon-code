@@ -418,8 +418,8 @@ export const InputDock: React.FC<InputDockProps> = ({
         {/* 占座卡：抢占输入坞主展示位；语音激活时保留语音舞台以便随时打断或关闭热麦 */}
         {occupiesDock && activeQuestion ? (
           <>
-            {!compact && !mobile && <ComposerVoiceLayer voice={voice} />}
-            {!compact && !mobile && voice.phase !== 'idle' && (
+            {!compact && <ComposerVoiceLayer voice={voice} />}
+            {!compact && voice.phase !== 'idle' && (
               <div className="mb-2 overflow-hidden rounded-[18px] bg-surface hairline border-border shadow-dock">
                 <ComposerVoiceBar voice={voice} />
               </div>
@@ -435,7 +435,7 @@ export const InputDock: React.FC<InputDockProps> = ({
           </>
         ) : (
           <>
-            {!compact && !mobile && <ComposerVoiceLayer voice={voice} />}
+            {!compact && <ComposerVoiceLayer voice={voice} />}
             {/* 本机指令的执行态：按下即出现，结束后换成回执与清单。 */}
             {command.label !== null && (
               <ComposerWorkingLine primary={command.label} elapsedMs={command.elapsedMs} queued={0} interruptible={false} />
@@ -500,7 +500,7 @@ export const InputDock: React.FC<InputDockProps> = ({
                   />
                 )}
                 {/* 语音声学舞台长在坞内：活跃态与蓄力态坞自身变形，不在坞外另挂横条。 */}
-                {!compact && !mobile && <ComposerVoiceBar voice={voice} />}
+                {!compact && <ComposerVoiceBar voice={voice} />}
                 {!compact && (links.links.length > 0 || attachments.length > 0) && (
                   <ComposerTray
                     links={links.links}

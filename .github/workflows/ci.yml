@@ -324,3 +324,45 @@ jobs:
       - name: TUI three-region smoke
         if: needs.changes.outputs.code == 'true'
         run: ${{ matrix.python }} tools/verify_tui_smoke.py
+
+  mobile:
+    name: Mobile Android Check
+    needs: [changes, docs]
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: cargo-android
+          cache-targets: true
+          save-if: ${{ github.ref == 'refs/heads/master' }}
+
+      - name: 准备移动端前端占位目录
+        shell: bash
+        run: |
+          mkdir -p crates/axon-mobile/ui/dist
+          printf '<!doctype html><title>ci placeholder</title>\n' > crates/axon-mobile/ui/dist/index.html
+
+      - name: 校验 Android 交叉编译与移动核心单测
+        shell: bash
+        run: |
+          set -euo pipefail
+          NDK_HOME="${ANDROID_NDK_LATEST_HOME:-${ANDROID_NDK_HOME:-}}"
+          if [ -z "${NDK_HOME}" ]; then
+            echo "Android NDK not found on runner" >&2
+            exit 1
+          fi
+          TOOLCHAIN_BIN="${NDK_HOME}/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          export CC_aarch64_linux_android="${TOOLCHAIN_BIN}/aarch64-linux-android26-clang"
+          export AR_aarch64_linux_android="${TOOLCHAIN_BIN}/llvm-ar"
+          export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="${TOOLCHAIN_BIN}/aarch64-linux-android26-clang"
+          cargo check --locked -p axon-mobile --target aarch64-linux-android --lib
+          cargo test --locked -p axon-client-core -p axon-mobile

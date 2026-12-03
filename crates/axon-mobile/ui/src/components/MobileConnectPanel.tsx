@@ -6,7 +6,9 @@ import {
   ChevronLeftIcon,
   GlobeIcon,
   KeyIcon,
+  SearchIcon,
 } from '@axon/ui-core/icons';
+import { MobileQrScannerSheet } from './MobileQrScannerSheet';
 import type { ConnectionTestResult } from '@axon/ui-core/connectionTypes';
 import {
   completeOnboarding,
@@ -55,6 +57,7 @@ export const MobileConnectPanel: React.FC<MobileConnectPanelProps> = ({
   const [qrInput, setQrInput] = useState('');
   const [pairLabel, setPairLabel] = useState('');
   const [pairing, setPairing] = useState(false);
+  const [scannerOpen, setScannerOpen] = useState(false);
 
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -99,13 +102,15 @@ export const MobileConnectPanel: React.FC<MobileConnectPanelProps> = ({
     }
   };
 
-  const handleRedeemPair = async (): Promise<void> => {
+  const handleRedeemPair = async (overrideRaw?: string): Promise<void> => {
+    const payload = (overrideRaw ?? qrInput).trim();
+    if (payload.length === 0) return;
     setError(null);
     setNotice(null);
     setPairing(true);
     try {
       await pairFromQr(
-        qrInput,
+        payload,
         'axon-mobile',
         pairLabel.trim().length > 0 ? pairLabel.trim() : undefined,
       );
@@ -289,18 +294,40 @@ export const MobileConnectPanel: React.FC<MobileConnectPanelProps> = ({
                   主机端可通过「设置 · 连接 · 生成配对二维码」或命令行配对入口生成一次性链接。
                 </Text>
 
-                <Button
-                  variant="primary"
-                  size="md"
-                  disabled={pairing || qrInput.trim().length === 0}
-                  onClick={() => void handleRedeemPair()}
-                  className="min-h-[44px] w-full"
-                >
-                  {pairing ? '正在兑换并探测' : '兑换配对码并建档'}
-                </Button>
+                <div className="space-y-2">
+                  <Button
+                    variant="outline"
+                    size="md"
+                    disabled={pairing}
+                    onClick={() => setScannerOpen(true)}
+                    className="min-h-[48px] w-full mobile-pressable"
+                  >
+                    <SearchIcon size={15} />
+                    摄像头扫码配对
+                  </Button>
+                  <Button
+                    variant="primary"
+                    size="md"
+                    disabled={pairing || qrInput.trim().length === 0}
+                    onClick={() => void handleRedeemPair()}
+                    className="min-h-[48px] w-full mobile-pressable"
+                  >
+                    {pairing ? '正在兑换并探测' : '兑换配对码并建档'}
+                  </Button>
+                </div>
               </>
             )}
           </Panel>
+
+          <MobileQrScannerSheet
+            open={scannerOpen}
+            onClose={() => setScannerOpen(false)}
+            onDetected={(raw) => {
+              setTab('pair');
+              setQrInput(raw);
+              void handleRedeemPair(raw);
+            }}
+          />
 
           {onboardingMode && (
             <div className="text-center pt-1">

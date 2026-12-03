@@ -1,19 +1,37 @@
 package com.axon.mobile
 
+import android.Manifest
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Bundle
 import android.view.View
+import android.webkit.ConsoleMessage
+import android.webkit.GeolocationPermissions
+import android.webkit.JsPromptResult
+import android.webkit.JsResult
+import android.webkit.PermissionRequest
+import android.webkit.ValueCallback
+import android.webkit.WebChromeClient
 import android.webkit.WebView
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.enableEdgeToEdge
+import androidx.core.app.ActivityCompat
+import androidx.core.content.ContextCompat
 
 class MainActivity : TauriActivity() {
   private var mainWebView: WebView? = null
+  private var pendingPermissionRequest: PermissionRequest? = null
+
+  companion object {
+    private const val MEDIA_PERMISSION_REQ_CODE = 4201
+  }
 
   override fun onCreate(savedInstanceState: Bundle?) {
     enableEdgeToEdge()
     super.onCreate(savedInstanceState)
     AxonDeepLinkBridge.record(intent?.dataString)
+    AxonShareBridge.record(this, intent)
 
     onBackPressedDispatcher.addCallback(
       this,
@@ -36,10 +54,50 @@ class MainActivity : TauriActivity() {
     )
   }
 
+  override fun onPause() {
+    mainWebView?.evaluateJavascript(
+      "(function(){ if (window.__axonOnAppBackground) { window.__axonOnAppBackground(); } })()",
+      null,
+    )
+    super.onPause()
+  }
+
   override fun onNewIntent(intent: Intent) {
     super.onNewIntent(intent)
     setIntent(intent)
     AxonDeepLinkBridge.record(intent.dataString)
+    AxonShareBridge.record(this, intent)
+  }
+
+  override fun onRequestPermissionsResult(
+    requestCode: Int,
+    permissions: Array<out String>,
+    grantResults: IntArray,
+  ) {
+    super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+    if (requestCode != MEDIA_PERMISSION_REQ_CODE) {
+      return
+    }
+    val req = pendingPermissionRequest ?: return
+    pendingPermissionRequest = null
+    val allowed = mutableListOf<String>()
+    for (res in req.resources) {
+      val androidPerm = when (res) {
+        PermissionRequest.RESOURCE_AUDIO_CAPTURE -> Manifest.permission.RECORD_AUDIO
+        PermissionRequest.RESOURCE_VIDEO_CAPTURE -> Manifest.permission.CAMERA
+        else -> null
+      }
+      if (androidPerm != null &&
+        ContextCompat.checkSelfPermission(this, androidPerm) == PackageManager.PERMISSION_GRANTED
+      ) {
+        allowed.add(res)
+      }
+    }
+    if (allowed.isNotEmpty()) {
+      req.grant(allowed.toTypedArray())
+    } else {
+      req.deny()
+    }
   }
 
   override fun onWebViewCreate(webView: WebView) {
@@ -53,6 +111,107 @@ class MainActivity : TauriActivity() {
     webView.settings.builtInZoomControls = false
     webView.settings.displayZoomControls = false
     webView.settings.textZoom = 100
+    webView.settings.mediaPlaybackRequiresUserGesture = false
+
+    val baseClient = webView.webChromeClient
+    webView.webChromeClient = object : WebChromeClient() {
+      override fun onPermissionRequest(request: PermissionRequest?) {
+        if (request == null) return
+        val needed = mutableListOf<String>()
+        for (res in request.resources) {
+          when (res) {
+            PermissionRequest.RESOURCE_AUDIO_CAPTURE -> needed.add(Manifest.permission.RECORD_AUDIO)
+            PermissionRequest.RESOURCE_VIDEO_CAPTURE -> needed.add(Manifest.permission.CAMERA)
+          }
+        }
+        val missing = needed.filter {
+          ContextCompat.checkSelfPermission(this@MainActivity, it) != PackageManager.PERMISSION_GRANTED
+        }
+        if (missing.isEmpty()) {
+          request.grant(request.resources)
+        } else {
+          pendingPermissionRequest?.deny()
+          pendingPermissionRequest = request
+          ActivityCompat.requestPermissions(
+            this@MainActivity,
+            missing.toTypedArray(),
+            MEDIA_PERMISSION_REQ_CODE,
+          )
+        }
+      }
+
+      override fun onPermissionRequestCanceled(request: PermissionRequest?) {
+        if (pendingPermissionRequest === request) {
+          pendingPermissionRequest = null
+        }
+        baseClient?.onPermissionRequestCanceled(request)
+      }
+
+      override fun onShowFileChooser(
+        view: WebView?,
+        filePathCallback: ValueCallback<Array<Uri>>?,
+        fileChooserParams: FileChooserParams?,
+      ): Boolean {
+        return baseClient?.onShowFileChooser(view, filePathCallback, fileChooserParams)
+          ?: super.onShowFileChooser(view, filePathCallback, fileChooserParams)
+      }
+
+      override fun onConsoleMessage(consoleMessage: ConsoleMessage?): Boolean {
+        return baseClient?.onConsoleMessage(consoleMessage)
+          ?: super.onConsoleMessage(consoleMessage)
+      }
+
+      override fun onProgressChanged(view: WebView?, newProgress: Int) {
+        baseClient?.onProgressChanged(view, newProgress)
+      }
+
+      override fun onReceivedTitle(view: WebView?, title: String?) {
+        baseClient?.onReceivedTitle(view, title)
+      }
+
+      override fun onGeolocationPermissionsShowPrompt(
+        origin: String?,
+        callback: GeolocationPermissions.Callback?,
+      ) {
+        if (baseClient != null) {
+          baseClient.onGeolocationPermissionsShowPrompt(origin, callback)
+        } else {
+          super.onGeolocationPermissionsShowPrompt(origin, callback)
+        }
+      }
+
+      override fun onJsAlert(
+        view: WebView?,
+        url: String?,
+        message: String?,
+        result: JsResult?,
+      ): Boolean {
+        return baseClient?.onJsAlert(view, url, message, result)
+          ?: super.onJsAlert(view, url, message, result)
+      }
+
+      override fun onJsConfirm(
+        view: WebView?,
+        url: String?,
+        message: String?,
+        result: JsResult?,
+      ): Boolean {
+        return baseClient?.onJsConfirm(view, url, message, result)
+          ?: super.onJsConfirm(view, url, message, result)
+      }
+
+      override fun onJsPrompt(
+        view: WebView?,
+        url: String?,
+        message: String?,
+        defaultValue: String?,
+        result: JsPromptResult?,
+      ): Boolean {
+        return baseClient?.onJsPrompt(view, url, message, defaultValue, result)
+          ?: super.onJsPrompt(view, url, message, defaultValue, result)
+      }
+    }
+
     if (BuildConfig.DEBUG) {
       WebView.setWebContentsDebuggingEnabled(true)
     }
