@@ -249,18 +249,72 @@ export function pendingSteerCount(turns: TurnState[]): number {
   ).length;
 }
 
+/** 追加消息之后「模型已经接着干活」的单元：有它跟在后面就说明这条消息被接住了。 */
+const CONTINUATION_ROLES = new Set<TurnState['cells'][number]['role']>([
+  'reasoning',
+  'tool',
+  'assistant',
+  'fileChange',
+  'history',
+]);
+
+/** 运行中追加的用户消息。 */
+export function appendedWhileRunning(cell: TurnState['cells'][number]): boolean {
+  return cell.role === 'user' && cell.steer === true;
+}
+
+/** 最后一条真实工作的下标；整轮只有气泡与提示时为 -1。 */
+export function lastWorkedIndex(cells: readonly TurnState['cells'][number][]): number {
+  for (let index = cells.length - 1; index >= 0; index -= 1) {
+    if (CONTINUATION_ROLES.has(cells[index].role)) return index;
+  }
+  return -1;
+}
+
+/**
+ * 这条追加消息是否还没被模型接住。
+ *
+ * 判据与显示顺序同源：本地排队标识还在（等注入、未送达、待转投），或者它之后除了
+ * 收口提示与分割线之外没有任何工作，都说明它还没被答复；反过来，认领之后已经有
+ * 正文、思考或工具行排在它后面，说明模型已经接着干活了。
+ *
+ * 转投与排序必须读同一条事实：只按「运行中追加」这一身份转投，会把已经答复过的
+ * 消息再送一遍，同一句话跑两轮。
+ */
+export function notYetPickedUp(
+  cells: readonly TurnState['cells'][number][],
+  index: number,
+  lastWorked: number,
+): boolean {
+  const cell = cells[index];
+  if (!appendedWhileRunning(cell)) return false;
+  if (cell.id.startsWith(LOCAL_STEER_PREFIX)) return true;
+  return index > lastWorked;
+}
+
 /**
  * 中断时可交给下一轮的消息，按用户先后排序。
  *
- * 判据是「运行中追加」这一身份，而不是本地排队标识：已注入本轮的面试被服务端认领
- * 了，可那一轮随后被中断、没给出答复，它们同样要接着跑，不能只转投还没被认领的。
- * 已经交出去的（requeued）不再出现，否则会被重复发送。
+ * 判据是「这一条还没被模型接住」：本地排队标识还在的照旧转投；已经被认领、但本轮
+ * 在它之后没有继续产出的（服务端注入了，模型还没来得及答复就中断），同样要接着跑；
+ * 而它之后已经有正文、思考或工具行的，说明模型已经处理过这一条，再转投就是同一句话
+ * 跑两轮。已经交出去的（requeued）不再出现，否则会被重复发送。
  */
 export function requeueableSteers(turns: TurnState[]): CarriedPrompt[] {
-  return appendedCells(turns)
-    .filter((cell) => cell.role === 'user' && cell.requeued !== true)
-    .sort((left, right) => steerSequence(left) - steerSequence(right))
-    .map(toCarriedPrompt);
+  const running = lastRunningTurnIndex(turns);
+  if (running < 0) return [];
+  const cells = turns[running].cells;
+  const lastWorked = lastWorkedIndex(cells);
+  return cells
+    .map((cell, index) => ({ cell, index }))
+    .filter(
+      ({ cell, index }) =>
+        cell.role === 'user' &&
+        cell.requeued !== true &&
+        notYetPickedUp(cells, index, lastWorked),
+    )
+    .sort((left, right) => steerSequence(left.cell) - steerSequence(right.cell))
+    .map(({ cell }) => toCarriedPrompt(cell));
 }
 
 /**

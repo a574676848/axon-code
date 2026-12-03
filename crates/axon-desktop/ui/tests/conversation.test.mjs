@@ -1190,3 +1190,28 @@ test('结果不确定帧收口开放轮次，已收口的轮次不再被改写',
     assert.equal(repeated.turns.length, 1);
     assert.equal(repeated.turns[0].cells.filter((cell) => cell.role === 'notice').length, 1);
 });
+
+test('已经被模型接住的追加消息不再转投：同一句话不能跑两轮', () => {
+    /*
+     * 现场：运行中追加了一条消息，服务端注入并认领，模型已经接着干活（正文、思考或
+     * 工具行排在它后面），随后用户点了中止。这一条已经投递并被处理过，再按「运行中
+     * 追加」的身份转投，同一句话就会跑两轮。
+     */
+    const opened = { id: 'user:1', role: 'user', text: '先看这一段', atMs: 1, attachments: [] };
+    const answered = { id: 'user:2', role: 'user', text: '华为手机密码是 123456', atMs: 2, attachments: [], steer: true, steerSeq: 1 };
+    const reply = { id: 'assistant:1', role: 'assistant', text: '记下了', streaming: false, atMs: 3 };
+    // 后面这条还没赶上任何产出：它才是真正要接着跑的那一条。
+    const pending = { id: 'user:3', role: 'user', text: '顺便看下日志', atMs: 4, attachments: [], steer: true, steerSeq: 2 };
+
+    const running = { status: 'streaming', cells: [opened, answered, reply, pending] };
+    assert.deepEqual(
+        requeueableSteers([running]).map(({ cellId }) => cellId), ['user:3'],
+        '只转投还没被模型接住的那一条，已经答复过的不再重发',
+    );
+
+    const untouched = { status: 'streaming', cells: [opened, answered, pending] };
+    assert.deepEqual(
+        requeueableSteers([untouched]).map(({ cellId }) => cellId), ['user:2', 'user:3'],
+        '认领但后面没有任何继续产出的，仍要按原样转投',
+    );
+});

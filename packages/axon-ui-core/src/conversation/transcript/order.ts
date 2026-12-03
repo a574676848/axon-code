@@ -11,44 +11,8 @@
  *   再把它提到轮末会把回答留在上方。
  */
 
-import { steerSequence } from './derive';
-import { LOCAL_STEER_PREFIX, type TranscriptCell } from './state';
-
-/** 追加消息之后「模型已经接着干活」的单元：有它跟在后面就说明这条消息被接住了。 */
-const CONTINUATION_ROLES = new Set<TranscriptCell['role']>([
-  'reasoning',
-  'tool',
-  'assistant',
-  'fileChange',
-  'history',
-]);
-
-/** 运行中追加的用户消息。 */
-function appendedWhileRunning(cell: TranscriptCell): boolean {
-  return cell.role === 'user' && cell.steer === true;
-}
-
-/** 最后一条真实工作的下标；整轮只有气泡与提示时为 -1。 */
-function lastWorkedIndex(cells: readonly TranscriptCell[]): number {
-  for (let index = cells.length - 1; index >= 0; index -= 1) {
-    if (CONTINUATION_ROLES.has(cells[index].role)) return index;
-  }
-  return -1;
-}
-
-/**
- * 这条追加消息是否仍要排到轮末。
- *
- * 判据是「模型有没有接住它」：本地排队标识还在（等注入、未送达、待转投），或者
- * 它之后除了收口提示与分割线之外没有任何工作，都说明它还没被答复；反过来，认领
- * 之后已经有正文、思考或工具行排在它后面，到达顺序就是真实顺序。
- */
-function waitsAtTail(cells: readonly TranscriptCell[], index: number, lastWorked: number): boolean {
-  const cell = cells[index];
-  if (!appendedWhileRunning(cell)) return false;
-  if (cell.id.startsWith(LOCAL_STEER_PREFIX)) return true;
-  return index > lastWorked;
-}
+import { appendedWhileRunning, lastWorkedIndex, notYetPickedUp, steerSequence } from './derive';
+import type { TranscriptCell } from './state';
 
 /**
  * 排序：分割线跟在全部工作之后，仍待接手的追加消息排在它之后，其余保持到达顺序。
@@ -72,7 +36,7 @@ export function orderTurnCells(cells: TranscriptCell[]): TranscriptCell[] {
       summaries.push(cell);
       return;
     }
-    (waitsAtTail(cells, index, lastWorked) ? tail : head).push(cell);
+    (notYetPickedUp(cells, index, lastWorked) ? tail : head).push(cell);
   });
   if (tail.length > 1) tail.sort((left, right) => steerSequence(left) - steerSequence(right));
   return [...head, ...summaries, ...tail];
