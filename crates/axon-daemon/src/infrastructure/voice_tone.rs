@@ -97,7 +97,7 @@ impl StreamingToneParser {
         let lower_head: String = trimmed.chars().take(prefix_chars).collect();
         let lower_head = lower_head.to_ascii_lowercase();
         if trimmed.chars().count() < prefix_chars {
-            if !prefix.starts_with(&lower_head) || self.buffer.len() > MAX_HEADER_BYTES {
+            if !prefix.starts_with(&lower_head) || trimmed.len() > MAX_HEADER_BYTES {
                 return self.resolve_plain();
             }
             return (None, String::new());
@@ -108,14 +108,15 @@ impl StreamingToneParser {
 
         let body_and_rest = &trimmed[prefix.len()..];
         let Some(close_rel) = body_and_rest.find(close_char) else {
-            if body_and_rest.contains(['\n', '\r']) || self.buffer.len() > MAX_HEADER_BYTES {
+            if body_and_rest.contains(['\n', '\r']) || trimmed.len() > MAX_HEADER_BYTES {
                 return self.resolve_plain();
             }
             return (None, String::new());
         };
 
         let inner = &body_and_rest[..close_rel];
-        if inner.contains(['\n', '\r']) || self.buffer.len() > MAX_HEADER_BYTES + 32 {
+        let header_bytes = prefix.len() + close_rel + close_char.len_utf8();
+        if inner.contains(['\n', '\r']) || header_bytes > MAX_HEADER_BYTES {
             return self.resolve_plain();
         }
 
@@ -146,7 +147,7 @@ pub(super) fn strip_tone_header(text: &str) -> (Option<VoiceToneDirective>, Stri
 }
 
 fn trim_leading_ws(s: &str) -> &str {
-    s.trim_start_matches([' ', '\t', '\r', '\n'])
+    s.trim_start_matches(|ch: char| ch.is_whitespace() || ch == '\u{feff}')
 }
 
 fn parse_directive_inner(inner: &str) -> Option<VoiceToneDirective> {
@@ -278,5 +279,45 @@ mod tests {
         let (d, c) = parser.push("[tone:warm\n还是普通文本");
         assert_eq!(d, Some(None));
         assert_eq!(c, "[tone:warm\n还是普通文本");
+    }
+
+    #[test]
+    fn strip_tone_header_handles_long_multibyte_body() {
+        let reply = "[tone:empathetic]调一天没出来，那种越使劲越打滑的感觉我最清楚，不是你不会，是这坑本身黏人。先吃点东西、走两圈，回来我们从最小可复现那一步重新切，别硬扛。";
+        assert!(reply.len() > 200, "回归样本必须覆盖旧 192 字节阈值之上");
+        let (directive, clean) = strip_tone_header(reply);
+        let directive = directive.expect("长正文开头的语气头必须仍被识别");
+        assert_eq!(directive.tone, "empathetic");
+        assert!(directive.instruction.contains("柔和耐心"));
+        assert!(!clean.contains("[tone:"));
+        assert!(clean.starts_with("调一天没出来"));
+    }
+
+    #[test]
+    fn single_chunk_long_delta_strips_tone_header() {
+        let mut parser = StreamingToneParser::new();
+        let long_delta = format!(
+            "[tone:cheerful|语速轻快] 太好了！{}",
+            "这问题终于查清并稳稳修住了，后面就能顺顺当当推进啦。".repeat(4)
+        );
+        assert!(long_delta.len() > 250);
+        let (resolved, mut out) = parser.push(&long_delta);
+        out.push_str(&parser.finish());
+
+        let directive = resolved
+            .flatten()
+            .expect("单包长增量也必须完整识别语气指令");
+        assert_eq!(directive.tone, "cheerful");
+        assert!(directive.instruction.contains("语速轻快"));
+        assert!(!out.contains("[tone:"));
+        assert!(out.starts_with("太好了！"));
+    }
+
+    #[test]
+    fn bom_and_fullwidth_space_before_tone_header_are_stripped() {
+        let (directive, clean) = strip_tone_header("\u{feff}\u{3000}[tone:warm] 你好，先生。");
+        let directive = directive.expect("BOM 与全角空白前缀不得干扰语气头解析");
+        assert_eq!(directive.tone, "warm");
+        assert_eq!(clean, "你好，先生。");
     }
 }
