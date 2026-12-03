@@ -12,7 +12,7 @@ mod imp {
     use std::time::Duration;
 
     use jni::JavaVM;
-    use jni::objects::{JClass, JObject};
+    use jni::objects::{JClass, JObject, JValue};
     use jni::refs::Global;
     use tauri::Manager;
 
@@ -53,6 +53,24 @@ mod imp {
         condvar.notify_all();
     }
 
+    fn load_app_class(
+        env: &mut jni::Env<'_>,
+        class_loader: &JObject<'_>,
+        dotted_name: &str,
+    ) -> Result<Global<JClass<'static>>, jni::errors::Error> {
+        let j_name = env.new_string(dotted_name)?;
+        let loaded = env
+            .call_method(
+                class_loader,
+                jni::jni_str!("loadClass"),
+                jni::jni_sig!("(Ljava/lang/String;)Ljava/lang/Class;"),
+                &[JValue::Object(j_name.as_ref())],
+            )?
+            .l()?;
+        let cls = env.cast_local::<JClass>(loaded)?;
+        env.new_global_ref(&cls)
+    }
+
     fn cache_handles(
         env: &mut jni::Env<'_>,
         context: &JObject<'_>,
@@ -62,16 +80,21 @@ mod imp {
         }
         let vm = env.get_java_vm()?;
         let ctx_global = env.new_global_ref(context)?;
-        let ks_cls = env.find_class(jni::jni_str!("com/axon/mobile/AxonKeyStore"))?;
-        let ks_global = env.new_global_ref(&ks_cls)?;
-        let nt_cls = env.find_class(jni::jni_str!("com/axon/mobile/AxonNotifier"))?;
-        let nt_global = env.new_global_ref(&nt_cls)?;
-        let dl_cls = env.find_class(jni::jni_str!("com/axon/mobile/AxonDeepLinkBridge"))?;
-        let dl_global = env.new_global_ref(&dl_cls)?;
-        let ui_cls = env.find_class(jni::jni_str!("com/axon/mobile/AxonNativeUi"))?;
-        let ui_global = env.new_global_ref(&ui_cls)?;
-        let sh_cls = env.find_class(jni::jni_str!("com/axon/mobile/AxonShareBridge"))?;
-        let sh_global = env.new_global_ref(&sh_cls)?;
+        // Wry JNI 回调线程无应用 Java 栈帧，直接 FindClass 会落到系统 BootClassLoader，
+        // 必须借由 MainActivity 实例的 PathClassLoader 加载应用内 Kotlin 桥接类。
+        let class_loader = env
+            .call_method(
+                context,
+                jni::jni_str!("getClassLoader"),
+                jni::jni_sig!("()Ljava/lang/ClassLoader;"),
+                &[],
+            )?
+            .l()?;
+        let ks_global = load_app_class(env, &class_loader, "com.axon.mobile.AxonKeyStore")?;
+        let nt_global = load_app_class(env, &class_loader, "com.axon.mobile.AxonNotifier")?;
+        let dl_global = load_app_class(env, &class_loader, "com.axon.mobile.AxonDeepLinkBridge")?;
+        let ui_global = load_app_class(env, &class_loader, "com.axon.mobile.AxonNativeUi")?;
+        let sh_global = load_app_class(env, &class_loader, "com.axon.mobile.AxonShareBridge")?;
         let _ = HANDLES.set(AndroidBridgeHandles {
             vm,
             context: ctx_global,
@@ -97,6 +120,9 @@ mod imp {
                 let context = unsafe { jni::objects::JObject::from_raw(env, raw_ctx.cast()) };
                 if let Err(err) = cache_handles(env, &context) {
                     eprintln!("WARNING: 缓存 Android 原生桥接类失败：{err}");
+                    if env.exception_check() {
+                        env.exception_clear();
+                    }
                 }
                 rustls_platform_verifier::android::init_with_env(env, context)
             })
