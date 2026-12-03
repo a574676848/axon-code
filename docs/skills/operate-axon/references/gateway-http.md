@@ -10,7 +10,7 @@
 | headless server | `axon serve --host <host> --port <port>`（默认 `127.0.0.1:3000`） | 手动启动的前台进程 | 仅 `GET` |
 
 - 两个面互相独立：Gateway 属于 Daemon，Daemon 停止时该面不可达；`axon serve` 是独立进程，不依赖 Daemon。
-- Gateway 的 WebSocket `/gateway/v1/ws` 已直接挂入 `remote.gateway.http_bind` 同口运行；当 `remote.gateway.websocket_bind` 与 `http_bind` 不同且非空时，另行保留独立兼容端口，真实可用端口以 `GET /api/v1/system/status` 的 `webSocketPort` 为准。
+- Gateway 的 WebSocket `/gateway/v1/ws` 直接挂在 `remote.gateway.http_bind` 同端口运行，HTTP 与 WS 使用同一个监听地址。
 
 ## 鉴权
 
@@ -21,7 +21,7 @@ Authorization: Bearer <token>
 <path>?api_token=<token>      # 供无法配置 HTTP header 的发送方使用
 ```
 
-- token 的环境变量名由 `remote.gateway.api_token_env` 指定（`axon config get remote.gateway.api_token_env`）；Daemon 先读进程环境，再读配置相邻的 env 文件（`axon config env-path`）。
+- token 环境变量固定为 `AXON_GATEWAY_API_TOKEN`；Daemon 先读进程环境，再读配置相邻的 env 文件（`axon config env-path`）。
 - **未配置 token 时除 `POST /gateway/v1/pair/redeem` 凭一次性配对令牌兑换外，Gateway 路由一律返回 401**（fail-closed）；发送方与 Daemon 必须使用同一套凭据。
 - 查询串通道不做百分号解码：token 必须由 URL 安全字符构成，否则视为未提供。
 - `axon serve` 用 `--auth-token-file <path>` 指定 token 文件，文件内容为 token 原文，长度 16 到 4096 字节；绑定非 loopback 地址时必须提供该文件；`GET /v1/health` 免鉴权。
@@ -90,7 +90,7 @@ Authorization: Bearer <token>
 | 方法与路径 | 用途 |
 |---|---|
 | `GET /api/v1/meta` | 协议版本与能力位。顶层恰好五个字段：`protocolVersion`（未识别时客户端应提示升级客户端）、`capabilities`（固定 12 个键：`files`、`dirs`、`attachments`、`config`、`secrets`、`providers`、`mcp`、`skills`、`documents`、`system_status`、`service_control`、`terminal`，缺键或多键都视为协议不合规）、`serverTimeMs`、`uploadLimitBytes`（文件本身上限，64 MiB）、`superAdmin`（本次请求所用凭据是否为全局 token）。不返回构建版本、主机名与路径 |
-| `GET /api/v1/system/status` | 运行态只读快照：`serverTimeMs`（与 `/meta` 同源，二者相差超过 1 秒即判 `/meta` 不可信）、`buildVersion`、`httpPort` 与 `webSocketPort`（后端自报的监听端口；未另设独立 `websocket_bind` 时 `webSocketPort` 自动回退为 `httpPort`，解析不出时为 `null`）、`lease`（`active` / `expiresInMs` / `owner`，取不到时为 `null`）、`queueDepth`、`remoteAdapters`、`uptimeMs` |
+| `GET /api/v1/system/status` | 运行态只读快照：`serverTimeMs`（与 `/meta` 同源，二者相差超过 1 秒即判 `/meta` 不可信）、`buildVersion`、`httpPort` 与 `webSocketPort`（单端口模式下两者同值，解析不出时为 `null`）、`lease`（`active` / `expiresInMs` / `owner`，取不到时为 `null`）、`queueDepth`、`remoteAdapters`、`uptimeMs` |
 | `GET /api/v1/sessions?workspace=<id>&include_archived=<bool>` | 运行态会话清单，按置顶优先、再按最近活动倒序。字段：`sessionId`、`title`（优先取服务端已生成的会话标题；尚未生成时回落到该会话首条入站消息的首个非空行）、`status`、`pinned`、`archived`、`workspaceId`、`lastActivityAtMs`、`turnCount`、`totalActiveMs`、`ttftP50Ms`、`ttftMaxMs`、`openJobCount`、`pendingQuestionCount`（该会话处于 pending 或 suspended 的待答提问数）。`include_archived` 默认 `false` |
 | `POST /api/v1/sessions` | 新建空会话。报文体 `{"workspaceId":"<id>","cwd":"<dir>","title":"<标题>"}`（后两项可省），返回 `{"sessionId":"session-<uuid>","workspaceId":...,"createdAtMs":...}`。只登记运行态行，第一条消息到来才产生事件 |
 | `PATCH /api/v1/sessions/<sessionId>` | 更新置顶与归档。报文体 `{"pinned":<bool>,"archived":<bool>}`，字段均可省但不可全空（全空 400 `empty_patch`）；会话不存在 404 `session_not_found` |
@@ -320,9 +320,8 @@ pwsh -File scripts/gateway-http.ps1 -Surface serve -BaseUrl "http://127.0.0.1:30
 ```bash
 BIND="$(axon config get remote.gateway.http_bind | awk -F'= ' '{print $2}')"
 BASE="http://${BIND/0.0.0.0/127.0.0.1}"
-TOKEN_ENV="$(axon config get remote.gateway.api_token_env | awk -F'= ' '{print $2}')"
 
-curl -sS -H "Authorization: Bearer ${!TOKEN_ENV}" "$BASE/api/v1/observability/overview?period=7d"
+curl -sS -H "Authorization: Bearer ${AXON_GATEWAY_API_TOKEN}" "$BASE/api/v1/observability/overview?period=7d"
 ```
 
 ## 核验与处置原则

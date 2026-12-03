@@ -122,7 +122,7 @@ fn pairing_e2e_issues_single_use_pair_redeems_ordinary_key_and_supports_revocati
     )
     .expect("写入配置");
 
-    let key_store = GatewayKeyStore::open(&root, "").expect("打开 Key 存储");
+    let key_store = GatewayKeyStore::open(&root).expect("打开 Key 存储");
     let pairing_store = GatewayPairingStore::open(&root).expect("打开配对存储");
     let auth = Arc::new(
         GatewayAuth::from_token(SUPER_ADMIN_TOKEN)

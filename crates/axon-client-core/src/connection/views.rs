@@ -391,7 +391,7 @@ pub fn ws_probe_view(outcome: &super::probe::WsProbeOutcome) -> WsProbeView {
         super::probe::WsProbeOutcome::WrongPort => WsProbeView {
             conclusion: "wrongPort",
             message:
-                "事件流端口不对：该地址上没有 /gateway/v1/ws，后端也没有自报 webSocketPort。请确认后端版本是否支持 /api/v1/system/status，以及 remote.gateway.websocket_bind 是否已配置"
+                "事件流端口不对：该地址上没有 /gateway/v1/ws，后端也没有自报 webSocketPort。请确认网关服务是否已启用单端口连接，以及 remote.gateway.http_bind 是否正确"
                     .to_owned(),
         },
         super::probe::WsProbeOutcome::CredentialRejected { status } => WsProbeView {
@@ -401,7 +401,7 @@ pub fn ws_probe_view(outcome: &super::probe::WsProbeOutcome) -> WsProbeView {
         super::probe::WsProbeOutcome::Unexpected { status } => WsProbeView {
             conclusion: "unreachable",
             message: format!(
-                "事件流端口返回了 HTTP {status}：既不是升级拒绝，也不是 404，无法确认这里是不是 WebSocket 监听。请核对 remote.gateway.websocket_bind 是否为此端口，以及中间层是否改写了响应"
+                "事件流端口返回了 HTTP {status}：既不是升级拒绝，也不是 404，无法确认这里是不是 WebSocket 监听。请核对网关监听地址 remote.gateway.http_bind 是否正确，以及中间层是否改写了响应"
             ),
         },
         super::probe::WsProbeOutcome::CertificateInvalid(reason) => WsProbeView {

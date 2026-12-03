@@ -1,7 +1,7 @@
 //! `axon gateway key`：在服务器上直接管理 Gateway 多 Key。
 //!
 //! 三条子命令围绕同一份存储：`create` 签发、`list` 列出、`revoke` 吊销。存储路径与
-//! 守护进程完全同源（`remote.gateway.auth_keys`，为空时取运行时根下的默认相对路径），
+//! 守护进程完全同源（运行时根下的默认相对路径 `data/gateway/auth-keys.json`），
 //! 因此这里签发的 Key 对正在运行的守护进程立即生效，不需要重启，也不存在第二套读写。
 //!
 //! 明文只在 `create` 的回执里出现一次：存储层只留盐与摘要，本模块也不在任何其它输出里
@@ -202,16 +202,13 @@ fn run_key_revoke(
 
 /// 打开与守护进程同源的 Key 存储。
 ///
-/// 解析口径与 Daemon 逐字一致：配置路径决定 Axon 运行时根，`remote.gateway.auth_keys`
-/// 为空时落在运行时根下的默认相对路径。**不另写一套存储读写**，否则运维在这里签发的
-/// Key 在守护进程里查不到，而两边都自认为成功。
+/// 解析口径与 Daemon 逐字一致：配置路径决定 Axon 运行时根，存储固定落在运行时根下的
+/// 默认相对路径 `data/gateway/auth-keys.json`。**不另写一套存储读写**，否则运维在这里
+/// 签发的 Key 在守护进程里查不到，而两边都自认为成功。
 fn open_store(config_path: Option<&Path>) -> Result<Arc<GatewayKeyStore>, String> {
     let path = resolved_config_path(config_path)?;
-    let loaded =
-        ConfigLoader::load_from_path(&path).map_err(|error| format!("加载配置失败：{error:?}"))?;
     let root = crate::runtime_paths::runtime_axon_root_path(&path)?;
-    GatewayKeyStore::open(&root, &loaded.config.remote.gateway.auth_keys)
-        .map_err(|error| error.to_string())
+    GatewayKeyStore::open(&root).map_err(|error| error.to_string())
 }
 
 /// 把 Key 清单渲染成一张按显示宽度对齐的表格。

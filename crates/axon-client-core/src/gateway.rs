@@ -15,12 +15,8 @@ use axon_config::ConfigLoader;
 use crate::connection::endpoint;
 use crate::transport::{TransportError, active_transport};
 
-/// 网关凭据环境变量名配置键。
-pub use crate::connection::endpoint::KEY_API_TOKEN_ENV;
 /// 网关 HTTP 监听地址配置键。
 pub use crate::connection::endpoint::KEY_HTTP_BIND;
-/// 网关 WebSocket 监听地址配置键。
-pub use crate::connection::endpoint::KEY_WEBSOCKET_BIND;
 /// 把通配绑定地址映射成可连接的探测地址。
 pub use crate::connection::endpoint::probe_target;
 
@@ -50,7 +46,7 @@ pub fn base_url() -> Result<String, String> {
     Ok(endpoint::http_base())
 }
 
-/// 网关 WebSocket 根地址，形如 `ws://127.0.0.1:3144`。
+/// 网关 WebSocket 根地址，形如 `ws://127.0.0.1:3143`。
 ///
 /// # Errors
 ///

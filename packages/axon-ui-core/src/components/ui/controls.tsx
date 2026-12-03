@@ -199,7 +199,10 @@ export const Input = React.forwardRef<HTMLInputElement, InputProps>(function Inp
   );
 });
 
-export type TextareaProps = React.TextareaHTMLAttributes<HTMLTextAreaElement>;
+export interface TextareaProps extends React.TextareaHTMLAttributes<HTMLTextAreaElement> {
+  /** 是否允许用户纵向拖拽调整高度。 */
+  resizable?: boolean;
+}
 
 export interface NumberInputProps {
   /** 当前数值。 */
@@ -338,9 +341,15 @@ export const Checkbox: React.FC<CheckboxProps> = ({
   </label>
 );
 
-export const Textarea: React.FC<TextareaProps> = ({ className = '', ...rest }) => (
+export const Textarea: React.FC<TextareaProps> = ({
+  resizable = false,
+  className = '',
+  ...rest
+}) => (
   <textarea
-    className={`w-full p-2.5 rounded-md bg-surface ${HAIRLINE} text-row leading-relaxed text-text-primary placeholder:text-text-placeholder resize-none outline-none focus:border-focus focus:shadow-[0_0_0_3px_var(--color-focus-soft)] transition-colors duration-100 ${className}`}
+    className={`w-full p-2.5 rounded-md bg-surface ${HAIRLINE} text-row leading-relaxed text-text-primary placeholder:text-text-placeholder ${
+      resizable ? 'resize-y scroll-visible min-h-[60px] max-h-60' : 'resize-none'
+    } outline-none focus:border-focus focus:shadow-[0_0_0_3px_var(--color-focus-soft)] transition-colors duration-100 ${className}`}
     {...rest}
   />
 );

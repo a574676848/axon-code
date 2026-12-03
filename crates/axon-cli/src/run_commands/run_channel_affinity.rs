@@ -143,9 +143,11 @@ pub(crate) fn with_metrics_router<R>(f: impl FnOnce(&mut MetricsRouter) -> R) ->
 }
 
 /// 记录一次渠道请求样本；不持久化 prompt 明文。
+///
+/// 与 `resource-metrics`、`thread-io-metrics` 一致：无开关，始终按日分片落盘
+/// （由内置 Cron 按保留期回收），仅日志行按等级过滤。
 pub(crate) fn record_channel_sample(
     config_path: &Path,
-    persistence_enabled: bool,
     channel_key: String,
     latency_ms: u64,
     success: bool,
@@ -184,7 +186,7 @@ pub(crate) fn record_channel_sample(
         connection_age_ms: None,
         fallback_activated: false,
     };
-    if persistence_enabled && let Err(error) = append_channel_sample(config_path, &sample) {
+    if let Err(error) = append_channel_sample(config_path, &sample) {
         axon_logger::warning(&format!("渠道指标落盘失败：{error}"));
     }
 }
@@ -427,16 +429,12 @@ struct PersistedChannelSample {
 
 pub(crate) fn record_channel_connection_observation(
     config_path: &Path,
-    persistence_enabled: bool,
     channel_key: String,
     connection_reused: Option<bool>,
     connection_age_ms: Option<u64>,
     fallback_activated: bool,
     timestamp_ms: u64,
 ) {
-    if !persistence_enabled {
-        return;
-    }
     let sample = PersistedChannelSample {
         channel_key,
         latency_ms: 0,

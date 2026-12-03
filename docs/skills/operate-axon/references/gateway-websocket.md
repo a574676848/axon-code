@@ -6,10 +6,9 @@
 
 ```text
 ws://<remote.gateway.http_bind>/gateway/v1/ws
-ws://<remote.gateway.websocket_bind>/gateway/v1/ws
 ```
 
-- HTTP 入口 `remote.gateway.http_bind` 直接挂载 `/gateway/v1/ws`，单端口即可接入。当 `remote.gateway.websocket_bind` 为空或与 `http_bind` 同址时只监听该单端口；设为不同地址时同时保留独立兼容端口，客户端按 `GET /api/v1/system/status` 返回的 `webSocketPort` 对齐。
+- HTTP 入口 `remote.gateway.http_bind` 直接挂载 `/gateway/v1/ws`，单端口即可接入。
 - 由 Daemon 提供，随 Daemon 启动；先用 `axon daemon status` 确认 `running` 再连接。
 - 一条连接可并存多路订阅，各自用 `subscribeId` 标识；断开连接即整体释放全部订阅。
 
@@ -22,7 +21,7 @@ ws://<remote.gateway.websocket_bind>/gateway/v1/ws
 | 鉴权通过 | `101` 升级成功，服务端不发送任何欢迎帧，直接等待客户端帧 |
 
 - WS 面**只接受握手头**携带 token；HTTP 面的 `?api_token=` 查询串通道在这里不适用。
-- token 名与取值来源与 HTTP 面一致：`remote.gateway.api_token_env` 指定的环境变量，其次配置相邻 env 文件。
+- token 名与取值来源与 HTTP 面一致：固定读取环境变量 `AXON_GATEWAY_API_TOKEN` 或配置相邻 env 文件中的同名键。
 - 并发连接数达到 Gateway 上限（默认 256）时，握手仍会升级成功，随后立即回 `{"type":"error","error":"gateway_busy"}` 并关闭连接。
 
 ## 报文上限

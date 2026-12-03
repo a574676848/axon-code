@@ -25,7 +25,7 @@ use std::sync::{Arc, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 use gateway_keys_primitives::{
     base64_decode, base64_encode, base64_encode_url, enforce_private_permissions, fingerprint,
-    now_ms, open_append_private, pbkdf2_hmac_sha256, resolve_store_path, write_private_file,
+    now_ms, open_append_private, pbkdf2_hmac_sha256, write_private_file,
 };
 use serde::{Deserialize, Serialize};
 
@@ -239,12 +239,10 @@ pub struct GatewayKeyStore {
 impl GatewayKeyStore {
     /// 打开（必要时视为空库）Key 存储。
     ///
-    /// `runtime_root` 是后端运行时根；`configured_path` 是配置键
-    /// `remote.gateway.auth_keys` 的取值，空串表示走 [`DEFAULT_KEY_STORE_RELATIVE_PATH`]，
-    /// 相对路径一律按运行时根解析。
-    pub fn open(runtime_root: &Path, configured_path: &str) -> Result<Arc<Self>, GatewayKeyError> {
+    /// `runtime_root` 是后端运行时根，存储固定落在其下的 [`DEFAULT_KEY_STORE_RELATIVE_PATH`]。
+    pub fn open(runtime_root: &Path) -> Result<Arc<Self>, GatewayKeyError> {
         let store = Self {
-            path: resolve_store_path(runtime_root, configured_path),
+            path: runtime_root.join(DEFAULT_KEY_STORE_RELATIVE_PATH),
             audit_path: runtime_root.join(AUDIT_LOG_RELATIVE_PATH),
             inner: RwLock::new(KeyStore::empty()),
             last_used_dirty: AtomicBool::new(false),

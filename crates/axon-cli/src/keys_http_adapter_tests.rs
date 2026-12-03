@@ -27,7 +27,7 @@ fn plain_key() -> GatewayIdentity {
 /// 建一个隔离的存储句柄；临时目录随返回值一起存活。
 fn test_store() -> (tempfile::TempDir, Arc<GatewayKeyStore>) {
     let root = tempfile::tempdir().expect("临时运行时根");
-    let store = GatewayKeyStore::open(root.path(), "").expect("打开存储");
+    let store = GatewayKeyStore::open(root.path()).expect("打开存储");
     (root, store)
 }
 

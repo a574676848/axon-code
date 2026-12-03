@@ -117,7 +117,6 @@ pub(super) fn run_with_failover(
                 .or_else(|| result.as_ref().err().and_then(|error| error.token_usage));
             record_channel_sample(
                 &request.config_path,
-                request.balancer.telemetry_persistence_enabled,
                 axon_agent_runtime::channel_metrics_key(&request.routing_key, &provider.name),
                 u64::try_from(started_at.elapsed().as_millis()).unwrap_or(u64::MAX),
                 result.is_ok(),

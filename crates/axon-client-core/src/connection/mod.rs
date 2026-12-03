@@ -597,15 +597,9 @@ fn initial_health(active: Option<&ProfileEntry>, has_session_secret: bool) -> He
     HealthState::idle()
 }
 
-/// 解析本机档案的凭据环境变量名。
-///
-/// 只读一个键，且只在进程启动时读一次：凭据名是配置里的稳定事实。
+/// 本机档案的凭据环境变量名。
 fn resolve_token_env_name() -> String {
-    let Ok(config_path) = ConfigLoader::default_user_config_path() else {
-        return endpoint::FALLBACK_TOKEN_ENV.to_owned();
-    };
-    axon_config::raw_string_value(&config_path, endpoint::KEY_API_TOKEN_ENV)
-        .unwrap_or_else(|| endpoint::FALLBACK_TOKEN_ENV.to_owned())
+    axon_config::DEFAULT_GATEWAY_API_TOKEN_ENV.to_owned()
 }
 
 /// 生效档案是否为远程档案（云端或穿透）。

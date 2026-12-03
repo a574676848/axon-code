@@ -69,6 +69,7 @@ export {
   compactDuration,
   deriveJobs,
   jobElapsedMs,
+  lastRunningTurnIndex,
   mergeCarriedPrompts,
   pendingSteerCount,
   previewCommand,

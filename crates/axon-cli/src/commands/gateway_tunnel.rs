@@ -60,7 +60,7 @@ fn run_status(format: OutputFormat, config_path: Option<&Path>) -> CliRunResult 
     let _ = crate::run_commands::load_run_env_file(&crate::setup_commands::env_path_for_config(
         &resolved_path,
     ));
-    let token = std::env::var(loaded.config.remote.gateway.api_token_env.trim())
+    let token = std::env::var(axon_config::DEFAULT_GATEWAY_API_TOKEN_ENV)
         .ok()
         .map(|s| s.trim().to_owned())
         .filter(|s| !s.is_empty());
@@ -98,7 +98,7 @@ fn offline_snapshot(
             TunnelConnectionState::Disabled
         },
         relay_urls,
-        p2p_enabled: tunnel_cfg.p2p_enabled,
+        p2p_enabled: true,
         ..TunnelHostStatusSnapshot::default()
     };
     if let Ok(Some(kp)) = load_tunnel_identity_if_present(root) {
@@ -203,7 +203,7 @@ mod tests {
         let config_path = dir.join("config.toml");
         std::fs::write(
             &config_path,
-            "[remote.gateway]\nhttp_bind = \"127.0.0.1:19998\"\n[remote.tunnel]\nenabled = true\nrelay_urls = \"wss://relay.example.com/relay/v1/ws\"\np2p_enabled = true\n",
+            "[remote.gateway]\nhttp_bind = \"127.0.0.1:19998\"\n[remote.tunnel]\nenabled = true\nrelay_urls = \"wss://relay.example.com/relay/v1/ws\"\n",
         )
         .expect("写入配置");
 

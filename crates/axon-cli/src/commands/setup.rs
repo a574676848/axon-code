@@ -181,12 +181,7 @@ pub(crate) fn run_setup(
                 Vec::new(),
             );
         }
-        let gateway_token_env = plan_result
-            .candidate_config
-            .remote
-            .gateway
-            .api_token_env
-            .clone();
+        let gateway_token_env = axon_config::DEFAULT_GATEWAY_API_TOKEN_ENV.to_owned();
         if generated_gateway_token.is_none()
             && secret_status(&env_path, &gateway_token_env)
                 != axon_config::setup::SETUP_SECRET_PRESENT

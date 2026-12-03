@@ -29,9 +29,6 @@ fn channel_balancer_key_detail(key: &str) -> Option<&'static str> {
         "channel_balancer.failure_threshold" => Some("单个通道连续失败达到此次数后进入熔断。"),
         "channel_balancer.cooldown_ms" => Some("熔断后暂停尝试该通道的冷却时长，单位为毫秒。"),
         "channel_balancer.affinity_ttl_ms" => Some("同一任务保持通道亲和关系的时长，单位为毫秒。"),
-        "channel_balancer.telemetry_persistence_enabled" => {
-            Some("开启后将渠道性能与缓存遥测追加保存到 data/channel-metrics。")
-        }
         _ => None,
     }
 }
@@ -48,48 +45,22 @@ fn memory_key_detail(key: &str) -> Option<&'static str> {
 
 fn remote_key_detail(key: &str) -> Option<&'static str> {
     match key {
-        "remote.gateway.api_token_env" => Some(
-            "统一 Gateway API token 的环境变量名；只保存变量名，token 原文写入用户级 env 文件。",
-        ),
         "remote.gateway.http_bind" => {
-            Some("HTTP Webhook 监听地址，例如 127.0.0.1:3143 或 0.0.0.0:3143。")
+            Some("本机与局域网服务监听地址，例如 127.0.0.1:3143 或 0.0.0.0:3143。")
         }
-        "remote.gateway.websocket_bind" => {
-            Some("通用 WebSocket 监听地址，例如 127.0.0.1:3144 或 0.0.0.0:3144。")
+        "remote.tunnel.enabled" => {
+            Some("开启后可通过中继加密访问本机服务，无需公网地址或路由器端口转发。")
         }
-        "remote.gateway.auth_keys" => Some(
-            "多 Key 存储文件路径；留空时用运行时根下的 data/gateway/auth-keys.json，文件只保存每把 Key 的盐与哈希。",
-        ),
-        "remote.gateway.legacy_token_enabled" => Some(
-            "是否仍接受全局 token 访问业务路由；关闭后只有签发的 Key 生效，本机连接档案需改用 Key。",
-        ),
-        "remote.gateway.mdns_enabled" => Some(
-            "是否在局域网广播 _axon._tcp.local. mDNS 服务发现；开启后仅公开主机名、端口与协议版本，不包含任何密钥。",
-        ),
-        "remote.tunnel.enabled" => Some(
-            "是否启用零配置内网穿透；开启后 Daemon 将出站连接至中继节点，并在内层继续执行两级网关 Key 鉴权。",
-        ),
         "remote.tunnel.relay_urls" => Some(
-            "逗号分隔的 axon-relay WebSocket 地址列表，例如 wss://relay.example.com/relay/v1/ws。",
+            "中继服务器地址列表，支持每行一个或用逗号分隔，例如 wss://relay.example.com/relay/v1/ws。",
         ),
-        "remote.tunnel.p2p_enabled" => {
-            Some("在建立 Relay 密文隧道后是否并行尝试 UDP P2P 打洞升级，失败自动留在 Relay。")
-        }
-        "remote.tunnel.udp_reflect_addr" => {
-            Some("可选 UDP 反射器地址（host:port），用于 NAT 打洞时收集公网端口映射。")
-        }
-        "remote.push.enabled" => Some(
-            "是否启用移动端后台系统推送，在移动端离线时通过 APNs/FCM/UnifiedPush/Webhook 提醒。",
-        ),
+        "remote.push.enabled" => Some("开启后手机端离开应用时可通过系统通知接收新回复与提问提醒。"),
         "remote.push.relay_url" => Some(
-            "可选无状态 axon-push-relay HTTP 地址，例如 https://push-relay.example.com；UnifiedPush 与 Webhook 可留空直投。",
+            "苹果与安卓系统推送所需的转发服务地址，例如 https://push-relay.example.com；其他推送方式可留空。",
         ),
-        "remote.push.relay_token_env" => Some(
-            "承载 axon-push-relay Bearer 鉴权令牌的环境变量名；留空时不附带中继 Authorization 头。",
-        ),
-        "remote.push.default_privacy_mode" => Some(
-            "推送通知默认隐私模式：redacted（隐藏正文，仅提示可用事件）或 summary（附带简短安全摘要）。",
-        ),
+        "remote.push.default_privacy_mode" => {
+            Some("通知预览内容模式：redacted（隐藏正文，仅提示状态）或 summary（附带简短摘要）。")
+        }
         _ => None,
     }
 }

@@ -2,7 +2,7 @@
 //!
 //! 两条凭据通道：
 //!
-//! - 全局 token（`remote.gateway.api_token_env` 指向的那把）：身份是 [`GatewayIdentity::SuperAdmin`]，
+//! - 全局 token（固定环境变量 `AXON_GATEWAY_API_TOKEN`）：身份是 [`GatewayIdentity::SuperAdmin`]，
 //!   可访问全部业务路由与管理面；
 //! - 由超管签发的 Key：身份是 [`GatewayIdentity::Key`]，可访问全部业务路由，管理面一律 403。
 //!
@@ -81,18 +81,14 @@ pub enum GatewayAuthError {
 
 /// 可热更新的 Gateway 鉴权器。
 ///
-/// 既有构造入口（[`Self::from_env_name`] 与 [`Self::from_token`]）的语义不变：它们拿到的是
-/// 只启用全局 token 的鉴权器，行为与改造前逐字一致。多 Key 由调用方用 [`Self::with_key_store`]
-/// 挂上同一份 [`GatewayKeyStore`]，旧 token 通道的退役开关由 [`Self::with_legacy_token_enabled`]
-/// 控制。
+/// 既有构造入口（[`Self::from_env_name`] 与 [`Self::from_token`]）返回只启用全局 token 的鉴权器；
+/// 多 Key 由调用方用 [`Self::with_key_store`] 挂上同一份 [`GatewayKeyStore`]。
 #[derive(Clone)]
 pub struct GatewayAuth {
     /// 全局 token；只用于常数时间比较，不参与任何格式化输出。
     token: Box<str>,
     /// 多 Key 存储；未配置时该通道整体不启用。
     keys: Option<Arc<GatewayKeyStore>>,
-    /// 旧 token 通道是否启用；关闭后全局 token 不再对业务路由生效。
-    legacy_token_enabled: bool,
 }
 
 impl GatewayAuth {
@@ -122,7 +118,6 @@ impl GatewayAuth {
         Ok(Self {
             token: token.into(),
             keys: None,
-            legacy_token_enabled: true,
         })
     }
 
@@ -133,26 +128,10 @@ impl GatewayAuth {
         self
     }
 
-    /// 设置旧 token 通道是否启用。
-    ///
-    /// 默认 `true`。置为 `false` 时全局 token 不再对业务路由生效，只有 Key 能用；管理面本身
-    /// 只接受超管，因此关闭旧通道等于同时关闭管理面的可达性，这是该开关的既定后果。
-    #[must_use]
-    pub fn with_legacy_token_enabled(mut self, enabled: bool) -> Self {
-        self.legacy_token_enabled = enabled;
-        self
-    }
-
     /// 多 Key 存储句柄；未配置时为 `None`。
     #[must_use]
     pub fn key_store(&self) -> Option<Arc<GatewayKeyStore>> {
         self.keys.clone()
-    }
-
-    /// 旧 token 通道是否启用。
-    #[must_use]
-    pub fn legacy_token_enabled(&self) -> bool {
-        self.legacy_token_enabled
     }
 
     /// 校验完整 Authorization header；不会记录或返回 token 原文。
@@ -193,8 +172,7 @@ impl GatewayAuth {
         if token.is_empty() {
             return None;
         }
-        if self.legacy_token_enabled && constant_time_equal(token.as_bytes(), self.token.as_bytes())
-        {
+        if constant_time_equal(token.as_bytes(), self.token.as_bytes()) {
             return Some(GatewayIdentity::SuperAdmin);
         }
         let keys = self.keys.as_deref()?;
@@ -258,7 +236,6 @@ mod tests {
         let auth = GatewayAuth {
             token: "secret-token".into(),
             keys: None,
-            legacy_token_enabled: true,
         };
         assert!(auth.authorize_header(Some("Bearer secret-token")));
         assert!(!auth.authorize_header(Some("Bearer secret-token-extra")));
@@ -290,19 +267,6 @@ mod tests {
         assert_eq!(auth.identify_request(None, None), None);
         assert!(GatewayIdentity::SuperAdmin.is_super_admin());
         assert_eq!(GatewayIdentity::SuperAdmin.describe(), "superadmin");
-    }
-
-    #[test]
-    fn disabling_legacy_token_retires_the_global_token_channel() {
-        let auth = auth("secret-token").with_legacy_token_enabled(false);
-        assert!(!auth.authorize_header(Some("Bearer secret-token")));
-        assert!(!auth.authorize_request(None, Some("secret-token")));
-        assert_eq!(
-            auth.identify_request(Some("Bearer secret-token"), None),
-            None
-        );
-        assert!(!auth.legacy_token_enabled());
-        assert!(auth.key_store().is_none(), "未挂存储时不应凭空造出一个");
     }
 
     #[test]

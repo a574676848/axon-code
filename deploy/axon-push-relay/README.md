@@ -22,11 +22,10 @@ docker compose -f deploy/axon-push-relay/docker-compose.yml up -d --build
 ## 本机 Daemon 对接
 
 1. 在中继前方配置 HTTPS 反向代理。
-2. 在运行 Axon Daemon 的机器上写入环境变量（例如用户级 env 文件）保存与 `AXON_PUSH_RELAY_TOKEN` 一致的值。
+2. 在运行 Axon Daemon 的机器上写入与 `AXON_PUSH_RELAY_TOKEN` 一致的值（用户级 `.env` 中的 `AXON_PUSH_RELAY_TOKEN`，或桌面端「设置 > 远控 > 推送转发地址 > 配置转发密钥」）。
 3. 执行配置命令启用推送并指向中继地址：
 
 ```bash
 axon config set remote.push.enabled true
 axon config set remote.push.relay_url https://push.example.com
-axon config set remote.push.relay_token_env AXON_PUSH_RELAY_TOKEN
 ```

@@ -84,7 +84,7 @@ axon models --provider openai --format json
 
 失败属于连接或上游链路问题（连接超时、没等到响应头、上游流无法继续转发）且本轮还没产出任何模型输出时，渠道切换不会重放已落地的副作用：Runtime 保存失败 turn 的起始历史与本轮已完成的工具事实，下一渠道从同一位置续跑，因此即使本轮已经写过文件也允许换渠道。
 
-渠道性能遥测默认只保存在进程内。开启 `channel_balancer.telemetry_persistence_enabled` 后，样本会按 UTC 日期追加到 `~/.axon/data/channel-metrics/samples-YYYY-MM-DD.jsonl` 分片；可使用 `axon debug channel-metrics` 按时间、模型和 Provider 查询。内置 Cron 会按会话保留窗口清理过期分片。
+渠道性能遥测无独立开关（与 `resource-metrics`、`thread-io-metrics`、`prompt-cache-metrics` 同口径）：样本始终按 UTC 日期追加到 `~/.axon/data/channel-metrics/samples-YYYY-MM-DD.jsonl` 分片，可使用 `axon debug channel-metrics` 按时间、模型和 Provider 查询；常规样本日志输出由 `agent.log_level` 控制（`debug` / `trace` 输出样本日志，落盘失败记为告警），内置 Cron 会按会话保留窗口自动清理过期分片。
 
 ```bash
 axon debug channel-metrics [--since-hours <HOURS>] [--model <MODEL>] [--provider <PROVIDER>] [--limit <COUNT>]

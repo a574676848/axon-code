@@ -6,8 +6,7 @@ use crate::{
     DEFAULT_AFFINITY_TTL_MS, DEFAULT_AGENT_AUTO_COMPACTION_THRESHOLD, DEFAULT_AGENT_LOG_LEVEL,
     DEFAULT_AGENT_MAX_SUBAGENT_ACTIVE_TURNS, DEFAULT_AGENT_MAX_SUBAGENT_THREADS,
     DEFAULT_AGENT_REASONING_EFFORT, DEFAULT_BREAKER_COOLDOWN_MS, DEFAULT_BREAKER_FAILURE_THRESHOLD,
-    DEFAULT_CHANNEL_METRICS_PERSISTENCE_ENABLED, DEFAULT_GATEWAY_API_TOKEN_ENV,
-    DEFAULT_GATEWAY_HTTP_BIND, DEFAULT_GATEWAY_WEBSOCKET_BIND,
+    DEFAULT_GATEWAY_HTTP_BIND,
 };
 
 /// Agent 配置。
@@ -59,7 +58,7 @@ pub struct SkillsConfig {
 
 /// 远控配置。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct RemoteConfig {
     /// 统一 Gateway 配置；远控目标态始终启用。
     pub gateway: RemoteGatewayConfig,
@@ -74,14 +73,12 @@ pub const DEFAULT_REMOTE_PUSH_PRIVACY_MODE: &str = "redacted";
 
 /// 移动端系统推送配置（`[remote.push]`）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct RemotePushConfig {
     /// 是否启用后台异步系统推送。
     pub enabled: bool,
     /// 可选无状态 `axon-push-relay` HTTP 地址（APNs/FCM 转发用）。
     pub relay_url: String,
-    /// 承载 `axon-push-relay` Bearer 鉴权令牌的环境变量名。
-    pub relay_token_env: String,
     /// 默认通知文案隐私模式：`redacted` 或 `summary`。
     pub default_privacy_mode: String,
 }
@@ -91,64 +88,33 @@ impl Default for RemotePushConfig {
         Self {
             enabled: false,
             relay_url: String::new(),
-            relay_token_env: String::new(),
             default_privacy_mode: DEFAULT_REMOTE_PUSH_PRIVACY_MODE.to_owned(),
         }
     }
 }
 
 /// 零配置内网穿透配置（`[remote.tunnel]`）。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
 pub struct RemoteTunnelConfig {
     /// 是否启用 Daemon 侧内网穿透适配器。
     pub enabled: bool,
-    /// 逗号分隔的 `axon-relay` WebSocket 地址列表。
+    /// 逗号或换行分隔的 `axon-relay` WebSocket 地址列表。
     pub relay_urls: String,
-    /// 是否在建立中继会话后并行尝试 UDP P2P 打洞直连升级。
-    pub p2p_enabled: bool,
-    /// 可选轻量 UDP 反射器地址（例如 `relay.example.com:3478`），辅助采集 `srflx` 候选。
-    pub udp_reflect_addr: String,
-}
-
-impl Default for RemoteTunnelConfig {
-    fn default() -> Self {
-        Self {
-            enabled: false,
-            relay_urls: String::new(),
-            p2p_enabled: true,
-            udp_reflect_addr: String::new(),
-        }
-    }
 }
 
 /// 统一 Gateway 配置。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct RemoteGatewayConfig {
-    /// API token 对应的环境变量名；token 原文只存在于用户级 env 文件。
-    pub api_token_env: String,
-    /// HTTP Webhook 监听地址。
+    /// HTTP 与 WebSocket 共用监听地址。
     pub http_bind: String,
-    /// 通用 WebSocket 监听地址。
-    pub websocket_bind: String,
-    /// 多 Key 存储文件路径；空串表示运行时根下 `data/gateway/auth-keys.json`。
-    pub auth_keys: String,
-    /// 是否保留启动时那把全局 token 的旧通道。
-    pub legacy_token_enabled: bool,
-    /// 是否在局域网广播 mDNS 服务发现（`_axon._tcp.local.`）。
-    pub mdns_enabled: bool,
 }
 
 impl Default for RemoteGatewayConfig {
     fn default() -> Self {
         Self {
-            api_token_env: DEFAULT_GATEWAY_API_TOKEN_ENV.to_owned(),
             http_bind: DEFAULT_GATEWAY_HTTP_BIND.to_owned(),
-            websocket_bind: DEFAULT_GATEWAY_WEBSOCKET_BIND.to_owned(),
-            auth_keys: String::new(),
-            legacy_token_enabled: true,
-            mdns_enabled: false,
         }
     }
 }
@@ -188,7 +154,7 @@ pub struct MemoryConfig {
 
 /// 渠道负载均衡配置。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct ChannelBalancerConfig {
     /// 连续失败几次熔断。
     pub failure_threshold: u32,
@@ -196,8 +162,6 @@ pub struct ChannelBalancerConfig {
     pub cooldown_ms: u64,
     /// 内存亲和 TTL。
     pub affinity_ttl_ms: u64,
-    /// 是否将渠道遥测样本持久化到运行态 data 目录。
-    pub telemetry_persistence_enabled: bool,
 }
 
 impl Default for ChannelBalancerConfig {
@@ -206,7 +170,6 @@ impl Default for ChannelBalancerConfig {
             failure_threshold: DEFAULT_BREAKER_FAILURE_THRESHOLD,
             cooldown_ms: DEFAULT_BREAKER_COOLDOWN_MS,
             affinity_ttl_ms: DEFAULT_AFFINITY_TTL_MS,
-            telemetry_persistence_enabled: DEFAULT_CHANNEL_METRICS_PERSISTENCE_ENABLED,
         }
     }
 }

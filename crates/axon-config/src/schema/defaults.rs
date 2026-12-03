@@ -97,9 +97,7 @@ pub fn default_base_url_for_protocol(protocol: &str) -> Option<&'static str> {
 }
 /// 统一 Gateway API token 默认环境变量名。
 pub const DEFAULT_GATEWAY_API_TOKEN_ENV: &str = "AXON_GATEWAY_API_TOKEN";
-/// Gateway HTTP Webhook 默认监听地址。
+/// 移动端推送中继 Bearer 鉴权令牌默认环境变量名。
+pub const DEFAULT_PUSH_RELAY_TOKEN_ENV: &str = "AXON_PUSH_RELAY_TOKEN";
+/// Gateway HTTP 与 WebSocket 共用默认监听地址。
 pub const DEFAULT_GATEWAY_HTTP_BIND: &str = "127.0.0.1:3143";
-/// Gateway WebSocket 默认监听地址。
-pub const DEFAULT_GATEWAY_WEBSOCKET_BIND: &str = "127.0.0.1:3144";
-/// 默认不持久化渠道遥测样本。
-pub const DEFAULT_CHANNEL_METRICS_PERSISTENCE_ENABLED: bool = false;

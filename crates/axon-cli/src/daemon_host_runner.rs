@@ -152,17 +152,13 @@ fn try_run_daemon_host(
             axon_root.clone(),
         );
     // 多 Key 存储与鉴权层、管理面适配器共享同一个句柄：签发与吊销因此对下一次鉴权立即生效。
-    let key_store = open_gateway_key_store(&axon_root, &gateway_config.auth_keys);
-    let gateway_auth = axon_config::provider_credential(&gateway_config.api_token_env)
-        .or_else(|| std::env::var(&gateway_config.api_token_env).ok())
+    let key_store = open_gateway_key_store(&axon_root);
+    let gateway_auth = axon_config::provider_credential(axon_config::DEFAULT_GATEWAY_API_TOKEN_ENV)
+        .or_else(|| std::env::var(axon_config::DEFAULT_GATEWAY_API_TOKEN_ENV).ok())
         .and_then(|token| GatewayAuth::from_token(&token).ok())
-        .map(|auth| {
-            // 旧 token 通道默认保留：本地档案的凭据就是这把 token，自动退役会让人立刻 401。
-            let auth = auth.with_legacy_token_enabled(gateway_config.legacy_token_enabled);
-            match key_store.as_ref() {
-                Some(store) => auth.with_key_store(Arc::clone(store)),
-                None => auth,
-            }
+        .map(|auth| match key_store.as_ref() {
+            Some(store) => auth.with_key_store(Arc::clone(store)),
+            None => auth,
         })
         .map(Arc::new);
     ensure_system_crons(command)?;
@@ -310,6 +306,10 @@ fn try_run_daemon_host(
             runtime_root.clone(),
             Arc::clone(&stop_requested),
             Duration::from_millis(SERVICE_STOP_WAKEUP_POLL_MS),
+            // 停机预算：观察循环置位后再起一次性看门线程，到点强制退出。
+            Some(Duration::from_millis(
+                crate::daemon_commands::daemon_stop_request::DAEMON_DRAIN_BUDGET_MS,
+            )),
         );
         crate::daemon_host_runner_voice::start_gateway_shutdown_watcher(
             &endpoint,
@@ -428,14 +428,13 @@ fn daemon_runtime_root(command: &DaemonRunCommand) -> PathBuf {
 ///
 /// 因此这里选**局部降级**，但绝不静默：WARNING 一行写清原因与后果，运维能立刻看到
 /// 「多 Key 不可用、管理面同时不可用」。已签发的 Key 在本次启动里一律校验不通过，
-/// 只有旧 token 通道（`remote.gateway.legacy_token_enabled`）继续生效。
+/// 只有全局管理员 token 通道继续生效。
 ///
 /// # Arguments
 ///
-/// * `root` - Axon 运行时根；`configured_path` 为空时存储落在其下的默认相对路径。
-/// * `configured_path` - `remote.gateway.auth_keys` 的取值。
-fn open_gateway_key_store(root: &Path, configured_path: &str) -> Option<Arc<GatewayKeyStore>> {
-    match GatewayKeyStore::open(root, configured_path) {
+/// * `root` - Axon 运行时根；固定落在其下的默认相对路径 `data/gateway/auth-keys.json`。
+fn open_gateway_key_store(root: &Path) -> Option<Arc<GatewayKeyStore>> {
+    match GatewayKeyStore::open(root) {
         Ok(store) => Some(store),
         Err(error) => {
             axon_logger::warning(&format!(

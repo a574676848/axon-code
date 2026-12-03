@@ -141,6 +141,13 @@ impl MdnsGatewayAdapter {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
+    fn is_non_routable_bind(&self) -> bool {
+        self.multicast_mode
+            && (self.advertisement.advertise_ip.is_unspecified()
+                || self.advertisement.advertise_ip.is_loopback()
+                || self.advertisement.advertise_ip.is_multicast())
+    }
+
     /// 严格启动并在绑定或加入多播失败时直接返回错误（供测试与诊断调用）。
     ///
     /// # Errors
@@ -156,11 +163,7 @@ impl MdnsGatewayAdapter {
                 .bound_addr()
                 .ok_or_else(|| "mDNS 广播器已处于启动状态".to_owned());
         }
-        if self.multicast_mode
-            && (self.advertisement.advertise_ip.is_unspecified()
-                || self.advertisement.advertise_ip.is_loopback()
-                || self.advertisement.advertise_ip.is_multicast())
-        {
+        if self.is_non_routable_bind() {
             return Err(
                 "HTTP 未绑定可路由的局域网 IPv4 地址（仅绑定回环或当前离线），跳过 mDNS 局域网广播"
                     .to_owned(),
@@ -209,6 +212,10 @@ impl GatewayAdapter for MdnsGatewayAdapter {
     }
 
     fn start(&self, _context: GatewayContext) -> Result<(), String> {
+        if self.is_non_routable_bind() {
+            axon_logger::debug("HTTP 仅监听回环或未就绪地址，跳过 mDNS 局域网广播");
+            return Ok(());
+        }
         if let Err(error) = self.try_start_strict() {
             axon_logger::warning(&format!(
                 "mDNS 局域网广播启动失败，已降级停用（不影响 Daemon 启动）: {error}"

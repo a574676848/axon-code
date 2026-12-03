@@ -67,7 +67,7 @@ description: 已安装 Axon 的运行时操作手册。用于配置和模型、A
 - 网关凭据、内网穿透与推送：`axon gateway key list` 只读；`axon gateway key create --label <名>` 签发一把普通 Key，明文只在这次回执里出现一次；`axon gateway key revoke <id>` 吊销；`axon gateway pair [--label <LABEL>] [--ttl-secs <TTL_SECS>] [--endpoint <ENDPOINTS>] [--relay <RELAYS>] [--host-name <HOST_NAME>] [--format text|json]` 生成限时（30..=900 秒，默认 300 秒）一次性扫码配对二维码（开启 `remote.tunnel.enabled` 或传 `--relay` 时自动内嵌宿主公钥指纹与中继地址）；`axon gateway tunnel status [--format text|json]` 查看内网穿透配置与实时连接状态；`axon gateway push devices [--format text|json]` 查看已登记的移动端推送设备脱敏摘要。配对与 Key 均以加盐哈希存盘，与 Daemon 鉴权同一份数据，不需要重启即可生效。全局 token 仍是超管凭据，`/api/v1/keys` 与 `/api/v1/keys/pair` 管理面只接受超管且只认 `Authorization` 头。
 - 图片、服务、打包和升级：图片生成或编辑由已加载 Skill 完成，可能产生费用；`axon serve` 会监听本地端口；`axon package` 生成发布包；`axon upgrade --apply|--rollback` 改变后续 Axon 会话使用的版本。执行前都要确认目标与副作用。
 - HTTP 接口：Gateway 面随 Daemon 常驻（`remote.gateway.http_bind`），`axon serve` 是独立的前台 headless server。路由全表、报文体与错误码见 [references/gateway-http.md](references/gateway-http.md)。
-- WebSocket 接口：HTTP 入口 `remote.gateway.http_bind` 同口挂载 `ws://<remote.gateway.http_bind>/gateway/v1/ws`，亦兼容独立的 `remote.gateway.websocket_bind`，一条连接可并存多路订阅。帧协议与排障口径见 [references/gateway-websocket.md](references/gateway-websocket.md)。
+- WebSocket 接口：HTTP 入口 `remote.gateway.http_bind` 同口挂载 `ws://<remote.gateway.http_bind>/gateway/v1/ws`，一条连接可并存多路订阅。帧协议与排障口径见 [references/gateway-websocket.md](references/gateway-websocket.md)。
 - 单个接口排障：两个面各有一个调用脚本（`scripts/gateway-http.ps1`、`scripts/gateway-ws.ps1`），可只调一个接口并打印原始回执。
 - 桌面工作台：`axon desktop` 经稳定 launcher 启动窗口；`axon-desktop.exe --self-check` 输出单行 JSON 自检，`--serve <端口>` 起本地调试桥。入口、消费的网关面、状态文件与可调用命令族见 [references/desktop-app.md](references/desktop-app.md)。
 

@@ -33,7 +33,7 @@
 | `POST /api/v1/sessions/<sessionId>/jobs/<jobId>/stop` | 停止该会话的后台作业 |
 | `POST /api/v1/sessions/<sessionId>/subagents/<agent>/messages` | 给该会话的子代理追加消息 |
 | `GET /api/v1/sessions/<sessionId>/interactions`、`/jobs`（`?settled=<id,id>` 取收口事实）、`/jobs/<jobId>/output`、`/subagents` | 会话详情、作业名册与收口事实、作业输出增量 |
-| `ws://<remote.gateway.websocket_bind>/gateway/v1/ws` | 会话事件流，按 `subscribeId` 并存多路订阅 |
+| `ws://<remote.gateway.http_bind>/gateway/v1/ws` | 会话事件流，按 `subscribeId` 并存多路订阅 |
 | `GET /api/v1/crons` 系列 | Cron 管理与运行历史 |
 | `GET /api/v1/observability/*` | 指标与审计看板（设置 › 用量统计，按概览、实时、活动、诊断、请求日志分页签） |
 | `GET/POST /api/v1/observability/pricing/*` | 用量看板的成本口径与费率规则（设置 › 模型定价，含每日自动同步开关） |

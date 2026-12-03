@@ -113,16 +113,12 @@ fn config_key_registry_exposes_editability() {
         "channel_balancer.affinity_ttl_ms",
         "memory.embedding.enabled",
         "memory.embedding.model",
-        "remote.gateway.api_token_env",
         "remote.gateway.http_bind",
-        "remote.gateway.websocket_bind",
-        "remote.gateway.auth_keys",
-        "remote.gateway.legacy_token_enabled",
-        "remote.gateway.mdns_enabled",
         "remote.tunnel.enabled",
         "remote.tunnel.relay_urls",
-        "remote.tunnel.p2p_enabled",
-        "remote.tunnel.udp_reflect_addr",
+        "remote.push.enabled",
+        "remote.push.relay_url",
+        "remote.push.default_privacy_mode",
     ];
 
     for key in editable_keys {
@@ -275,14 +271,9 @@ fn removed_runtime_config_keys_are_not_user_editable() {
 fn gateway_listener_addresses_roundtrip_and_validate() {
     let mut config = AxonConfig::default();
     set_config_value(&mut config, "remote.gateway.http_bind", "0.0.0.0:3143").unwrap();
-    set_config_value(&mut config, "remote.gateway.websocket_bind", "[::]:3144").unwrap();
     assert_eq!(
         get_config_value(&config, "remote.gateway.http_bind"),
         Some(ConfigValue::String("0.0.0.0:3143".to_owned()))
-    );
-    assert_eq!(
-        get_config_value(&config, "remote.gateway.websocket_bind"),
-        Some(ConfigValue::String("[::]:3144".to_owned()))
     );
     assert!(config.validate().is_ok());
 }
@@ -388,19 +379,62 @@ concurrency = 8
 }
 
 #[test]
-fn gateway_keys_policy_roundtrips_and_validates() {
+fn removed_channel_balancer_and_remote_keys_are_rejected_in_toml_and_registry() {
+    let invalid_cases = [
+        (
+            "channel_balancer.telemetry_persistence_enabled",
+            "[channel_balancer]\ntelemetry_persistence_enabled = true\n",
+        ),
+        (
+            "remote.gateway.api_token_env",
+            "[remote.gateway]\napi_token_env = \"CUSTOM_TOKEN\"\n",
+        ),
+        (
+            "remote.gateway.websocket_bind",
+            "[remote.gateway]\nwebsocket_bind = \"0.0.0.0:3144\"\n",
+        ),
+        (
+            "remote.gateway.auth_keys",
+            "[remote.gateway]\nauth_keys = \"custom-keys.json\"\n",
+        ),
+        (
+            "remote.gateway.legacy_token_enabled",
+            "[remote.gateway]\nlegacy_token_enabled = false\n",
+        ),
+        (
+            "remote.gateway.mdns_enabled",
+            "[remote.gateway]\nmdns_enabled = true\n",
+        ),
+        (
+            "remote.tunnel.p2p_enabled",
+            "[remote.tunnel]\np2p_enabled = false\n",
+        ),
+        (
+            "remote.tunnel.udp_reflect_addr",
+            "[remote.tunnel]\nudp_reflect_addr = \"relay.example.com:3478\"\n",
+        ),
+        (
+            "remote.push.relay_token_env",
+            "[remote.push]\nrelay_token_env = \"CUSTOM_PUSH_TOKEN\"\n",
+        ),
+    ];
+
     let mut config = AxonConfig::default();
-
-    assert!(config.remote.gateway.auth_keys.is_empty());
-    assert!(config.remote.gateway.legacy_token_enabled);
-
-    set_config_value(&mut config, "remote.gateway.legacy_token_enabled", "false").unwrap();
-    assert!(!config.remote.gateway.legacy_token_enabled);
-    assert_eq!(
-        get_config_value(&config, "remote.gateway.legacy_token_enabled"),
-        Some(ConfigValue::Bool(false))
-    );
-    assert!(config.validate().is_ok());
+    for (removed, toml_snippet) in invalid_cases {
+        assert!(
+            toml::from_str::<AxonConfig>(toml_snippet).is_err(),
+            "{removed} 在严格模式下应被 TOML 反序列化拒绝"
+        );
+        assert_eq!(
+            get_config_value(&config, removed),
+            None,
+            "{removed} 应已从配置读取表移除"
+        );
+        assert!(
+            set_config_value(&mut config, removed, "test").is_err(),
+            "{removed} 应拒绝写入"
+        );
+    }
 }
 
 #[test]
@@ -461,12 +495,6 @@ fn remote_push_config_roundtrips_and_validates() {
         "https://push-relay.example.com",
     )
     .unwrap();
-    set_config_value(
-        &mut config,
-        "remote.push.relay_token_env",
-        "AXON_PUSH_TOKEN",
-    )
-    .unwrap();
     set_config_value(&mut config, "remote.push.default_privacy_mode", "summary").unwrap();
 
     assert_eq!(
@@ -486,7 +514,6 @@ fn remote_push_config_roundtrips_and_validates() {
 
     assert!(set_config_value(&mut config, "remote.push.default_privacy_mode", "full").is_err());
     assert!(set_config_value(&mut config, "remote.push.relay_url", "ftp://invalid").is_err());
-    assert!(set_config_value(&mut config, "remote.push.relay_token_env", "bad-env!").is_err());
 }
 
 fn assert_target_config_keys_removed(specs: &[super::ConfigKeySpec]) {

@@ -40,7 +40,7 @@ function Resolve-EndpointBaseUrl([string]$Surface, [string]$BaseUrl) {
     switch ($Surface) {
         'serve' { return 'http://127.0.0.1:3000' }
         'websocket' {
-            $parts = Convert-BindToHostPort (Get-AxonConfigValue 'remote.gateway.websocket_bind')
+            $parts = Convert-BindToHostPort (Get-AxonConfigValue 'remote.gateway.http_bind')
             if (-not $parts) { return '' }
             return ("ws://{0}:{1}" -f $parts[0], $parts[1])
         }
@@ -59,8 +59,7 @@ function Resolve-EndpointToken([string]$Token, [string]$TokenFile) {
         if (-not (Test-Path -LiteralPath $TokenFile -PathType Leaf)) { return '' }
         return ([IO.File]::ReadAllText($TokenFile)).Trim()
     }
-    $env_name = Get-AxonConfigValue 'remote.gateway.api_token_env'
-    if (-not $env_name) { return '' }
+    $env_name = 'AXON_GATEWAY_API_TOKEN'
     $value = [Environment]::GetEnvironmentVariable($env_name)
     if ($value) { return $value.Trim() }
     $env_file = Get-AxonEnvFilePath

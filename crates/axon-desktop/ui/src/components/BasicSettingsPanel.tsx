@@ -105,7 +105,7 @@ const SECTIONS: SectionSpec[] = [
   {
     id: 'balancer',
     label: '负载均衡',
-    description: '通道熔断、亲和时长与遥测留存',
+    description: '通道熔断与亲和时长',
     footer: '每一项改动即时写入 config.toml',
     icon: GaugeIcon,
     prefixes: ['channel_balancer.'],
@@ -113,7 +113,7 @@ const SECTIONS: SectionSpec[] = [
   {
     id: 'remote',
     label: '远控',
-    description: '网关监听地址与访问凭据',
+    description: '服务监听、外网穿透与移动端推送',
     footer: '每一项改动即时写入 config.toml',
     icon: PulseIcon,
     prefixes: ['remote.'],

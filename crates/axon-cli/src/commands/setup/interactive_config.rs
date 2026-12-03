@@ -554,26 +554,19 @@ mod tests {
     fn normalize_boolean_config_selection_returns_canonical_values() {
         let spec = config_key_specs()
             .iter()
-            .find(|spec| spec.key == "channel_balancer.telemetry_persistence_enabled")
-            .expect("遥测持久化开关配置应存在");
+            .find(|spec| spec.key == "memory.embedding.enabled")
+            .expect("向量检索开关配置应存在");
         let options = config_input_options(spec);
+        let detail = key_detail(spec.key).unwrap_or_default();
+        let true_choice = format!("[1] true：{detail}");
+        let false_choice = format!("[2] false：{detail}");
 
         assert_eq!(
-            normalize_config_input(
-                spec,
-                "false",
-                &options,
-                "[1] true：开启后将渠道性能与缓存遥测追加保存到 data/channel-metrics。"
-            ),
+            normalize_config_input(spec, "false", &options, &true_choice),
             "true"
         );
         assert_eq!(
-            normalize_config_input(
-                spec,
-                "true",
-                &options,
-                "[2] false：开启后将渠道性能与缓存遥测追加保存到 data/channel-metrics。"
-            ),
+            normalize_config_input(spec, "true", &options, &false_choice),
             "false"
         );
         assert_eq!(normalize_config_input(spec, "false", &options, "1"), "true");
@@ -588,7 +581,7 @@ mod tests {
                 spec,
                 "false",
                 &options,
-                "configValue 'channel_balancer.telemetry_persistence_enabled'"
+                "configValue 'memory.embedding.enabled'"
             ),
             "false"
         );

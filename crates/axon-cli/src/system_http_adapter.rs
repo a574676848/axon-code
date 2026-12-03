@@ -136,25 +136,12 @@ impl SystemHttpAdapter {
         })
     }
 
-    /// 读网关两个协议面的监听端口。
-    ///
-    /// 只读配置里的两个 bind 键，不做全量校验：这是给客户端做地址校正用的运行态
-    /// 事实，读不到就如实给 null，不猜默认端口。
+    /// 读网关单端口监听地址；HTTP 与 `/gateway/v1/ws` 共用同一端口。
     fn gateway_ports(&self) -> (Option<u16>, Option<u16>) {
-        let values = axon_config::raw_string_values(
-            &self.config_path,
-            &["remote.gateway.http_bind", "remote.gateway.websocket_bind"],
-        );
-        let http_port = values
-            .first()
-            .and_then(Clone::clone)
-            .and_then(|bind| bind_port(&bind));
-        let web_socket_port = values
-            .get(1)
-            .and_then(Clone::clone)
-            .and_then(|bind| bind_port(&bind))
-            .or(http_port);
-        (http_port, web_socket_port)
+        let http_port =
+            axon_config::raw_string_value(&self.config_path, "remote.gateway.http_bind")
+                .and_then(|bind| bind_port(&bind));
+        (http_port, http_port)
     }
 
     /// 守护进程租约读数。
@@ -224,10 +211,9 @@ impl SystemHttpAdapter {
     ///
     /// 只报配置与装配能证明的事实：
     ///
-    /// - HTTP 与 WebSocket 两路由 `remote.gateway.http_bind` 与
-    ///   `remote.gateway.websocket_bind` 驱动，在守护进程装配阶段一并注册并启动；
-    ///   本路由能应答即证明 HTTP 这一路已就绪，而 `GatewayKernel::start` 任一路
-    ///   失败都会让守护进程起不来，因此 WebSocket 这一路同样成立。
+    /// - HTTP 与 WebSocket 两路同口挂载在 `remote.gateway.http_bind`，在守护进程装配阶段
+    ///   一并注册并启动；本路由能应答即证明 HTTP 这一路已就绪，而 `GatewayKernel::start`
+    ///   任一路失败都会让守护进程起不来，因此 WebSocket 这一路同样成立。
     /// - 适配器清单只列本机真实装配的网关入口，不再含外部渠道适配器。
     ///
     /// 配置文件读不出来（解析或校验失败）时没有任何可靠来源判断适配器状态，

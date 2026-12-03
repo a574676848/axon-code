@@ -121,27 +121,25 @@ Axon 使用以下用户级目录布局：
 | `channel_balancer.failure_threshold` | 无符号整数 | `>= 1` | `3` |
 | `channel_balancer.cooldown_ms` | 无符号整数 | `>= 1`，单位毫秒 | `30000` |
 | `channel_balancer.affinity_ttl_ms` | 无符号整数 | `>= 1`，单位毫秒 | `300000` |
-| `channel_balancer.telemetry_persistence_enabled` | 布尔值 | `true`、`false` | `false` |
+
+渠道性能与连接遥测无独立开关，始终按 UTC 日期分片写入运行态 `data/channel-metrics/` 并由内置 Cron 自动清理，常规日志行输出由 `agent.log_level` 控制。
 
 ### 桌面通信网关
 
 | 配置项 | 类型 | 可选值/范围 | 默认值 |
 | --- | --- | --- | --- |
-| `remote.gateway.api_token_env` | 字符串 | 仅含字母、数字、下划线的非空名称 | `"AXON_GATEWAY_API_TOKEN"` |
-| `remote.gateway.http_bind` | 字符串 | 有效的 IP:端口地址（同时挂载 `/gateway/v1/ws`） | `"127.0.0.1:3143"` |
-| `remote.gateway.websocket_bind` | 字符串 | 有效的 IP:端口地址，或留空；为空或与 `http_bind` 相同时复用 HTTP 单端口，不再另起监听 | `"127.0.0.1:3144"` |
-| `remote.gateway.auth_keys` | 字符串 | 多 Key 存储文件路径；空串表示后端运行时根下 `data/gateway/auth-keys.json` | `""` |
-| `remote.gateway.legacy_token_enabled` | 布尔值 | `true`、`false`；关闭后全局 token 不再对业务路由生效，只有签发的 Key 生效 | `true` |
-| `remote.gateway.mdns_enabled` | 布尔值 | `true`、`false`；是否在局域网广播 `_axon._tcp.local.` 服务发现 | `false` |
+| `remote.gateway.http_bind` | 字符串 | 有效的 IP:端口地址（同时挂载 `/gateway/v1/ws` 与全部网关 HTTP 接口） | `"127.0.0.1:3143"` |
+
+网关超管凭据环境变量固定为 `AXON_GATEWAY_API_TOKEN`（存放在配置相邻的 `.env`），多 Key 哈希文件固定落在运行目录下的 `data/gateway/auth-keys.json`。
 
 ### 零配置内网穿透
 
 | 配置项 | 类型 | 可选值/范围 | 默认值 |
 | --- | --- | --- | --- |
 | `remote.tunnel.enabled` | 布尔值 | `true`、`false`；启用后 Daemon 主动向中继上线并受理加密穿透流量 | `false` |
-| `remote.tunnel.relay_urls` | 字符串 | 一个或多个 `axon-relay` WebSocket 地址（`ws://` 或 `wss://`，多个以逗号分隔） | `""` |
-| `remote.tunnel.p2p_enabled` | 布尔值 | `true`、`false`；是否在 Noise 握手后并行探测 UDP P2P 直连升级 | `true` |
-| `remote.tunnel.udp_reflect_addr` | 字符串 | 可选 UDP 反射器 `host:port`（用于探测公网反射地址，留空关闭） | `""` |
+| `remote.tunnel.relay_urls` | 字符串 | 一个或多个 `axon-relay` 地址（`ws://` 或 `wss://`，支持逗号、换行或分号分隔） | `""` |
+
+穿透握手后默认自动并行探测 UDP P2P 直连升级，失败时无感保留中继隧道。
 
 ### 移动端离线系统推送
 
@@ -149,19 +147,20 @@ Axon 使用以下用户级目录布局：
 | --- | --- | --- | --- |
 | `remote.push.enabled` | 布尔值 | `true`、`false`；开启后移动端无活跃订阅时触发后台离线系统推送 | `false` |
 | `remote.push.relay_url` | 字符串 | 可选无状态 `axon-push-relay` HTTP/HTTPS 地址（APNs 与 FCM 转发使用；UnifiedPush 与 Webhook 可留空直投） | `""` |
-| `remote.push.relay_token_env` | 字符串 | 可选承载推送中继 Bearer 鉴权令牌的环境变量名（字母、数字、下划线） | `""` |
-| `remote.push.default_privacy_mode` | 字符串 | `redacted`（默认，仅提示事件状态，隐藏具体正文）或 `summary`（简短摘要） | `"redacted"` |
+| `remote.push.default_privacy_mode` | 字符串 | `redacted`（默认，隐藏正文，仅提示可用事件）或 `summary`（简短摘要） | `"redacted"` |
 
-Gateway 默认仅监听本机地址；对外提供服务时把 `http_bind`（必要时含 `websocket_bind`）改到需要的网卡并放行端口，推荐令 `websocket_bind` 留空或与 `http_bind` 同址以走单端口接入。开启 `mdns_enabled` 后仅公开主机名、端口与协议版本，不包含任何密钥或令牌。
+推送中继 Bearer 鉴权令牌固定从 `AXON_PUSH_RELAY_TOKEN` 读取（桌面端可在推送转发地址旁直接点击「配置转发密钥」写入 `.env`）。
+
+Gateway 默认仅监听本机回环地址；对外提供服务时将 `remote.gateway.http_bind` 改到目标网卡（例如 `0.0.0.0:3143`）并放行端口，同 port 同时提供 HTTP 与 `/gateway/v1/ws` 接入，且自动按绑定网卡启用 `_axon._tcp.local.` mDNS 局域网发现（仅公开主机名、端口与协议版本，不包含任何密钥或令牌；回环地址会自动跳过广播）。
 
 #### 网关凭据分两级
 
-`remote.gateway.api_token_env` 指向的那把全局 token 是**超管凭据**：它既能访问全部业务路由，也能访问 `/api/v1/keys` 管理面。由超管签发出来的每把 Key 只能访问业务路由，调管理面一律 403。两级判定由鉴权层返回身份而不是布尔值，路由据此分级。
+`AXON_GATEWAY_API_TOKEN` 是**超管凭据**：它既能访问全部业务路由，也能访问 `/api/v1/keys` 管理面。由超管签发出来的每把 Key 只能访问业务路由，调管理面一律 403。两级判定由鉴权层返回身份而不是布尔值，路由据此分级。
 
-- 全局 token 只存在配置相邻的 `.env` 里，绝不落进客户端档案或系统凭据库副本；它一旦泄漏等于后端完全失守，应立即轮换。
-- 多 Key 存储只保存每把 Key 的独立盐与强哈希，带 label 与创建、最后使用时间；明文只在签发回执里出现一次。文件权限在 Unix 上为 0600。
-- 管理面只认 `Authorization` 头，不接受 `?api_token=` 查询串，否则超管 token 会留在各级访问日志与浏览器历史里。
-- `remote.gateway.legacy_token_enabled` 默认 `true` 是为了不打断既有部署：本机连接档案的凭据就是这把全局 token，自动退役会让本机档案立刻 401。关闭前必须确认已有可用的 Key，且关闭后本地档案需要改用 Key。
+- 全局超管凭据只存在配置相邻的 `.env` 里，绝不落进客户端档案或系统凭据库副本；它一旦泄漏等于后端完全失守，应立即轮换。
+- 多 Key 存储固定位于运行目录 `data/gateway/auth-keys.json`，只保存每把 Key 的独立盐与强哈希，带 label 与创建、最后使用时间；明文只在签发回执里出现一次。文件权限在 Unix 上为 0600。
+- 管理面只认 `Authorization` 头，不接受 `?api_token=` 查询串，否则超管凭据会留在各级访问日志与浏览器历史里。
+- 本机连接档案与全局超管凭据共享同一环境变量通道；业务日常多端接入优先通过 `/api/v1/keys` 或 `axon gateway key create` 签发独立普通 Key。
 - 吊销一把 Key 只影响该 Key 本身；长连接上的 401 会在下一次请求时暴露，届时客户端的连接胶囊会跟着变成凭据无效。
 
 细节见 [安全基线](./security-baseline.md)。
@@ -174,7 +173,7 @@ Gateway 默认仅监听本机地址；对外提供服务时把 `http_bind`（必
 | `memory.embedding.model` | 字符串 | `supports_embedding = true` 模型的 `name` 或 `id`；启用时不能为空 | `""` |
 | `skills.disabled` | 字符串数组 | 任意 Skill name | `[]` |
 
-完整可复制模板见仓库根目录的 [`config.example.toml`](../config.example.toml)。配置加载忽略未声明字段：拼写错误或已移除的键不会阻断加载，但不会生效，并在下次保存时被丢弃。
+完整可复制模板见仓库根目录的 [`config.example.toml`](../config.example.toml)。其中 `[channel_balancer]` 与 `[remote.*]` 配置段采用严格字段校验，出现未知或已移除字段时会直接拒绝加载；其余部分未声明字段保持忽略并在下次保存时丢弃。
 
 ### 子进程资源围栏
 
@@ -525,24 +524,18 @@ axon --config ./.axon/config.toml run "分析当前项目"
 
 ## 网关监听与凭据
 
-Gateway 是 Daemon 对桌面端与外部系统暴露的 HTTP 与 WebSocket 面。配置文件只保存监听地址、凭据变量名与多 Key 存储位置：
+Gateway 是 Daemon 对桌面端与外部系统暴露的 HTTP 与 WebSocket 单端口入口。配置文件只保存监听地址与穿透/推送设置，凭据统一写入配置相邻 `.env` 的 `AXON_GATEWAY_API_TOKEN`（与桌面端设置的「配置管理员密钥」同一份数据）：
 
 ```toml
 [remote.gateway]
-api_token_env = "AXON_GATEWAY_API_TOKEN"
 http_bind = "127.0.0.1:3143"
-websocket_bind = "127.0.0.1:3144"
 
-# 需要局域网/外部网络访问时，可分别改为 0.0.0.0:3143、0.0.0.0:3144
-# 或 IPv6 的 [::]:3143、[::]:3144；两个端口各自放行，暴露范围由部署方的防火墙决定。
-# 桌面端只需填 http 这一个地址与端口，事件流端口由 GET /api/v1/system/status
-# 的 webSocketPort 自报，客户端据此把 WebSocket 请求指到同一主机的该端口。
+# 需要局域网或外部网络访问时，可改为 0.0.0.0:3143 或 IPv6 的 [::]:3143；
+# 暴露范围由部署方防火墙决定，单端口同时服务 HTTP 与 /gateway/v1/ws。
 
 [remote.tunnel]
 enabled = false
 relay_urls = "wss://relay.example.com/relay/v1/ws"
-p2p_enabled = true
-udp_reflect_addr = ""
 ```
 
 完整命令与状态机见 [CLI 参考](./cli.md) 的 daemon 与 cron 部分。

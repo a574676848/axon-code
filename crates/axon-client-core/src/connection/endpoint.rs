@@ -3,19 +3,19 @@
 //! 三级优先级（合同 §9 阶段 0）：
 //!
 //! ```text
-//! 运行时态（生效档案缓存） > 配置文件（Local 档案每次解析都重读两个键） > 兜底常量
+//! 运行时态（生效档案缓存） > 配置文件（Local 档案每次解析只重读一个键） > 兜底常量
 //! ```
 //!
-//! `Local` 档案的 `http_bind` / `websocket_bind` 是**故意**每次解析都重读的：
-//! 改完监听地址不重启应用就要生效。为了不把这个「读两个键」变成「每次请求做一次
-//! 全量配置解析加校验」，这里走 [`axon_config::raw_string_values`] 的轻路径。
+//! `Local` 档案的 `http_bind` 是**故意**每次解析都重读的：
+//! 改完监听地址不重启应用就要生效。为了不把这个「读一个键」变成「每次请求做一次
+//! 全量配置解析加校验」，这里走 [`axon_config::raw_string_value`] 的轻路径。
 //! 状态文件与凭据**不进**请求路径。
 
 use std::collections::HashMap;
 use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
-use axon_config::{ConfigLoader, raw_string_values};
+use axon_config::{ConfigLoader, raw_string_value};
 
 use crate::connection::profile::EndpointSpec;
 
@@ -31,18 +31,12 @@ thread_local! {
     pub(crate) static CONFIG_FILE_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-/// 网关 HTTP 监听地址配置键。
+/// 网关 HTTP 与 WebSocket 共用监听地址配置键。
 pub const KEY_HTTP_BIND: &str = "remote.gateway.http_bind";
-/// 网关 WebSocket 监听地址配置键。
-pub const KEY_WEBSOCKET_BIND: &str = "remote.gateway.websocket_bind";
-/// 网关凭据环境变量名配置键。
-pub const KEY_API_TOKEN_ENV: &str = "remote.gateway.api_token_env";
-/// HTTP 监听地址缺失时的兜底值。
-pub const FALLBACK_HTTP_BIND: &str = "127.0.0.1:3143";
-/// WebSocket 监听地址缺失时的兜底值。
-pub const FALLBACK_WEBSOCKET_BIND: &str = "127.0.0.1:3144";
-/// 凭据变量名缺失时的兜底值。
-pub const FALLBACK_TOKEN_ENV: &str = "AXON_GATEWAY_API_TOKEN";
+/// HTTP 与 WebSocket 共用监听地址缺失时的兜底值。
+pub const FALLBACK_HTTP_BIND: &str = axon_config::DEFAULT_GATEWAY_HTTP_BIND;
+/// 凭据变量名固定默认值。
+pub const FALLBACK_TOKEN_ENV: &str = axon_config::DEFAULT_GATEWAY_API_TOKEN_ENV;
 /// 单次请求超时。
 pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
 /// 探活单次预算：档案切换面板的总预算内必须能出结论。
@@ -53,7 +47,7 @@ pub const PROBE_TIMEOUT: Duration = Duration::from_millis(1500);
 pub struct ResolvedEndpoints {
     /// HTTP 根地址，形如 `http://127.0.0.1:3143`。
     pub http_base: String,
-    /// WebSocket 根地址，形如 `ws://127.0.0.1:3144`。
+    /// WebSocket 根地址，形如 `ws://127.0.0.1:3143`。
     pub ws_base: String,
 }
 
@@ -75,37 +69,32 @@ pub fn probe_target(bind: &str) -> String {
     trimmed.to_string()
 }
 
-/// 读本机档案的两个监听地址。
+/// 读本机档案的单端口监听地址（HTTP 与 `/gateway/v1/ws` 同端口挂载）。
 ///
-/// 只读两个键、只读一次盘。任一键缺失就落到兜底常量，不因为另一键存在而改变兜底。
+/// 只读一个键、只读一次盘；缺失时落到兜底常量。
 #[must_use]
 pub fn local_endpoints() -> ResolvedEndpoints {
     let Ok(config_path) = ConfigLoader::default_user_config_path() else {
         return fallback_endpoints();
     };
-    let values = raw_string_values(&config_path, &[KEY_HTTP_BIND, KEY_WEBSOCKET_BIND]);
+    let bind = raw_string_value(&config_path, KEY_HTTP_BIND)
+        .unwrap_or_else(|| FALLBACK_HTTP_BIND.to_owned());
     #[cfg(test)]
     CONFIG_FILE_READS.with(|reads| reads.set(reads.get() + 1));
-    let http_bind = values
-        .first()
-        .and_then(Clone::clone)
-        .unwrap_or_else(|| FALLBACK_HTTP_BIND.to_owned());
-    let ws_bind = values
-        .get(1)
-        .and_then(Clone::clone)
-        .unwrap_or_else(|| FALLBACK_WEBSOCKET_BIND.to_owned());
+    let target = probe_target(&bind);
     ResolvedEndpoints {
-        http_base: format!("http://{}", probe_target(&http_bind)),
-        ws_base: format!("ws://{}", probe_target(&ws_bind)),
+        http_base: format!("http://{target}"),
+        ws_base: format!("ws://{target}"),
     }
 }
 
 /// 兜底端点：配置读不出来时使用。
 #[must_use]
 pub fn fallback_endpoints() -> ResolvedEndpoints {
+    let target = probe_target(FALLBACK_HTTP_BIND);
     ResolvedEndpoints {
-        http_base: format!("http://{}", probe_target(FALLBACK_HTTP_BIND)),
-        ws_base: format!("ws://{}", probe_target(FALLBACK_WEBSOCKET_BIND)),
+        http_base: format!("http://{target}"),
+        ws_base: format!("ws://{target}"),
     }
 }
 

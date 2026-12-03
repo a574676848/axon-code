@@ -108,11 +108,11 @@ pub fn pairing_info_from_identity(
     }
 }
 
-/// 解析逗号分隔的中继地址配置并去重清理空白。
+/// 解析逗号、换行或分号分隔的中继地址配置并去重清理空白。
 #[must_use]
 pub fn parse_relay_urls(raw: &str) -> Vec<String> {
     let mut out = Vec::new();
-    for part in raw.split(',') {
+    for part in raw.split([',', '\n', '\r', ';']) {
         let trimmed = part.trim().trim_end_matches('/').to_owned();
         if !trimmed.is_empty() && !out.contains(&trimmed) {
             out.push(trimmed);
@@ -168,3 +168,21 @@ fn enforce_private_permissions(path: &Path) {
 
 #[cfg(not(unix))]
 fn enforce_private_permissions(_path: &Path) {}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_relay_urls;
+
+    #[test]
+    fn parse_relay_urls_splits_commas_newlines_and_semicolons_and_dedups() {
+        let raw = " wss://relay-a.example.com/ws/ ,\nwss://relay-b.example.com/ws\r\nwss://relay-a.example.com/ws; wss://relay-c.example.com/ws/ ; ";
+        assert_eq!(
+            parse_relay_urls(raw),
+            vec![
+                "wss://relay-a.example.com/ws",
+                "wss://relay-b.example.com/ws",
+                "wss://relay-c.example.com/ws",
+            ]
+        );
+    }
+}

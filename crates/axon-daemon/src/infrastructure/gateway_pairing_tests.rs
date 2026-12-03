@@ -6,7 +6,7 @@ use crate::infrastructure::gateway_auth::GatewayKeyStore;
 #[test]
 fn pairing_create_and_redeem_is_strictly_one_time_and_hides_plaintext_on_disk() {
     let dir = axon_test_support::test_temp_path("gateway-pairing-one-time");
-    let key_store = GatewayKeyStore::open(&dir, "").expect("打开 Key 存储");
+    let key_store = GatewayKeyStore::open(&dir).expect("打开 Key 存储");
     let pairing_store = GatewayPairingStore::open(&dir).expect("打开配对存储");
 
     let session = pairing_store
@@ -44,7 +44,7 @@ fn pairing_create_and_redeem_is_strictly_one_time_and_hides_plaintext_on_disk() 
 #[test]
 fn expired_or_forged_pairing_token_is_rejected() {
     let dir = axon_test_support::test_temp_path("gateway-pairing-expiry");
-    let key_store = GatewayKeyStore::open(&dir, "").expect("打开 Key 存储");
+    let key_store = GatewayKeyStore::open(&dir).expect("打开 Key 存储");
     let pairing_store = GatewayPairingStore::open(&dir).expect("打开配对存储");
 
     let session = pairing_store

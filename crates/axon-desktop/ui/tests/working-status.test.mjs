@@ -6,17 +6,20 @@ import { INITIAL_CONVERSATION } from '../src/conversation/transcript/state.ts';
 import { workingStatusPrimary } from '../src/conversation/transcript/derive.ts';
 
 /*
- * 工作状态行的口径：只写真实请求所在的供应商与阶段。
+ * 工作状态行的口径：装载完成后按本轮真实阶段排一句话，并以轮次序号打头。
  *
- * 一个 provider 阶段事实都没有时，它必须写中性句，不能拿配置投影出来的路由顶替：
- * 渠道是运行时按池、亲和与健康选出来的，配置里的第一条常常不是真正被请求的那一家。
- * 这里用一条真实的四渠道失败序列钉住整条文案推进。
+ * 阶段按强到弱取第一份成立的事实：工具行在跑、思考流没收口、provider 阶段、正文流式，
+ * 全都没有才写中性句。provider 阶段帧是易失帧，工具执行期间根本不会到达，因此「工具」
+ * 与「思考」这两份 durable 事实必须盖过上一段请求留下的阶段文案，否则工具跑了半分钟，
+ * 状态行还写着模型正在生成。
+ *
+ * 这里的断言走真实归约：帧喂进去，读回来的就是界面那一刻要显示的句子。
  */
 
 function frame(type, payload) {
     const envelope = {
         schemaVersion: 'axon.wire.v3',
-        eventId: `event:${type}`,
+        eventId: `event:${type}:${payload.partId ?? payload.provider ?? ''}`,
         correlationId: type === 'providerStatus' ? `provider:${payload.provider}:${payload.model}` : type,
         session: { sessionId: 'session-1' },
         sequence: 1,
@@ -40,18 +43,35 @@ function openTurn() {
     });
 }
 
-/** 把一条帧喂进投影，返回这一轮此刻的状态行主文案。 */
+/** 把一条帧喂进投影，返回这一轮此刻的状态行主文案（不带轮次前缀）。 */
 function advance(state, type, payload) {
     const next = conversationReducer(state, {
         type: 'frames',
         frames: [frame(type, payload)],
         nowMs: 1_100,
     });
-    const turn = next.turns[next.turns.length - 1];
-    return { state: next, line: workingStatusPrimary(turn.activity ?? null) };
+    return { state: next, turn: next.turns[next.turns.length - 1], line: workingStatusPrimary(next.turns[next.turns.length - 1]) };
 }
 
-test('还没有供应商事实时写中性句，不伪造供应商', () => {
+/** 一次已经收口的工具调用：只为把「第几个」的计数堆起来。 */
+function completedTool(state, partId) {
+    const called = advance(state, 'toolCall', {
+        partId,
+        toolCallId: partId,
+        toolName: 'shell_command',
+        toolKind: 'shell',
+        summary: '执行命令',
+        argumentsSummary: '{"command":"ls"}',
+    }).state;
+    return advance(called, 'toolResult', {
+        partId,
+        toolCallId: partId,
+        status: 'completed',
+        summary: 'ok',
+    }).state;
+}
+
+test('还没有阶段事实时写中性句，不伪造供应商', () => {
     const state = advance(openTurn(), 'userMessage', {
         partId: 'user:external-interaction-1',
         messageId: 'user-message:external-interaction-1',
@@ -63,12 +83,80 @@ test('还没有供应商事实时写中性句，不伪造供应商', () => {
 });
 
 test('正文装载中写加载句，装载完成才认供应商阶段', () => {
-    assert.equal(workingStatusPrimary(null, true), '正在加载会话…');
-    assert.equal(
-        workingStatusPrimary('sensenova/sensenova-6.8-flash-lite 生成中', true),
-        '正在加载会话…',
-    );
+    const generating = { activity: 'sensenova/sensenova-6.8-flash-lite 生成中', cells: [] };
+    assert.equal(workingStatusPrimary(null, true, 3), '正在加载会话…');
+    assert.equal(workingStatusPrimary(generating, true, 3), '正在加载会话…');
     assert.equal(workingStatusPrimary(null, false), '正在准备本轮…');
+});
+
+test('轮次序号只在装载完成后出现，序号未知时不编一个', () => {
+    const step = advance(openTurn(), 'providerStatus', {
+        provider: 'amd',
+        model: 'Qwen3.8-27B',
+        phase: 'generating',
+        transport: 'http',
+        attemptIndex: 1,
+    });
+    assert.equal(workingStatusPrimary(step.turn, false, 3), '第 3 轮 · amd/Qwen3.8-27B 生成中');
+    assert.equal(workingStatusPrimary(step.turn, false, 0), 'amd/Qwen3.8-27B 生成中');
+});
+
+test('工具在跑时写工具执行中，盖过上一段请求留下的供应商阶段', () => {
+    let state = advance(openTurn(), 'providerStatus', {
+        provider: 'amd',
+        model: 'Qwen3.8-27B',
+        phase: 'generating',
+        transport: 'http',
+        attemptIndex: 1,
+    }).state;
+    state = completedTool(state, 'tool-1');
+    state = advance(state, 'toolCall', {
+        partId: 'tool-2',
+        toolCallId: 'tool-2',
+        toolName: 'read_file',
+        toolKind: 'file',
+        summary: '读取文件',
+        argumentsSummary: '{"path":"src/main.ts"}',
+    }).state;
+
+    const turn = state.turns[state.turns.length - 1];
+    assert.equal(turn.activity, 'amd/Qwen3.8-27B 生成中', 'provider 阶段仍是上一段请求留下的');
+    assert.equal(
+        workingStatusPrimary(turn, false, 2),
+        '第 2 轮 · 工具执行中（第 2 个）',
+        '第二个工具在跑，序号要数到 2，且不沿用生成中',
+    );
+});
+
+test('工具收口后回到供应商阶段，不把已完成的行算成在跑', () => {
+    let state = completedTool(openTurn(), 'tool-1');
+    state = advance(state, 'providerStatus', {
+        provider: 'amd',
+        model: 'Qwen3.8-27B',
+        phase: 'generating',
+        transport: 'http',
+        attemptIndex: 1,
+    }).state;
+    assert.equal(workingStatusPrimary(state.turns[state.turns.length - 1], false, 1), '第 1 轮 · amd/Qwen3.8-27B 生成中');
+});
+
+test('思考流没收口时写思考中，不被生成中顶替', () => {
+    let state = advance(openTurn(), 'providerStatus', {
+        provider: 'amd',
+        model: 'Qwen3.8-27B',
+        phase: 'generating',
+        transport: 'http',
+        attemptIndex: 1,
+    }).state;
+    state = advance(state, 'reasoningStart', { partId: 'reasoning-1' }).state;
+    assert.equal(workingStatusPrimary(state.turns[state.turns.length - 1], false, 1), '第 1 轮 · 思考中');
+
+    state = advance(state, 'reasoningEnd', { partId: 'reasoning-1' }).state;
+    assert.equal(
+        workingStatusPrimary(state.turns[state.turns.length - 1], false, 1),
+        '第 1 轮 · amd/Qwen3.8-27B 生成中',
+        '思考收口后回到供应商阶段',
+    );
 });
 
 test('连接、重试、失败、换渠道与生成各写自己的阶段', () => {
@@ -160,5 +248,5 @@ test('一条供应商流收口后仍保留真实渠道，不退回配置路由',
     });
     const turn = settled.turns[settled.turns.length - 1];
     assert.equal(turn.activity, 'amd/Qwen3.8-27B 生成中');
-    assert.equal(workingStatusPrimary(turn.activity), 'amd/Qwen3.8-27B 生成中');
+    assert.equal(workingStatusPrimary(turn), 'amd/Qwen3.8-27B 生成中');
 });

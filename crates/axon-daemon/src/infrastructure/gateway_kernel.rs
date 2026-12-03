@@ -475,14 +475,6 @@ impl GatewayContext {
     pub fn key_store(&self) -> Option<Arc<GatewayKeyStore>> {
         self.auth.as_deref()?.key_store()
     }
-
-    /// 旧 token 通道是否启用；未配置鉴权时按默认口径返回 `true`。
-    #[must_use]
-    pub fn legacy_token_enabled(&self) -> bool {
-        self.auth
-            .as_deref()
-            .is_none_or(GatewayAuth::legacy_token_enabled)
-    }
 }
 
 /// Gateway Adapter 实现的最小生命周期契约。

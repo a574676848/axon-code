@@ -5,13 +5,13 @@
 
 use std::fs::{File, OpenOptions};
 use std::io::Write as _;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use hmac::{Hmac, KeyInit as _, Mac as _};
 use sha2::{Digest as _, Sha256};
 
-use super::{DEFAULT_KEY_STORE_RELATIVE_PATH, FINGERPRINT_CHARS, GatewayKeyError};
+use super::{FINGERPRINT_CHARS, GatewayKeyError};
 
 /// 标准 base64 字母表。
 const BASE64_ALPHABET: &[u8; 64] =
@@ -19,20 +19,6 @@ const BASE64_ALPHABET: &[u8; 64] =
 /// URL 安全 base64 字母表（明文里的秘密部分用它，避免查询串通道被 `+` 破坏）。
 const BASE64_URL_ALPHABET: &[u8; 64] =
     b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
-
-/// 解析存储文件路径：空串走默认相对路径，相对路径按运行时根解析。
-pub(super) fn resolve_store_path(runtime_root: &Path, configured_path: &str) -> PathBuf {
-    let configured = configured_path.trim();
-    if configured.is_empty() {
-        return runtime_root.join(DEFAULT_KEY_STORE_RELATIVE_PATH);
-    }
-    let candidate = Path::new(configured);
-    if candidate.is_absolute() {
-        candidate.to_path_buf()
-    } else {
-        runtime_root.join(candidate)
-    }
-}
 
 /// 现在的时间（毫秒）；系统时间早于纪元时按 0 处理。
 pub(crate) fn now_ms() -> u64 {

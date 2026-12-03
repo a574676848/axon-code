@@ -70,22 +70,13 @@ axon mcp logout <server-id>           # 清除本地 token 与待完成会话
 | `channel_balancer.failure_threshold` | 连续失败达到该次数后熔断当前通道 |
 | `channel_balancer.cooldown_ms` | 熔断后的冷却时间 |
 | `channel_balancer.affinity_ttl_ms` | 同一任务复用通道亲和关系的时间 |
-| `channel_balancer.telemetry_persistence_enabled` | 是否把渠道遥测样本持久化到 `data/channel-metrics` |
 | `memory.embedding.enabled` | 是否启用长期记忆 embedding 检索 |
 | `memory.embedding.model` | Memory 嵌入向量模型，引用顶层 model catalog 的 name 或 id |
-| `remote.gateway.api_token_env` | Gateway API token 的环境变量名 |
-| `remote.gateway.http_bind` | Gateway HTTP 面监听地址（同时承载 `/gateway/v1/ws`） |
-| `remote.gateway.websocket_bind` | Gateway 独立 WebSocket 监听地址（为空或与 `http_bind` 同址时复用 HTTP 单端口） |
-| `remote.gateway.auth_keys` | Gateway 多 Key 存储文件路径（空串表示运行时根下 `data/gateway/auth-keys.json`） |
-| `remote.gateway.legacy_token_enabled` | 是否保留全局 token 访问业务路由；关闭后只有签发的 Key 生效 |
-| `remote.gateway.mdns_enabled` | 是否在局域网广播 `_axon._tcp.local.` mDNS 服务发现（默认 `false`） |
-| `remote.tunnel.enabled` | 是否启用零配置内网穿透（默认 `false`） |
-| `remote.tunnel.relay_urls` | 中继节点 WebSocket 地址列表，多个用逗号分隔 |
-| `remote.tunnel.p2p_enabled` | 是否启用并行 UDP P2P 打洞直连升级（默认 `true`） |
-| `remote.tunnel.udp_reflect_addr` | 可选 UDP 地址反射器（`host:port`），空串关闭反射探测 |
+| `remote.gateway.http_bind` | Gateway 单端口监听地址（同时提供 HTTP 面与 `/gateway/v1/ws`；绑定可路由局域网地址时自动启用 `_axon._tcp.local.` mDNS 发现；超管凭据环境变量固定为 `AXON_GATEWAY_API_TOKEN`，多 Key 文件固定为运行时根下 `data/gateway/auth-keys.json`） |
+| `remote.tunnel.enabled` | 是否启用零配置内网穿透（默认 `false`，握手后内置并行 UDP P2P 打洞升级探测） |
+| `remote.tunnel.relay_urls` | 中继节点 WebSocket 地址列表，支持逗号、换行或分号分隔 |
 | `remote.push.enabled` | 是否启用移动端后台离线系统推送（默认 `false`） |
-| `remote.push.relay_url` | 无状态 `axon-push-relay` HTTP/HTTPS 地址（APNs/FCM 转发用） |
-| `remote.push.relay_token_env` | 承载推送中继 Bearer 令牌的环境变量名（空串不附带鉴权头） |
+| `remote.push.relay_url` | 无状态 `axon-push-relay` HTTP/HTTPS 地址（APNs/FCM 转发用，Bearer 鉴权令牌固定读取 `AXON_PUSH_RELAY_TOKEN`） |
 | `remote.push.default_privacy_mode` | 推送通知默认隐私模式：`redacted`（默认）或 `summary` |
 
 ### 语音

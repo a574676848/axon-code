@@ -112,33 +112,16 @@ fn validate_channel_balancer(balancer: &ChannelBalancerConfig) -> AxonResult<()>
 }
 
 fn validate_remote_policy(config: &AxonConfig) -> AxonResult<()> {
-    let token_env = config.remote.gateway.api_token_env.trim();
-    if token_env.is_empty()
-        || !token_env
-            .chars()
-            .all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+    if config
+        .remote
+        .gateway
+        .http_bind
+        .trim()
+        .parse::<std::net::SocketAddr>()
+        .is_err()
     {
         return Err(AxonError::config_invalid(
-            "remote.gateway.api_token_env 只能包含字母、数字和下划线",
-        ));
-    }
-    for (key, value) in [
-        ("remote.gateway.http_bind", &config.remote.gateway.http_bind),
-        (
-            "remote.gateway.websocket_bind",
-            &config.remote.gateway.websocket_bind,
-        ),
-    ] {
-        if value.trim().parse::<std::net::SocketAddr>().is_err() {
-            return Err(AxonError::config_invalid(format!(
-                "{key} 必须为有效的 IP:端口地址",
-            )));
-        }
-    }
-    // 空串表示走运行时根下的默认路径；非空时只做与平台无关的最小校验，不在这里探测文件系统。
-    if config.remote.gateway.auth_keys.contains('\0') {
-        return Err(AxonError::config_invalid(
-            "remote.gateway.auth_keys 不能包含空字符",
+            "remote.gateway.http_bind 必须为有效的 IP:端口地址",
         ));
     }
     let privacy_mode = config.remote.push.default_privacy_mode.trim();
@@ -154,16 +137,6 @@ fn validate_remote_policy(config: &AxonConfig) -> AxonResult<()> {
     {
         return Err(AxonError::config_invalid(
             "remote.push.relay_url 必须为 http:// 或 https:// 地址",
-        ));
-    }
-    let relay_token_env = config.remote.push.relay_token_env.trim();
-    if !relay_token_env.is_empty()
-        && !relay_token_env
-            .chars()
-            .all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
-    {
-        return Err(AxonError::config_invalid(
-            "remote.push.relay_token_env 只能包含字母、数字和下划线",
         ));
     }
     Ok(())

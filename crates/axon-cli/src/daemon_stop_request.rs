@@ -15,6 +15,16 @@ use std::time::Duration;
 /// 停止请求文件名。
 pub(super) const DAEMON_STOP_FILE_NAME: &str = "daemon.stop";
 
+/// 观察到停止请求后，留给在跑轮次收口的预算。
+///
+/// 没有预算时，一次 `daemon restart` 会被在跑的轮次拖到分钟级：现场实测旧进程在停止
+/// 请求之后仍跑了 60 秒才退出，期间网关端口无人监听，桌面端直接报「未连接」。到点强制
+/// 退出是安全的：运行态库是 WAL 崩溃安全模型，遗留轮次由启动恢复路径补收口记录
+/// （现场日志里那条「崩溃遗留轮次…已在恢复前收口，补合成工具结果」就是这条路径）。
+///
+/// 取 8 秒：够在跑的单个工具调用收尾，又不会让重启体感变成分钟级。
+pub(super) const DAEMON_DRAIN_BUDGET_MS: u64 = 8_000;
+
 /// 停止请求文件的完整路径。
 pub(super) fn stop_request_path(runtime_dir: &Path) -> PathBuf {
     runtime_dir.join(DAEMON_STOP_FILE_NAME)
@@ -52,20 +62,45 @@ pub(super) fn is_requested(runtime_dir: &Path) -> bool {
 /// 在后台观察停止请求，出现即置位 `stop_requested`。
 ///
 /// 轮询间隔由调用方给出：生产用 `SERVICE_STOP_WAKEUP_POLL_MS`，测试用毫秒级。
+///
+/// `drain_budget` 为 `Some` 时，**置位之后**再起一条一次性看门线程：睡满预算仍未退出就
+/// 强制结束进程。看门线程只在停机那一次存在，不引入常驻轮询，观察循环本身已经在跑，
+/// 复用它可以避免多养一条永久线程。
 pub(super) fn watch(
     runtime_dir: PathBuf,
     stop_requested: Arc<AtomicBool>,
     poll_interval: Duration,
+    drain_budget: Option<Duration>,
 ) {
     std::thread::spawn(move || {
         while !stop_requested.load(Ordering::Acquire) {
             if is_requested(&runtime_dir) {
                 stop_requested.store(true, Ordering::Release);
+                if let Some(budget) = drain_budget {
+                    spawn_drain_deadline(budget);
+                }
                 return;
             }
             std::thread::sleep(poll_interval);
         }
     });
+}
+
+/// 停机预算看门狗：睡满预算后强制退出，避免一次重启被在跑的轮次拖成分钟级。
+///
+/// 只依赖 `std::thread` 与 `std::process::exit`，三平台同一份实现。退出码取 0：这是**计划内
+/// 停机**，不该被服务管理器当成失败重启；真正的失败由 fence 路径用非零码上报。
+///
+/// 到点仍有在跑的轮次时进程被硬停，遗留记录由启动恢复路径补收口；那条路径本就在处理
+/// 崩溃遗留（现场日志里「崩溃遗留轮次…已在恢复前收口」即此）。
+fn spawn_drain_deadline(budget: Duration) {
+    std::thread::Builder::new()
+        .name("axon-drain-deadline".to_owned())
+        .spawn(move || {
+            std::thread::sleep(budget);
+            std::process::exit(0);
+        })
+        .ok();
 }
 
 #[cfg(test)]
@@ -93,6 +128,7 @@ mod tests {
             dir.path().to_path_buf(),
             Arc::clone(&flag),
             Duration::from_millis(5),
+            None,
         );
         std::thread::sleep(Duration::from_millis(30));
         assert!(!flag.load(Ordering::Acquire), "无请求时不应自行置位");

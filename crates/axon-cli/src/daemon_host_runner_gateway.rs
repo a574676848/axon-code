@@ -1,6 +1,5 @@
-//! 守护进程网关适配器的条件注册：支持单端口收敛（同口 HTTP+WS）与兼容双端口。
+//! 守护进程网关适配器装配：单端口收敛（同口 HTTP+WS）、mDNS 自动发现与零配置内网穿透。
 
-use std::net::SocketAddr;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -9,7 +8,7 @@ use axon_daemon::{
     EventProviderRegistry, EventStreamBridge, GatewayHttpRouteHandler, GatewayKernel,
     HttpGatewayAdapter, MdnsGatewayAdapter, MobilePushDispatcher, MobilePushDispatcherConfig,
     MobilePushStore, PushPrivacyMode, SessionEventObserver, VoiceFrontBrain, VoiceRuntimeHandle,
-    VoiceSessionControl, WebSocketGatewayAdapter,
+    VoiceSessionControl,
     infrastructure::gateway_auth::{GatewayKeyStore, GatewayPairingStore},
 };
 use axon_tunnel_host::{
@@ -32,25 +31,6 @@ pub(super) fn open_gateway_pairing_store(root: &Path) -> Option<Arc<GatewayPairi
     }
 }
 
-/// 判断是否仍需单独绑定独立 WebSocket 端口（向后兼容 3144）。
-///
-/// 当 `websocket_bind` 为空、或解析为与 `http_bind` 完全相同的 `SocketAddr` 时，
-/// `/gateway/v1/ws` 已直接挂入 HTTP Router，跳过独立绑定以避免端口冲突。
-pub(super) fn should_bind_dedicated_websocket(http_bind: &str, websocket_bind: &str) -> bool {
-    let ws = websocket_bind.trim();
-    if ws.is_empty() {
-        return false;
-    }
-    let http = http_bind.trim();
-    if http.eq_ignore_ascii_case(ws) {
-        return false;
-    }
-    match (http.parse::<SocketAddr>(), ws.parse::<SocketAddr>()) {
-        (Ok(left), Ok(right)) => left != right,
-        _ => true,
-    }
-}
-
 /// 构造与 `/api/v1/tunnel/status` 共享的初始穿透运行态句柄。
 pub(super) fn create_tunnel_status_handle(
     axon_root: &Path,
@@ -65,7 +45,7 @@ pub(super) fn create_tunnel_status_handle(
             TunnelConnectionState::Disabled
         },
         relay_urls,
-        p2p_enabled: tunnel_config.p2p_enabled,
+        p2p_enabled: true,
         ..TunnelHostStatusSnapshot::default()
     };
     if let Ok(Some(identity)) = load_tunnel_identity_if_present(axon_root) {
@@ -94,18 +74,14 @@ pub(super) fn create_mobile_push_wiring(
         }
     };
     let relay_token = {
-        let env_name = push_config.relay_token_env.trim();
-        if env_name.is_empty() {
-            None
-        } else {
-            if axon_config::provider_credential(env_name).is_none() {
-                let env_path = axon_root.join(".env");
-                let _ = axon_config::load_provider_credentials_from_env_file(&env_path);
-            }
-            axon_config::provider_credential(env_name)
-                .map(|value| value.trim().to_owned())
-                .filter(|value| !value.is_empty())
+        let env_name = axon_config::DEFAULT_PUSH_RELAY_TOKEN_ENV;
+        if axon_config::provider_credential(env_name).is_none() {
+            let env_path = axon_root.join(".env");
+            let _ = axon_config::load_provider_credentials_from_env_file(&env_path);
         }
+        axon_config::provider_credential(env_name)
+            .map(|value| value.trim().to_owned())
+            .filter(|value| !value.is_empty())
     };
     let default_privacy_mode =
         PushPrivacyMode::parse(&push_config.default_privacy_mode).unwrap_or_default();
@@ -171,31 +147,21 @@ pub(super) fn register_and_start_gateways(
         .register_adapter(Arc::new(http_adapter))
         .map_err(|error| format!("注册 HTTP Gateway Adapter 失败: {error}"))?;
 
-    if should_bind_dedicated_websocket(&gateway_config.http_bind, &gateway_config.websocket_bind) {
-        gateway_kernel
-            .register_adapter(Arc::new(WebSocketGatewayAdapter::new(
-                gateway_config.websocket_bind.clone(),
-            )))
-            .map_err(|error| format!("注册 WebSocket Gateway Adapter 失败: {error}"))?;
-    }
-    if gateway_config.mdns_enabled
-        && let Err(error) = gateway_kernel.register_adapter(Arc::new(MdnsGatewayAdapter::new(
-            &gateway_config.http_bind,
-            None,
-        )))
-    {
+    if let Err(error) = gateway_kernel.register_adapter(Arc::new(MdnsGatewayAdapter::new(
+        &gateway_config.http_bind,
+        None,
+    ))) {
         axon_logger::warning(&format!("注册 mDNS Gateway Adapter 失败，已忽略: {error}"));
     }
     let relay_urls = parse_relay_urls(&tunnel_config.relay_urls);
     if tunnel_config.enabled && !relay_urls.is_empty() {
-        let reflect = tunnel_config.udp_reflect_addr.trim();
         let tunnel_adapter = TunnelHostAdapter::with_status(
             TunnelHostConfig {
                 axon_root,
                 http_bind: gateway_config.http_bind,
                 relay_urls,
-                p2p_enabled: tunnel_config.p2p_enabled,
-                udp_reflect_addr: (!reflect.is_empty()).then(|| reflect.to_owned()),
+                p2p_enabled: true,
+                udp_reflect_addr: None,
             },
             tunnel_status,
         );
@@ -206,23 +172,4 @@ pub(super) fn register_and_start_gateways(
     gateway_kernel
         .start()
         .map_err(|error| format!("启动 Gateway Adapter 失败: {error}"))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::should_bind_dedicated_websocket;
-
-    #[test]
-    fn skips_dedicated_ws_when_same_as_http_or_empty() {
-        assert!(!should_bind_dedicated_websocket("0.0.0.0:3143", ""));
-        assert!(!should_bind_dedicated_websocket(
-            "0.0.0.0:3143",
-            "0.0.0.0:3143"
-        ));
-        assert!(!should_bind_dedicated_websocket("[::]:3143", "[::0]:3143"));
-        assert!(should_bind_dedicated_websocket(
-            "127.0.0.1:3143",
-            "127.0.0.1:3144"
-        ));
-    }
 }

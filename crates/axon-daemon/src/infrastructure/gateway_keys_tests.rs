@@ -142,7 +142,7 @@ fn base64_codec_round_trips_published_vectors() {
 #[test]
 fn create_returns_plaintext_once_and_stores_only_salt_and_hash() {
     let root = tempfile::tempdir().expect("临时运行时根");
-    let store = GatewayKeyStore::open(root.path(), "").expect("打开存储");
+    let store = GatewayKeyStore::open(root.path()).expect("打开存储");
     let issued = store.create("部署机").expect("签发");
 
     assert!(issued.plaintext.starts_with(PLAINTEXT_PREFIX));
@@ -183,7 +183,7 @@ fn create_returns_plaintext_once_and_stores_only_salt_and_hash() {
 fn create_sets_private_file_permissions_on_unix() {
     use std::os::unix::fs::PermissionsExt as _;
     let root = tempfile::tempdir().expect("临时运行时根");
-    let store = GatewayKeyStore::open(root.path(), "").expect("打开存储");
+    let store = GatewayKeyStore::open(root.path()).expect("打开存储");
     store.create("权限").expect("签发");
     let path = root.path().join(DEFAULT_KEY_STORE_RELATIVE_PATH);
     let mode = std::fs::metadata(&path)
@@ -197,7 +197,7 @@ fn create_sets_private_file_permissions_on_unix() {
 #[test]
 fn audit_log_records_actions_without_secrets() {
     let root = tempfile::tempdir().expect("临时运行时根");
-    let store = GatewayKeyStore::open(root.path(), "").expect("打开存储");
+    let store = GatewayKeyStore::open(root.path()).expect("打开存储");
     let issued = store
         .create_as("审计", &KeyOrigin::http("superadmin", None))
         .expect("签发");
@@ -225,7 +225,7 @@ fn audit_log_records_actions_without_secrets() {
 #[test]
 fn verify_hits_with_identity_and_rejects_wrong_or_revoked() {
     let root = tempfile::tempdir().expect("临时运行时根");
-    let store = GatewayKeyStore::open(root.path(), "").expect("打开存储");
+    let store = GatewayKeyStore::open(root.path()).expect("打开存储");
     let issued = store.create("命中").expect("签发");
 
     assert_eq!(
@@ -271,7 +271,7 @@ fn verify_hits_with_identity_and_rejects_wrong_or_revoked() {
 #[test]
 fn revoke_takes_effect_on_the_next_request_without_restart() {
     let root = tempfile::tempdir().expect("临时运行时根");
-    let store = GatewayKeyStore::open(root.path(), "").expect("打开存储");
+    let store = GatewayKeyStore::open(root.path()).expect("打开存储");
     let issued = store.create("热更新").expect("签发");
     let auth = GatewayAuth::from_token(TEST_GLOBAL_TOKEN)
         .expect("测试 token")
@@ -308,7 +308,7 @@ fn revoke_takes_effect_on_the_next_request_without_restart() {
 #[test]
 fn identity_grades_global_token_key_and_nobody() {
     let root = tempfile::tempdir().expect("临时运行时根");
-    let store = GatewayKeyStore::open(root.path(), "").expect("打开存储");
+    let store = GatewayKeyStore::open(root.path()).expect("打开存储");
     let issued = store.create("分级").expect("签发");
     let auth = GatewayAuth::from_token(TEST_GLOBAL_TOKEN)
         .expect("测试 token")
@@ -510,7 +510,7 @@ fn send_raw(address: SocketAddr, raw: &str) -> (u16, String) {
 #[test]
 fn management_surface_rejects_query_string_token_but_accepts_header() {
     let root = tempfile::tempdir().expect("临时运行时根");
-    let store = GatewayKeyStore::open(root.path(), "").expect("打开存储");
+    let store = GatewayKeyStore::open(root.path()).expect("打开存储");
     let issued = store.create("管理面").expect("签发");
     let auth = GatewayAuth::from_token(TEST_GLOBAL_TOKEN)
         .expect("测试 token")
@@ -556,31 +556,4 @@ fn management_surface_rejects_query_string_token_but_accepts_header() {
     );
     assert_eq!(status, 200, "业务路由的查询串通道必须仍然可用：{body}");
     assert!(body.contains("superAdmin"), "{body}");
-}
-
-#[test]
-fn legacy_token_disabled_blocks_global_token_but_keys_still_pass() {
-    let root = tempfile::tempdir().expect("临时运行时根");
-    let store = GatewayKeyStore::open(root.path(), "").expect("打开存储");
-    let issued = store.create("关闭旧通道").expect("签发");
-    let auth = GatewayAuth::from_token(TEST_GLOBAL_TOKEN)
-        .expect("测试 token")
-        .with_key_store(Arc::clone(&store))
-        .with_legacy_token_enabled(false);
-    let server = TestServer::start(root.path(), auth);
-
-    let (status, body) = server.get("/api/v1/anything", Some(TEST_GLOBAL_TOKEN));
-    assert_eq!(
-        status, 401,
-        "关闭旧通道后全局 token 在业务路由上不通过：{body}"
-    );
-    let (status, _body) = server.get(
-        &format!("/api/v1/anything?api_token={TEST_GLOBAL_TOKEN}"),
-        None,
-    );
-    assert_eq!(status, 401, "查询串通道同样不通过");
-
-    let (status, body) = server.get("/api/v1/anything", Some(&issued.plaintext));
-    assert_eq!(status, 200, "Key 仍必须通过：{body}");
-    assert!(body.contains("\"kind\":\"key\""), "{body}");
 }

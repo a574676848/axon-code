@@ -12,7 +12,6 @@ axon config validate
 axon doctor --check preflight
 axon daemon status
 axon config get remote.gateway.http_bind
-axon config get remote.gateway.websocket_bind
 ```
 
 ## 按问题定位
@@ -33,7 +32,7 @@ axon config get remote.gateway.websocket_bind
 | 事件订阅数不回落 | `axon daemon health` 的 `streamSubscribers`；再用 `scripts/gateway-ws.ps1 -Action subscribe` 对照订阅与退订是否成对 |
 | 桌面工作台无窗口或行为异常 | `axon desktop` 启动入口、`axon --version`、`current.json` 指向版本目录内是否存在 `axon-desktop.exe`，以及 `axon-desktop.exe --self-check` 的单行 JSON 与退出码 |
 | 需要驱动或抓取界面状态 | `--serve <端口>` 调试桥（`GET /events`、`POST /rpc`）或 CDP（`WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS`），细节见 [desktop-app.md](desktop-app.md) |
-| HTTP 接口返回 401 | `axon config get remote.gateway.api_token_env`、实例是否已加载配置相邻 env 文件；未配置 token 时该面全部路由都是 401 |
+| HTTP 接口返回 401 | `AXON_GATEWAY_API_TOKEN` 环境变量或配置相邻 env 文件中是否已配置一致凭据；未配置 token 时除配对兑换外其余路由均返回 401 |
 | HTTP 接口 404 且路径含 provider | 运行根下 `events/<provider>/` 与解析脚本是否已配置 |
 | HTTP 接口 411 或 415 | 补 `Content-Length`，并把 `Content-Type` 设为 `application/json` |
 | HTTP 接口 429 或 503 | 连接或处理队列已满、准备失败；稍后重试并读取回执正文的错误码 |

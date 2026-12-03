@@ -163,7 +163,6 @@ pub(super) fn send_provider_transport_request(
     log_transport_result(&result);
     record_channel_connection_observation(
         &request.config_path,
-        request.balancer.telemetry_persistence_enabled,
         axon_agent_runtime::channel_metrics_key(&request.routing_key, &plan.provider_name),
         result.connection_reused,
         result.connection_age_ms,

@@ -25,36 +25,23 @@ failure_threshold = 3
 cooldown_ms = 30000
 # 会话渠道亲和 TTL（毫秒）；可选范围：>= 1 的整数；默认值：300000。
 affinity_ttl_ms = 300000
-# 是否持久化渠道遥测样本；可选值：true、false；默认值：false。
-telemetry_persistence_enabled = false
 
 [remote.gateway]
-# Gateway API token 的环境变量名；可选值：字母、数字、下划线组成的非空名称；默认值："AXON_GATEWAY_API_TOKEN"。
-api_token_env = "AXON_GATEWAY_API_TOKEN"
-# HTTP Webhook 监听地址；可选值：有效的 IP:端口；默认值："127.0.0.1:3143"。
+# 网关 HTTP 与 WebSocket 共用监听地址；可选值：有效的 IP:端口；默认值："127.0.0.1:3143"。
+# 绑定到局域网地址（如 0.0.0.0:3143）时自动启用 mDNS 局域网服务发现。
 http_bind = "127.0.0.1:3143"
-# 通用 WebSocket 监听地址；留空或与 http_bind 相同时复用单端口 /gateway/v1/ws；默认值："127.0.0.1:3144"。
-websocket_bind = "127.0.0.1:3144"
-# 是否在局域网广播 _axon._tcp.local. mDNS 服务发现；可选值：true、false；默认值：false。
-mdns_enabled = false
 
 [remote.tunnel]
-# 是否启用零配置内网穿透；可选值：true、false；默认值：false。
+# 是否启用零配置内网穿透（默认内置 UDP P2P 打洞直连升级）；可选值：true、false；默认值：false。
 enabled = false
-# 中继节点 WebSocket 地址列表，多个用逗号分隔；默认值：""。
+# 中继节点 WebSocket 地址列表，支持逗号、换行或分号分隔；默认值：""。
 relay_urls = ""
-# 是否在 Relay 握手后并行尝试 UDP P2P 打洞直连升级；可选值：true、false；默认值：true。
-p2p_enabled = true
-# 可选 UDP 地址反射器（host:port，留空不探测外网反射地址）；默认值：""。
-udp_reflect_addr = ""
 
 [remote.push]
 # 是否启用移动端离线系统推送；可选值：true、false；默认值：false。
 enabled = false
 # 无状态 axon-push-relay HTTP 地址（APNs/FCM 转发用，UnifiedPush 与 Webhook 可留空直投）；默认值：""。
 relay_url = ""
-# 承载 axon-push-relay Bearer 令牌的环境变量名（留空不附带鉴权头）；默认值：""。
-relay_token_env = ""
 # 默认通知文案隐私模式；可选值：redacted（隐藏正文）、summary（简短摘要）；默认值："redacted"。
 default_privacy_mode = "redacted"
 

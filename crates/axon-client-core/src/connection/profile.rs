@@ -159,7 +159,7 @@ impl CapsState {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum EndpointSpec {
-    /// 本机：从 `config.toml` 的 `http_bind` / `websocket_bind` 派生，缺失时兜底。
+    /// 本机：从 `config.toml` 的 `remote.gateway.http_bind` 派生，缺失时兜底。
     Local,
     /// 云端：显式地址（支持同档案多候选地址回退）。
     Cloud {

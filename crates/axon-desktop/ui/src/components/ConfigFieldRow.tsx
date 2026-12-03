@@ -1,11 +1,17 @@
 import React, { useState } from 'react';
 import type { ConfigKeySpec } from '@axon/ui-core/types';
-import { Button, Input, NumberInput, Switch } from '@axon/ui-core/components/ui/controls';
+import { Button, Input, NumberInput, Switch, Textarea } from '@axon/ui-core/components/ui/controls';
 import { Select } from '@axon/ui-core/components/ui/overlays';
 import { Text } from '@axon/ui-core/components/ui/surfaces';
 import { KeyIcon } from '@axon/ui-core/icons';
 import { SecretDialog } from './settings/SecretDialog';
-import { configDetail, configLabel } from '@axon/ui-core/configCopy';
+import {
+  configDetail,
+  configLabel,
+  configMultilineSpec,
+  configOptionLabel,
+  configSecretAction,
+} from '@axon/ui-core/configCopy';
 
 /*
  * 单条配置项：左侧只留一行中文友好名称与一行说明，改动即时生效。
@@ -25,9 +31,6 @@ const MODEL_REFERENCE_KEYS = new Set([
   'agent.fast_model',
   'memory.embedding.model',
 ]);
-
-/** 以这些后缀结尾的键存放的是密钥环境变量名，需要配套的可视化密钥配置入口。 */
-const SECRET_ENV_KEY_SUFFIXES = ['api_key_env', 'api_token_env', 'app_secret_env'];
 
 /** 右侧控件列的固定宽度，保证整列对齐。 */
 const CONTROL_WIDTH = 'w-56';
@@ -80,7 +83,15 @@ export const ConfigFieldRow: React.FC<ConfigFieldRowProps> = ({
   const label = configLabel(spec);
   const detail = configDetail(spec);
   const [secretOpen, setSecretOpen] = useState(false);
-  const secretEnvKey = SECRET_ENV_KEY_SUFFIXES.some((suffix) => spec.key.endsWith(suffix));
+  const fixedSecret = configSecretAction(spec.key);
+  const multiline = configMultilineSpec(spec.key);
+  const secretButton =
+    fixedSecret !== null ? (
+      <Button variant="ghost" size="sm" disabled={busy} onClick={() => setSecretOpen(true)}>
+        <KeyIcon size={13} />
+        {fixedSecret.buttonLabel}
+      </Button>
+    ) : null;
 
   const control = (() => {
     // 布尔项优先判定：启用禁用一类配置即使带 true/false 候选，也必须用开关而不是下拉。
@@ -113,7 +124,10 @@ export const ConfigFieldRow: React.FC<ConfigFieldRowProps> = ({
           label={label}
           value={value}
           disabled={!spec.editable || busy}
-          options={spec.options.map((option) => ({ value: option, label: option }))}
+          options={spec.options.map((option) => ({
+            value: option,
+            label: configOptionLabel(spec.key, option),
+          }))}
           onChange={onChange}
         />
       );
@@ -127,6 +141,29 @@ export const ConfigFieldRow: React.FC<ConfigFieldRowProps> = ({
           min={0}
           disabled={!spec.editable || busy}
           onChange={(next) => onChange(String(next))}
+        />
+      );
+    }
+    if (multiline !== null) {
+      return (
+        <Textarea
+          resizable
+          rows={multiline.rows}
+          aria-label={label}
+          placeholder={multiline.placeholder}
+          disabled={!spec.editable || busy}
+          defaultValue={value}
+          key={`${value}:${busy}`}
+          spellCheck={false}
+          className={multiline.mono ? 'font-mono' : ''}
+          onBlur={(event) => {
+            if (event.target.value !== value) onChange(event.target.value);
+          }}
+          onKeyDown={(event) => {
+            if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') {
+              event.currentTarget.blur();
+            }
+          }}
         />
       );
     }
@@ -148,44 +185,45 @@ export const ConfigFieldRow: React.FC<ConfigFieldRowProps> = ({
     );
   })();
 
+  const headerBlock = (
+    <div className="min-w-0 flex-1">
+      <div className="flex items-center justify-between gap-3">
+        <Text truncate className="min-w-0">
+          {label}
+        </Text>
+        {secretButton}
+      </div>
+      {detail.length > 0 && (
+        <Text tone="secondary" size="xs" className="mt-0.5 block">
+          {detail}
+        </Text>
+      )}
+      {staleModelReference && (
+        <Text tone="secondary" size="xs" className="mt-0.5 block">
+          当前值不在可用清单里（供应商已停用或模型已删除）
+        </Text>
+      )}
+    </div>
+  );
+
   return (
     <>
-      <div className="flex items-start justify-between gap-6 py-3.5" title={buildTooltip(spec)}>
-        <div className="min-w-0 flex-1">
-          <div className="flex items-center justify-between gap-3">
-            <Text truncate className="min-w-0">
-              {label}
-            </Text>
-            {secretEnvKey && (
-              <Button
-                variant="ghost"
-                size="sm"
-                disabled={(value ?? '').trim().length === 0}
-                onClick={() => setSecretOpen(true)}
-              >
-                <KeyIcon size={13} />
-                配置密钥
-              </Button>
-            )}
-          </div>
-          {detail.length > 0 && (
-            <Text tone="secondary" size="xs" className="mt-0.5 block">
-              {detail}
-            </Text>
-          )}
-          {staleModelReference && (
-            <Text tone="secondary" size="xs" className="mt-0.5 block">
-              当前值不在可用清单里（供应商已停用或模型已删除）
-            </Text>
-          )}
+      {multiline !== null ? (
+        <div className="space-y-2 py-3.5" title={buildTooltip(spec)}>
+          {headerBlock}
+          <div>{control}</div>
         </div>
-        <div className={`shrink-0 ${CONTROL_WIDTH}`}>{control}</div>
-      </div>
+      ) : (
+        <div className="flex items-start justify-between gap-6 py-3.5" title={buildTooltip(spec)}>
+          {headerBlock}
+          <div className={`shrink-0 ${CONTROL_WIDTH}`}>{control}</div>
+        </div>
+      )}
 
-      {secretEnvKey && (
+      {fixedSecret !== null && (
         <SecretDialog
           open={secretOpen}
-          envKey={value}
+          envKey={fixedSecret.envVar}
           onClose={() => setSecretOpen(false)}
           onChanged={() => undefined}
         />

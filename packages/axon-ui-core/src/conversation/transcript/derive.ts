@@ -97,19 +97,67 @@ export function compactDuration(durationMs: number | null): string {
 /**
  * 工作状态行文案。
  *
- * 三个事实源，按先后：正文还在装载（打开会话、历史回放没落地）时确实一个请求都还没发，
- * 写「正在加载会话…」；装载完成后才认 provider 阶段事件；一个阶段事实都没到时写中性的
- * 「正在准备本轮…」。
+ * 两段口径：正文还在装载（打开会话、历史回放没落地）时确实一个请求都还没发，写
+ * 「正在加载会话…」，也不给轮次前缀（此刻的轮次序号还没有可信来源）；装载完成后按本轮
+ * 真实阶段排一句话，并以「第 N 轮 · 」打头（N 与「第 N 轮改动」同一份口径）。
+ *
+ * 阶段按强到弱取第一份成立的事实：有工具行在跑、思考流没收口、provider 阶段事实、
+ * 正文还在流式，全都还没有才写中性的「正在准备本轮…」。工具与思考是 durable 事实，
+ * 比 provider 阶段新：它们在跑时不能用上一段请求留下的「生成中」顶替，否则工具跑了一
+ * 分钟，状态行还写着模型正在生成；provider 阶段帧是易失帧，工具执行期间根本不会到达，
+ * 只认它就会在整段工具执行期间停在上一句甚至中性句上。
  *
  * 这一段里做的是本轮自己的准备（记忆检索、payload 组装），一个供应商请求都还没发出，
  * 写「正在连接供应商」等于替一次还没发生的请求编造；也不拿配置投影出来的路由顶替，
  * 因为渠道是运行时按池、亲和与健康选出来的，配置里的第一条不一定就是真正被请求的那一家。
  * 中断提示由状态行自己拼装（`按 ESC 中断`），不混进主文案里。
  */
-export function workingStatusPrimary(activity: string | null, loading = false): string {
+export function workingStatusPrimary(
+  turn: TurnState | null,
+  loading = false,
+  turnNumber = 0,
+): string {
   if (loading) return '正在加载会话…';
+  const phase = turnPhase(turn);
+  return turnNumber > 0 ? `第 ${turnNumber} 轮 · ${phase}` : phase;
+}
+
+/** 一个阶段事实都没有时的中性句：这一段里做的是本轮准备，一个请求都还没发出。 */
+const PREPARING_PHASE = '正在准备本轮…';
+
+/** 工具行「还在跑」的判据：与时间线上那一行同源（见 `Transcript` 的 `ToolBlock`）。 */
+const TOOL_IN_FLIGHT: ReadonlySet<string> = new Set(['running', 'started', 'waiting']);
+
+/** 本轮此刻的真实阶段；只有确实没有阶段事实时才退回中性句。 */
+function turnPhase(turn: TurnState | null): string {
+  if (turn === null) return PREPARING_PHASE;
+  /*
+   * 一次遍历取全三份阶段事实：这一行在流式期间每帧都要重算，因此既不建中间数组，
+   * 也不对同一批单元扫三遍。工具序号边扫边数，与时间线上那几行的先后一致。
+   */
+  let toolOrdinal = 0;
+  let runningTool: number | null = null;
+  let reasoning = false;
+  let streaming = false;
+  for (const cell of turn.cells) {
+    if (cell.role === 'tool') {
+      toolOrdinal += 1;
+      // 并行工具调用时取先出现的那一条，与时间线上先亮起的那一行一致。
+      if (runningTool === null && TOOL_IN_FLIGHT.has(cell.status)) runningTool = toolOrdinal;
+      continue;
+    }
+    if (cell.role === 'reasoning') {
+      if (!cell.done) reasoning = true;
+      continue;
+    }
+    if (cell.role === 'assistant' && cell.streaming) streaming = true;
+  }
+  if (runningTool !== null) return `工具执行中（第 ${runningTool} 个）`;
+  if (reasoning) return '思考中';
+  const activity = turn.activity;
   if (activity !== null && activity.trim().length > 0) return activity;
-  return '正在准备本轮…';
+  if (streaming) return '生成中';
+  return PREPARING_PHASE;
 }
 
 /** 输入坞工作状态行的完整载荷：文案、耗时、排队与能否中断。 */
@@ -128,15 +176,17 @@ export interface WorkingLine {
  * 派生：工作状态行的载荷。
  *
  * 四个读数同源：文案来自 `workingStatusPrimary`，中断提示与装载同源反转。因此
- * 「正在加载会话」与「按 ESC 中断」不可能同时出现。
+ * 「正在加载会话」与「按 ESC 中断」不可能同时出现。`turnNumber` 是这一轮在会话里的
+ * 序号（从 1 起），由调用方按同一份 `state.turns` 的下标给出；未知时传 0，文案不带前缀。
  */
 export function workingLineOf(
   turn: TurnState | null,
   queued: number,
   loading: boolean,
+  turnNumber = 0,
 ): WorkingLine {
   return {
-    primary: workingStatusPrimary(turn?.activity ?? null, loading),
+    primary: workingStatusPrimary(turn, loading, turnNumber),
     elapsedMs: turn?.elapsedMs ?? null,
     queued,
     interruptible: !loading,
@@ -198,16 +248,28 @@ export function requeueableSteers(turns: TurnState[]): CarriedPrompt[] {
 }
 
 /**
+ * 最后一条仍在跑的轮次下标（从 0 起）；没有在跑的轮次时返回 -1。
+ *
+ * 不取「数组最后一条」：一条发送失败的本地轮次也会排在末尾。下标加一就是轮次序号，
+ * 工作状态行的「第 N 轮」与时间线上的「第 N 轮改动」因此读同一条事实。
+ */
+export function lastRunningTurnIndex(turns: readonly TurnState[]): number {
+  for (let index = turns.length - 1; index >= 0; index -= 1) {
+    const status = turns[index].status;
+    if (status === 'pending' || status === 'streaming') return index;
+  }
+  return -1;
+}
+
+/**
  * 正在跑的那一轮里「运行中追加」的那些单元。
  *
  * 只看最后一条未收口的轮次：早先轮次里的追加消息都已经有结论了。
  */
 function appendedCells(turns: TurnState[]): TurnState['cells'] {
-  const running = [...turns]
-    .reverse()
-    .find((turn) => turn.status === 'pending' || turn.status === 'streaming');
-  if (running === undefined) return [];
-  return running.cells.filter((cell) => cell.role === 'user' && cell.steer === true);
+  const running = lastRunningTurnIndex(turns);
+  if (running < 0) return [];
+  return turns[running].cells.filter((cell) => cell.role === 'user' && cell.steer === true);
 }
 
 /** 把排队单元投影成可重发的载荷。 */

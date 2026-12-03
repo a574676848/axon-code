@@ -23,7 +23,7 @@ import { ConversationActionsProvider, UnfoldingProvider } from '@axon/ui-core/co
 import { useConversationActionsValue } from '@axon/ui-core/components/conversation/useConversationActionsValue';
 import { sessionReferenceIndex } from '@axon/ui-core/components/conversation/referenceAnchors';
 import type { ConversationMcp } from '@axon/ui-core/conversation/useConversationMcp';
-import { changedFilesOf, workingLineOf } from '@axon/ui-core/conversation/transcript';
+import { changedFilesOf, lastRunningTurnIndex, workingLineOf } from '@axon/ui-core/conversation/transcript';
 import type { SessionRuntimeFacts } from '@axon/ui-core/conversation/runtimeFacts';
 import {
   effectiveSessionModelHint,
@@ -225,19 +225,17 @@ export const ConversationView: React.FC<ConversationViewProps> = ({
    * 工作状态行的主语：最后一条真正在跑的轮次。
    *
    * 不取「数组最后一条」：一条发送失败的本地轮次也会排在末尾，用它会让状态行
-   * 显示错误的阶段与耗时。
+   * 显示错误的阶段与耗时。下标加一即轮次序号，与时间线上的「第 N 轮改动」同一口径。
    */
-  const runningTurn =
-    [...conversation.state.turns]
-      .reverse()
-      .find((turn) => turn.status === 'pending' || turn.status === 'streaming') ?? null;
+  const runningTurnAt = lastRunningTurnIndex(conversation.state.turns);
+  const runningTurn = runningTurnAt < 0 ? null : conversation.state.turns[runningTurnAt];
   /*
    * 工作状态行在整轮运行期间都在：耗时与中断提示是这一行的职责。正文装载期间同样要它
-   * 在场：那一句「正在加载会话…」是这段时间唯一的可见进展。文案只认 provider 阶段事实。
+   * 在场：那一句「正在加载会话…」是这段时间唯一的可见进展。文案按本轮的阶段事实排出。
    */
   const workingLine =
     selection !== null && (conversation.working || conversation.loadingHistory)
-      ? workingLineOf(runningTurn, conversation.queued, conversation.loadingHistory)
+      ? workingLineOf(runningTurn, conversation.queued, conversation.loadingHistory, runningTurnAt + 1)
       : null;
 
   const { settling, slowOpening } = useOpeningStage(conversation.opening, sessionKey);

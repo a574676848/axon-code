@@ -1,7 +1,7 @@
 //! 原始配置键的轻量读取。
 //!
 //! 桌面端的连接端点解析在**每次请求前**都要重新确认网关监听地址：它必须只读
-//! `remote.gateway.http_bind` 与 `remote.gateway.websocket_bind` 这两个键，不能走
+//! `remote.gateway.http_bind` 这个键，不能走
 //! [`crate::ConfigLoader::load_from_path`] 那条「解析全文 + 归一化 + 全量校验」的重路径。
 //! 每次请求做一次全量配置校验会让端点解析变成请求路径上最贵的一步，而且校验失败
 //! 会让一条本来只是「读端口」的请求整条失败。
@@ -66,8 +66,6 @@ mod tests {
     const SAMPLE: &str = r#"
 [remote.gateway]
 http_bind = "127.0.0.1:4242"
-websocket_bind = "127.0.0.1:4243"
-api_token_env = "AXON_GATEWAY_API_TOKEN"
 
 [agent]
 log_level = "info"
@@ -97,12 +95,12 @@ log_level = "info"
             &path,
             &[
                 "remote.gateway.http_bind",
-                "remote.gateway.websocket_bind",
+                "agent.log_level",
                 "remote.gateway.missing",
             ],
         );
         assert_eq!(values[0].as_deref(), Some("127.0.0.1:4242"));
-        assert_eq!(values[1].as_deref(), Some("127.0.0.1:4243"));
+        assert_eq!(values[1].as_deref(), Some("info"));
         assert_eq!(values[2], None);
 
         let _ = fs::remove_dir_all(&dir);

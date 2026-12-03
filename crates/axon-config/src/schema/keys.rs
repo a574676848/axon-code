@@ -100,26 +100,15 @@ fn get_non_terminal_config_value(config: &AxonConfig, key: &str) -> Option<Confi
         "channel_balancer.affinity_ttl_ms" => Some(ConfigValue::Unsigned(
             config.channel_balancer.affinity_ttl_ms,
         )),
-        "channel_balancer.telemetry_persistence_enabled" => Some(ConfigValue::Bool(
-            config.channel_balancer.telemetry_persistence_enabled,
-        )),
         "memory.embedding.enabled" => Some(ConfigValue::Bool(config.memory.embedding.enabled)),
         "memory.embedding.model" => {
             Some(ConfigValue::String(config.memory.embedding.model.clone()))
         }
-        "remote.gateway.api_token_env"
-        | "remote.gateway.http_bind"
-        | "remote.gateway.websocket_bind"
-        | "remote.gateway.auth_keys"
-        | "remote.gateway.legacy_token_enabled"
-        | "remote.gateway.mdns_enabled"
+        "remote.gateway.http_bind"
         | "remote.tunnel.enabled"
         | "remote.tunnel.relay_urls"
-        | "remote.tunnel.p2p_enabled"
-        | "remote.tunnel.udp_reflect_addr"
         | "remote.push.enabled"
         | "remote.push.relay_url"
-        | "remote.push.relay_token_env"
         | "remote.push.default_privacy_mode" => get_remote_config_value(config, key),
         "voice.front_model" => Some(ConfigValue::String(
             config.voice.front_model.clone().unwrap_or_default(),
@@ -130,37 +119,15 @@ fn get_non_terminal_config_value(config: &AxonConfig, key: &str) -> Option<Confi
 
 fn get_remote_config_value(config: &AxonConfig, key: &str) -> Option<ConfigValue> {
     match key {
-        "remote.gateway.api_token_env" => Some(ConfigValue::String(
-            config.remote.gateway.api_token_env.clone(),
-        )),
         "remote.gateway.http_bind" => {
             Some(ConfigValue::String(config.remote.gateway.http_bind.clone()))
-        }
-        "remote.gateway.websocket_bind" => Some(ConfigValue::String(
-            config.remote.gateway.websocket_bind.clone(),
-        )),
-        "remote.gateway.auth_keys" => {
-            Some(ConfigValue::String(config.remote.gateway.auth_keys.clone()))
-        }
-        "remote.gateway.legacy_token_enabled" => Some(ConfigValue::Bool(
-            config.remote.gateway.legacy_token_enabled,
-        )),
-        "remote.gateway.mdns_enabled" => {
-            Some(ConfigValue::Bool(config.remote.gateway.mdns_enabled))
         }
         "remote.tunnel.enabled" => Some(ConfigValue::Bool(config.remote.tunnel.enabled)),
         "remote.tunnel.relay_urls" => {
             Some(ConfigValue::String(config.remote.tunnel.relay_urls.clone()))
         }
-        "remote.tunnel.p2p_enabled" => Some(ConfigValue::Bool(config.remote.tunnel.p2p_enabled)),
-        "remote.tunnel.udp_reflect_addr" => Some(ConfigValue::String(
-            config.remote.tunnel.udp_reflect_addr.clone(),
-        )),
         "remote.push.enabled" => Some(ConfigValue::Bool(config.remote.push.enabled)),
         "remote.push.relay_url" => Some(ConfigValue::String(config.remote.push.relay_url.clone())),
-        "remote.push.relay_token_env" => Some(ConfigValue::String(
-            config.remote.push.relay_token_env.clone(),
-        )),
         "remote.push.default_privacy_mode" => Some(ConfigValue::String(
             config.remote.push.default_privacy_mode.clone(),
         )),
@@ -212,9 +179,6 @@ fn set_core_config_value(config: &mut AxonConfig, key: &str, raw_value: &str) ->
         "channel_balancer.affinity_ttl_ms" => {
             config.channel_balancer.affinity_ttl_ms = parse_u64(raw_value)?;
         }
-        "channel_balancer.telemetry_persistence_enabled" => {
-            config.channel_balancer.telemetry_persistence_enabled = parse_bool(raw_value)?;
-        }
         "memory.embedding.enabled" => {
             config.memory.embedding.enabled = parse_bool(raw_value)?;
         }
@@ -233,24 +197,8 @@ fn set_core_config_value(config: &mut AxonConfig, key: &str, raw_value: &str) ->
 
 fn set_remote_config_value(config: &mut AxonConfig, key: &str, raw_value: &str) -> AxonResult<()> {
     match key {
-        "remote.gateway.api_token_env" => {
-            config.remote.gateway.api_token_env = parse_string(raw_value)?;
-        }
         "remote.gateway.http_bind" => {
             config.remote.gateway.http_bind = parse_string(raw_value)?;
-        }
-        "remote.gateway.websocket_bind" => {
-            config.remote.gateway.websocket_bind = parse_string(raw_value)?;
-        }
-        "remote.gateway.auth_keys" => {
-            // 空串是合法取值：表示走运行时根下的默认路径，因此不走 parse_string 的非空校验。
-            config.remote.gateway.auth_keys = raw_value.trim().to_owned();
-        }
-        "remote.gateway.legacy_token_enabled" => {
-            config.remote.gateway.legacy_token_enabled = parse_bool(raw_value)?;
-        }
-        "remote.gateway.mdns_enabled" => {
-            config.remote.gateway.mdns_enabled = parse_bool(raw_value)?;
         }
         "remote.tunnel.enabled" => {
             config.remote.tunnel.enabled = parse_bool(raw_value)?;
@@ -258,20 +206,11 @@ fn set_remote_config_value(config: &mut AxonConfig, key: &str, raw_value: &str) 
         "remote.tunnel.relay_urls" => {
             config.remote.tunnel.relay_urls = raw_value.trim().to_owned();
         }
-        "remote.tunnel.p2p_enabled" => {
-            config.remote.tunnel.p2p_enabled = parse_bool(raw_value)?;
-        }
-        "remote.tunnel.udp_reflect_addr" => {
-            config.remote.tunnel.udp_reflect_addr = raw_value.trim().to_owned();
-        }
         "remote.push.enabled" => {
             config.remote.push.enabled = parse_bool(raw_value)?;
         }
         "remote.push.relay_url" => {
             config.remote.push.relay_url = raw_value.trim().to_owned();
-        }
-        "remote.push.relay_token_env" => {
-            config.remote.push.relay_token_env = raw_value.trim().to_owned();
         }
         "remote.push.default_privacy_mode" => {
             config.remote.push.default_privacy_mode = parse_string(raw_value)?;

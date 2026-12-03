@@ -465,7 +465,7 @@ async fn blocks_ssrf_push_endpoints_and_skips_revoked_key_devices() {
 
     // 吊销 Key 后，即使设备仍在存储中也不再接收离线事件推送
     let key_dir = tempfile::TempDir::new().unwrap();
-    let key_store = GatewayKeyStore::open(key_dir.path(), "").unwrap();
+    let key_store = GatewayKeyStore::open(key_dir.path()).unwrap();
     let issued = key_store.create("Alice Phone").unwrap();
     let active_identity = GatewayIdentity::Key {
         id: issued.id.clone(),

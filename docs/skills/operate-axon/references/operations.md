@@ -30,12 +30,11 @@ axon run --continue <prompt>
 
 ## HTTP 与 WebSocket 接口
 
-两个面都随 Daemon 提供，写入 config 的 `remote.gateway.*` 决定监听地址，凭据由 `remote.gateway.api_token_env` 指定的环境变量或配置相邻 env 文件提供。
+HTTP 与 WebSocket 共用一个端口随 Daemon 提供，写入 config 的 `remote.gateway.http_bind` 决定监听地址，凭据由环境变量 `AXON_GATEWAY_API_TOKEN` 或配置相邻 env 文件提供。
 
 ```text
-axon config get remote.gateway.http_bind         # Gateway HTTP 面
-axon config get remote.gateway.websocket_bind    # Gateway WebSocket 面
-axon daemon status                               # 两个面都要求 Daemon 处于 running
+axon config get remote.gateway.http_bind         # Gateway 单端口监听地址（HTTP + /gateway/v1/ws）
+axon daemon status                               # 要求 Daemon 处于 running
 ```
 
 - 单个接口调用：本 Skill 目录下的 `scripts/gateway-http.ps1` 与 `scripts/gateway-ws.ps1`，两者都会按运行态配置解析监听地址与 token，并打印原始回执。

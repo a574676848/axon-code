@@ -16,6 +16,24 @@ interface ConfigCopy {
   detail?: string;
 }
 
+/** 多行长文本输入形态配置。 */
+export interface MultilineFieldSpec {
+  /** 初始显示行数。 */
+  rows: number;
+  /** 占位示例文案。 */
+  placeholder: string;
+  /** 是否使用等宽字体展示地址与网址。 */
+  mono?: boolean;
+}
+
+/** 与配置项绑定的固定环境变量密钥按钮。 */
+export interface ConfigSecretAction {
+  /** 写入 `.env` 的目标环境变量名。 */
+  envVar: string;
+  /** 按钮中文文案。 */
+  buttonLabel: string;
+}
+
 /** 按配置键登记的文案。 */
 const CONFIG_COPY: Record<string, ConfigCopy> = {
   // 通用设置
@@ -41,66 +59,107 @@ const CONFIG_COPY: Record<string, ConfigCopy> = {
     label: '通道亲和时长',
     detail: '同一任务固定走同一通道的时长，单位毫秒',
   },
-  'channel_balancer.telemetry_persistence_enabled': {
-    label: '保存渠道遥测',
-    detail: '是否把渠道指标落盘留存',
-  },
 
   // 记忆
   'memory.embedding.enabled': { label: '启用记忆检索', detail: '是否开启长期记忆的向量检索' },
   'memory.embedding.model': { label: '向量模型', detail: '用于记忆检索的嵌入模型' },
 
   // 远控
-  'remote.gateway.api_token_env': {
-    label: '网关密钥变量名',
-    detail: '存放网关访问密钥的环境变量',
-  },
-  'remote.gateway.http_bind': { label: 'HTTP 监听地址', detail: '接收 Webhook 的地址' },
-  'remote.gateway.websocket_bind': {
-    label: 'WebSocket 监听地址',
-    detail: '接收长连接的地址',
-  },
-  'remote.gateway.auth_keys': {
-    label: '多 Key 存储路径',
-    detail: '留空时使用运行目录下的默认文件',
-  },
-  'remote.gateway.legacy_token_enabled': {
-    label: '保留全局密钥通道',
-    detail: '关闭后业务接口只接受已签发的 Key',
+  'remote.gateway.http_bind': {
+    label: '服务监听地址',
+    detail: '本机与局域网连接的地址和端口，改到局域网地址后自动可被同网设备发现',
   },
   'remote.tunnel.enabled': {
-    label: '启用零配置穿透',
-    detail: '开启后 Daemon 主动建连 Relay 中继并支持端到端加密访问',
+    label: '开启外网穿透',
+    detail: '开启后可经中继端到端加密访问，无需公网地址或路由端口转发',
   },
   'remote.tunnel.relay_urls': {
-    label: '中继节点地址列表',
-    detail: '填写一个或多个 axon-relay WebSocket 地址，多个用逗号分隔',
-  },
-  'remote.tunnel.p2p_enabled': {
-    label: '并行 P2P 直连升级',
-    detail: '允许握手后自动探测并升级为 UDP 点对点直连以降低延迟',
-  },
-  'remote.tunnel.udp_reflect_addr': {
-    label: 'UDP 地址反射器',
-    detail: '可选填写公网反射地址（host:port）辅助穿透对称型 NAT',
+    label: '中继服务器地址',
+    detail: '支持填写多个中继地址，每行一个或用逗号分隔',
   },
   'remote.push.enabled': {
-    label: '启用移动端推送',
-    detail: '开启后移动端离线时通过系统推送或回调通知回合与提问事件',
+    label: '开启离线消息推送',
+    detail: '手机端离开应用后，通过系统通知提醒新回复和待回答提问',
   },
   'remote.push.relay_url': {
-    label: '推送中继地址',
-    detail: '填写无状态 axon-push-relay 服务地址（APNs 与 FCM 经此转发）',
-  },
-  'remote.push.relay_token_env': {
-    label: '推送中继令牌环境变量',
-    detail: '只保存环境变量名；中继请求时从运行态环境读取 Bearer 令牌',
+    label: '推送转发地址',
+    detail: '苹果与安卓系统推送所需的转发服务地址，其他推送方式可留空',
   },
   'remote.push.default_privacy_mode': {
-    label: '推送默认隐私模式',
-    detail: '控制通知默认文案：redacted 隐藏具体内容，summary 附带简短摘要',
+    label: '通知预览内容',
+    detail: '决定锁屏和通知栏是否展示对话内容摘要',
   },
 };
+
+/** 枚举配置项的中文下拉选项映射：UI 展示中文，写入配置仍保留后端英文枚举。 */
+const CONFIG_OPTION_LABELS: Record<string, Record<string, string>> = {
+  'agent.reasoning_effort': {
+    none: '不开启',
+    minimal: '极简',
+    low: '较低',
+    medium: '适中',
+    high: '较高',
+    xhigh: '极高',
+    max: '最高',
+  },
+  'agent.log_level': {
+    trace: '追踪（最详细）',
+    debug: '调试',
+    info: '信息',
+    warn: '警告（默认）',
+    error: '仅错误',
+  },
+  'remote.push.default_privacy_mode': {
+    redacted: '隐藏正文，仅提示状态',
+    summary: '附带简短摘要',
+  },
+};
+
+/** 适合多行输入与纵向拉伸展示的长文本配置项。 */
+const CONFIG_MULTILINE_SPECS: Record<string, MultilineFieldSpec> = {
+  'remote.tunnel.relay_urls': {
+    rows: 3,
+    placeholder: 'wss://relay.example.com/relay/v1/ws\n支持每行一个或用逗号分隔',
+    mono: true,
+  },
+  'remote.push.relay_url': {
+    rows: 2,
+    placeholder: 'https://push-relay.example.com',
+    mono: true,
+  },
+};
+
+/** 关联固定环境变量凭据的便捷配置入口。 */
+const CONFIG_SECRET_ACTIONS: Record<string, ConfigSecretAction> = {
+  'remote.gateway.http_bind': {
+    envVar: 'AXON_GATEWAY_API_TOKEN',
+    buttonLabel: '配置管理员密钥',
+  },
+  'remote.push.relay_url': {
+    envVar: 'AXON_PUSH_RELAY_TOKEN',
+    buttonLabel: '配置转发密钥',
+  },
+};
+
+/** 判断配置键是否已登记中文产品化文案。 */
+export function hasConfigCopy(key: string): boolean {
+  return Object.hasOwn(CONFIG_COPY, key);
+}
+
+/** 取枚举选项的中文展示文案；未登记时回落原始枚举值。 */
+export function configOptionLabel(key: string, value: string): string {
+  return CONFIG_OPTION_LABELS[key]?.[value] ?? value;
+}
+
+/** 取多行可拉伸输入配置；非多行字段返回 null。 */
+export function configMultilineSpec(key: string): MultilineFieldSpec | null {
+  return CONFIG_MULTILINE_SPECS[key] ?? null;
+}
+
+/** 取绑定固定环境变量密钥的快捷入口；未绑定时返回 null。 */
+export function configSecretAction(key: string): ConfigSecretAction | null {
+  return CONFIG_SECRET_ACTIONS[key] ?? null;
+}
 
 /** 判断文本里是否含中文。 */
 function hasChinese(text: string): boolean {
