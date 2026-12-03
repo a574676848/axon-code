@@ -335,6 +335,7 @@ function applyWireEvent(
     return withTurn(state, position, (turn) => ({
       ...turn,
       activity: providerActivity(provider),
+      providerRoute: providerRouteOf(provider),
     }));
   }
 
@@ -570,6 +571,19 @@ function providerActivity(status: WireProviderStatus): string {
     default:
       return route;
   }
+}
+
+/**
+ * 本轮真实请求所在的渠道（`供应商/模型`）。
+ *
+ * 换渠道那一帧以**接手的那一家**为准：这一轮接下来被请求的就是目标渠道。活动文案里
+ * 的 `前一家 → 后一家` 仍由 `providerActivity` 自己拼，两者各取所需、不互相推导。
+ */
+function providerRouteOf(status: WireProviderStatus): string {
+  if (status.nextProvider !== undefined && status.nextModel !== undefined) {
+    return `${status.nextProvider}/${status.nextModel}`;
+  }
+  return `${status.provider}/${status.model}`;
 }
 
 /** 运行指标帧：只写指标，不产生正文单元；按归属或订阅标识定位轮次。 */

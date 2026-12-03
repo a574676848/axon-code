@@ -29,6 +29,7 @@ export function emptyTurn(turnId: string, nowMs: number): TurnState {
     generationOutputTokens: null,
     generationReasoningTokens: null,
     activity: null,
+    providerRoute: null,
     firstEventAtMs: null,
     lastEventAtMs: null,
     settledAt: null,

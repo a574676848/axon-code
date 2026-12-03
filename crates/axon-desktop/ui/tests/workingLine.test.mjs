@@ -14,8 +14,8 @@ import assert from 'node:assert/strict';
 import { lastRunningTurnIndex, workingLineOf } from '../src/conversation/transcript/derive.ts';
 
 /** 造一轮在跑的快照；状态行只读这几个字段。 */
-function turn(activity, elapsedMs, cells = []) {
-  return { activity, elapsedMs, cells };
+function turn(activity, elapsedMs, cells = [], providerRoute = null) {
+  return { activity, elapsedMs, cells, providerRoute };
 }
 
 test('正文装载中只写加载句，且不承诺 ESC', () => {
@@ -37,13 +37,19 @@ test('装载完成后按真实阶段写明第几轮', () => {
   assert.equal(line.interruptible, true);
 });
 
-test('工具在跑时写工具执行中（第 M 个），序号按本轮全部调用数', () => {
+test('工具在跑时写工具执行中（第 M 个），渠道与阶段同时在场', () => {
   const cells = [
     { id: 'tool-1', role: 'tool', status: 'completed' },
     { id: 'tool-2', role: 'tool', status: 'running' },
   ];
+  const line = workingLineOf(turn(null, 3_000, cells, 'amd/Qwen3.8-27B'), 0, false, 2);
+  assert.equal(line.primary, '第 2 轮 · amd/Qwen3.8-27B 工具执行中（第 2 个）');
+});
+
+test('没有渠道事实时只写阶段，不伪造供应商', () => {
+  const cells = [{ id: 'tool-1', role: 'tool', status: 'running' }];
   const line = workingLineOf(turn(null, 3_000, cells), 0, false, 2);
-  assert.equal(line.primary, '第 2 轮 · 工具执行中（第 2 个）');
+  assert.equal(line.primary, '第 2 轮 · 工具执行中（第 1 个）');
 });
 
 test('没有阶段事实时写中性句', () => {

@@ -107,6 +107,10 @@ export function compactDuration(durationMs: number | null): string {
  * 分钟，状态行还写着模型正在生成；provider 阶段帧是易失帧，工具执行期间根本不会到达，
  * 只认它就会在整段工具执行期间停在上一句甚至中性句上。
  *
+ * 但阶段被顶替不等于渠道消失：这一行一律读作「供应商/模型 id 加阶段」，工具与思考期间
+ * 渠道取本轮最后一条真实请求（`providerRoute`）。用户因此始终看得见这一轮跑在哪一家，
+ * 又不会被一句已经过期的「生成中」误导。
+ *
  * 这一段里做的是本轮自己的准备（记忆检索、payload 组装），一个供应商请求都还没发出，
  * 写「正在连接供应商」等于替一次还没发生的请求编造；也不拿配置投影出来的路由顶替，
  * 因为渠道是运行时按池、亲和与健康选出来的，配置里的第一条不一定就是真正被请求的那一家。
@@ -152,12 +156,24 @@ function turnPhase(turn: TurnState | null): string {
     }
     if (cell.role === 'assistant' && cell.streaming) streaming = true;
   }
-  if (runningTool !== null) return `工具执行中（第 ${runningTool} 个）`;
-  if (reasoning) return '思考中';
+  const route = turn.providerRoute;
+  if (runningTool !== null) return routeWith(route, `工具执行中（第 ${runningTool} 个）`);
+  if (reasoning) return routeWith(route, '思考中');
   const activity = turn.activity;
   if (activity !== null && activity.trim().length > 0) return activity;
   if (streaming) return '生成中';
   return PREPARING_PHASE;
+}
+
+/**
+ * 把渠道拼在阶段前面。
+ *
+ * 这一行一律读作「供应商/模型 id 加阶段」：工具与思考期间不会有新的 provider 帧，
+ * 渠道取本轮最后一条真实请求，因此 id 与阶段同时在场；一条渠道事实都没有时只写阶段，
+ * 不拿配置投影出来的路由冒充。
+ */
+function routeWith(route: string | null, phase: string): string {
+  return route === null || route.length === 0 ? phase : `${route} ${phase}`;
 }
 
 /** 输入坞工作状态行的完整载荷：文案、耗时、排队与能否中断。 */

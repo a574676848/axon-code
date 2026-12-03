@@ -329,6 +329,15 @@ export interface TurnState {
   generationReasoningTokens: number | null;
   /** 生成中的实时状态行，来自 provider 状态事件。 */
   activity: string | null;
+  /**
+   * 本轮真实请求所在的渠道（`供应商/模型`），来自 provider 状态事件。
+   *
+   * 与 `activity` 分开存一份结构化事实：那一句是拼好的整句（失败原因里还带空格与冒号，
+   * 换渠道时是 `前一家 → 后一家`），工具与思考阶段要在阶段前面补一条渠道，从整句里
+   * 反解 id 必错。工具执行期间不会有新的 provider 帧，因此这份值停在最后一条真实请求上，
+   * 正是「这一轮跑在哪一家」的答案。
+   */
+  providerRoute: string | null;
   /** 本轮第一条 durable 事件的记录时间；回放时用来还原真实耗时。 */
   firstEventAtMs: number | null;
   /** 本轮最后一条 durable 事件的记录时间。 */

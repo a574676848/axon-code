@@ -101,7 +101,7 @@ test('轮次序号只在装载完成后出现，序号未知时不编一个', ()
     assert.equal(workingStatusPrimary(step.turn, false, 0), 'amd/Qwen3.8-27B 生成中');
 });
 
-test('工具在跑时写工具执行中，盖过上一段请求留下的供应商阶段', () => {
+test('工具在跑时写工具执行中，渠道与阶段同时在场、不沿用上一段的生成中', () => {
     let state = advance(openTurn(), 'providerStatus', {
         provider: 'amd',
         model: 'Qwen3.8-27B',
@@ -123,9 +123,36 @@ test('工具在跑时写工具执行中，盖过上一段请求留下的供应�
     assert.equal(turn.activity, 'amd/Qwen3.8-27B 生成中', 'provider 阶段仍是上一段请求留下的');
     assert.equal(
         workingStatusPrimary(turn, false, 2),
-        '第 2 轮 · 工具执行中（第 2 个）',
-        '第二个工具在跑，序号要数到 2，且不沿用生成中',
+        '第 2 轮 · amd/Qwen3.8-27B 工具执行中（第 2 个）',
+        '第二个工具在跑，序号要数到 2，渠道也不能被阶段顶掉',
     );
+});
+
+test('一条渠道事实都没有时只写阶段，不伪造供应商', () => {
+    let state = advance(openTurn(), 'toolCall', {
+        partId: 'tool-1',
+        toolCallId: 'tool-1',
+        toolName: 'read_file',
+        toolKind: 'file',
+        summary: '读取文件',
+        argumentsSummary: '{"path":"src/main.ts"}',
+    }).state;
+    assert.equal(state.turns[state.turns.length - 1].providerRoute, null);
+    assert.equal(workingStatusPrimary(state.turns[state.turns.length - 1], false, 2), '第 2 轮 · 工具执行中（第 1 个）');
+});
+
+test('换渠道时渠道取接手的那一家，活动文案仍写全前因后果', () => {
+    const step = advance(openTurn(), 'providerStatus', {
+        provider: 'sensenova',
+        model: 'sensenova-6.8-flash-lite',
+        phase: 'failover',
+        transport: 'http',
+        attemptIndex: 1,
+        nextProvider: 'amd',
+        nextModel: 'Qwen3.8-27B',
+    });
+    assert.equal(step.turn.providerRoute, 'amd/Qwen3.8-27B', '这一轮接下来被请求的是目标渠道');
+    assert.equal(step.line, 'sensenova/sensenova-6.8-flash-lite → amd/Qwen3.8-27B 正在切换渠道');
 });
 
 test('工具收口后回到供应商阶段，不把已完成的行算成在跑', () => {
@@ -140,7 +167,7 @@ test('工具收口后回到供应商阶段，不把已完成的行算成在跑',
     assert.equal(workingStatusPrimary(state.turns[state.turns.length - 1], false, 1), '第 1 轮 · amd/Qwen3.8-27B 生成中');
 });
 
-test('思考流没收口时写思考中，不被生成中顶替', () => {
+test('思考流没收口时写思考中，渠道与生成中都不被顶掉', () => {
     let state = advance(openTurn(), 'providerStatus', {
         provider: 'amd',
         model: 'Qwen3.8-27B',
@@ -149,7 +176,10 @@ test('思考流没收口时写思考中，不被生成中顶替', () => {
         attemptIndex: 1,
     }).state;
     state = advance(state, 'reasoningStart', { partId: 'reasoning-1' }).state;
-    assert.equal(workingStatusPrimary(state.turns[state.turns.length - 1], false, 1), '第 1 轮 · 思考中');
+    assert.equal(
+        workingStatusPrimary(state.turns[state.turns.length - 1], false, 1),
+        '第 1 轮 · amd/Qwen3.8-27B 思考中',
+    );
 
     state = advance(state, 'reasoningEnd', { partId: 'reasoning-1' }).state;
     assert.equal(
