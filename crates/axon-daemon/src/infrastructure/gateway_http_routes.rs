@@ -91,10 +91,10 @@ pub(super) fn router(state: Arc<GatewayHttpState>, max_body_bytes: usize) -> Rou
 
 /// 访问日志：状态码、耗时与慢请求标记落在同一行，偶发卡顿事后可归因。
 ///
-/// 只有服务端错误（5xx）才记 WARNING。慢请求与客户端 4xx 属于正常运行时现象，
-/// 用 `slow=true` 保留可检索性即可：实测单日 1399 条访问日志告警里没有一条 5xx，
-/// 全是 status=200 的慢请求（1240 条）与探活 404（139 条），一律按 WARNING 记
-/// 只会把真正的告警淹掉。
+/// 分级：只有服务端错误（5xx）记 WARNING；慢请求与客户端 4xx 记 INFO 并带
+/// `slow=true` 便于检索；快速成功的 2xx 降为 DEBUG，桌面端轮询占绝大多数，
+/// 实测单日 8600 余条，全量落 INFO 会把真告警淹没并把日志文件推到 MB 级。
+/// 需要全量访问日志时把 log_level 调到 debug 即可。
 async fn access_log(
     State(state): State<Arc<GatewayHttpState>>,
     request: Request,
@@ -107,7 +107,13 @@ async fn access_log(
     let elapsed_ms = started.elapsed().as_millis();
     let status = response.status().as_u16();
     let slow = elapsed_ms >= SLOW_REQUEST_MS;
-    let level = if status >= 500 { "WARNING" } else { "INFO" };
+    let level = if status >= 500 {
+        "WARNING"
+    } else if slow || status >= 400 {
+        "INFO"
+    } else {
+        "DEBUG"
+    };
     state.log_access(
         level,
         &format!(
