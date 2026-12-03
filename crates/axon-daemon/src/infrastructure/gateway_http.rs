@@ -57,6 +57,8 @@ mod voice_tts_dashscope;
 mod voice_tts_stream;
 #[path = "voice_tts_volc.rs"]
 mod voice_tts_volc;
+#[path = "voice_uplink_denoiser.rs"]
+mod voice_uplink_denoiser;
 pub use super::gateway_http_handler::{GatewayHttpResponse, GatewayHttpRouteHandler};
 pub use gateway_voice::VoiceTimeouts;
 pub use gateway_voice_provider::{
@@ -491,13 +493,6 @@ impl GatewayAdapter for HttpGatewayAdapter {
             #[cfg(test)]
             voice_host: self.voice_host.clone(),
         });
-        // 关闭旧 token 通道是显式配置的结果：启动时留一行中文说明，避免事后把 401 误判成凭据失效。
-        if !state.context.legacy_token_enabled() {
-            state.log_access(
-                "INFO",
-                "Gateway 已关闭旧 token 通道（remote.gateway.legacy_token_enabled=false）：业务路由只接受已签发的 Key，全局 token 不再生效，管理面同时不可达",
-            );
-        }
         let handle = thread::spawn(move || run_server(listener, receiver, state));
         *self
             .handle

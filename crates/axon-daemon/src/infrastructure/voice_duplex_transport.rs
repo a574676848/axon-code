@@ -7,20 +7,27 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use axon_voice_bridge::axon_voice_protocol::{AudioEnd, Control, CueStatus, Frame};
+use axon_voice_bridge::axon_voice_protocol::{
+    AudioEnd, Control, CueStatus, Frame, decode_audio_in_slice, encode_audio_in_into,
+};
 use axon_voice_bridge::{HostTransport, TransportError};
 
 use super::gateway_voice_metrics::VoiceMetrics;
 use super::gateway_voice_worker::BoxedTransport;
 use super::voice_tts_stream::{TtsStreamEvent, TtsStreamHandle};
+use super::voice_uplink_denoiser::VoiceUplinkDenoiser;
 
 const TTS_WARMUP_TIMEOUT: Duration = Duration::from_secs(5);
+const UPLINK_SCRATCH_BYTES: usize = 3_200;
 
 /// 将独立 ASR 传输与可选会话级流式 TTS 句柄合成一路全双工 [`HostTransport`]。
 pub(super) struct DuplexVoiceTransport {
     asr: BoxedTransport,
     tts: Option<TtsStreamHandle>,
     metrics: Arc<VoiceMetrics>,
+    denoiser: VoiceUplinkDenoiser,
+    denoised_pcm: Vec<u8>,
+    asr_frame_buf: Vec<u8>,
     pending: VecDeque<Frame>,
     tts_active_epoch: Option<u32>,
     closed: bool,
@@ -37,6 +44,9 @@ impl DuplexVoiceTransport {
             asr,
             tts,
             metrics,
+            denoiser: VoiceUplinkDenoiser::new(),
+            denoised_pcm: Vec::with_capacity(UPLINK_SCRATCH_BYTES),
+            asr_frame_buf: Vec::with_capacity(UPLINK_SCRATCH_BYTES + 1),
             pending: VecDeque::new(),
             tts_active_epoch: None,
             closed: false,
@@ -132,9 +142,24 @@ impl HostTransport for DuplexVoiceTransport {
                 }
                 self.tts_active_epoch = None;
                 if cancel.reason != "turn_end" {
+                    self.denoiser.reset();
                     let _ = self.asr.send_control(control);
                 }
                 Ok(())
+            }
+            Control::SessionStart(_) => {
+                self.denoiser.reset();
+                self.asr.send_control(control)
+            }
+            Control::UtteranceEnd(_) => {
+                self.denoised_pcm.clear();
+                self.denoiser.flush_remainder(&mut self.denoised_pcm);
+                if !self.denoised_pcm.is_empty() {
+                    encode_audio_in_into(&self.denoised_pcm, &mut self.asr_frame_buf)
+                        .map_err(|error| TransportError::Write(format!("管道帧非法：{error}")))?;
+                    self.asr.send_bytes(&self.asr_frame_buf)?;
+                }
+                self.asr.send_control(control)
             }
             Control::Close => {
                 if let Some(tts) = self.tts.take() {
@@ -152,7 +177,16 @@ impl HostTransport for DuplexVoiceTransport {
         if self.closed {
             return Err(TransportError::Closed);
         }
-        self.asr.send_bytes(bytes)
+        let pcm = decode_audio_in_slice(bytes)
+            .map_err(|error| TransportError::Write(format!("管道帧非法：{error}")))?;
+        self.denoised_pcm.clear();
+        self.denoiser.process_pcm(pcm, &mut self.denoised_pcm);
+        if self.denoised_pcm.is_empty() {
+            return Ok(());
+        }
+        encode_audio_in_into(&self.denoised_pcm, &mut self.asr_frame_buf)
+            .map_err(|error| TransportError::Write(format!("管道帧非法：{error}")))?;
+        self.asr.send_bytes(&self.asr_frame_buf)
     }
 
     fn recv(&mut self, timeout: Duration) -> Result<Frame, TransportError> {

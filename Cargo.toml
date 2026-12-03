@@ -181,6 +181,7 @@ socket2 = "0.6"
 widestring = "1.2.1"
 windows-sys = { version = "0.61", default-features = false }
 zstd = "0.14"
+nnnoiseless = { version = "0.5.2", default-features = false }
 
 # TUI
 ratatui = { version = "0.30.2", features = ["crossterm_0_29", "scrolling-regions", "unstable-rendered-line-info"] }

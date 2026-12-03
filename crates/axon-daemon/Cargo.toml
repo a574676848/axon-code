@@ -20,6 +20,7 @@ axon-session-runtime = { path = "../axon-session-runtime" }
 axon-voice = { path = "../axon-voice" }
 axon-voice-bridge = { path = "../axon-voice-bridge" }
 axon-rustls-provider = { path = "../axon-rustls-provider" }
+nnnoiseless.workspace = true
 serde.workspace = true
 axum.workspace = true
 base64.workspace = true
