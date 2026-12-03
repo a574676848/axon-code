@@ -67,6 +67,16 @@ class MainActivity : TauriActivity() {
     setIntent(intent)
     AxonDeepLinkBridge.record(intent.dataString)
     AxonShareBridge.record(this, intent)
+    mainWebView?.evaluateJavascript(
+      "(function(){ if (window.__axonOnNewIntent) { window.__axonOnNewIntent(); } })()",
+      null,
+    )
+  }
+
+  override fun onDestroy() {
+    pendingPermissionRequest?.deny()
+    pendingPermissionRequest = null
+    super.onDestroy()
   }
 
   override fun onRequestPermissionsResult(
@@ -117,8 +127,21 @@ class MainActivity : TauriActivity() {
     webView.webChromeClient = object : WebChromeClient() {
       override fun onPermissionRequest(request: PermissionRequest?) {
         if (request == null) return
+        val originHost = request.origin?.host
+        if (originHost != "tauri.localhost" && originHost != "localhost") {
+          request.deny()
+          return
+        }
+        val allowResources = request.resources.filter {
+          it == PermissionRequest.RESOURCE_AUDIO_CAPTURE ||
+            it == PermissionRequest.RESOURCE_VIDEO_CAPTURE
+        }
+        if (allowResources.isEmpty()) {
+          request.deny()
+          return
+        }
         val needed = mutableListOf<String>()
-        for (res in request.resources) {
+        for (res in allowResources) {
           when (res) {
             PermissionRequest.RESOURCE_AUDIO_CAPTURE -> needed.add(Manifest.permission.RECORD_AUDIO)
             PermissionRequest.RESOURCE_VIDEO_CAPTURE -> needed.add(Manifest.permission.CAMERA)
@@ -128,7 +151,7 @@ class MainActivity : TauriActivity() {
           ContextCompat.checkSelfPermission(this@MainActivity, it) != PackageManager.PERMISSION_GRANTED
         }
         if (missing.isEmpty()) {
-          request.grant(request.resources)
+          request.grant(allowResources.toTypedArray())
         } else {
           pendingPermissionRequest?.deny()
           pendingPermissionRequest = request

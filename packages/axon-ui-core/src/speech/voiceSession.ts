@@ -1,4 +1,5 @@
-import { call, isDesktopHost } from '../backend';
+import { call, isNativeHost } from '../backend';
+import { getHostBridge } from '../hostBridge';
 import type { VoiceServerFrame } from './voiceProtocol';
 
 /*
@@ -58,11 +59,15 @@ export async function cancelVoiceSession(reason: 'user_cancel' | 'client_close' 
   await call('voice_cancel', { reason });
 }
 
-/** 订阅服务端语音帧；非桌面宿主返回空订阅。 */
+/** 订阅服务端语音帧；原生宿主（桌面或移动）支持，非宿主返回空订阅。 */
 export async function listenVoiceSession(
   handler: (frame: VoiceServerFrame) => void,
 ): Promise<() => void> {
-  if (!isDesktopHost()) return () => undefined;
+  if (!isNativeHost()) return () => undefined;
+  const bridge = getHostBridge();
+  if (bridge?.listen !== undefined) {
+    return bridge.listen<VoiceServerFrame>(VOICE_EVENT, handler);
+  }
   const { listen } = await import('@tauri-apps/api/event');
   return listen<VoiceServerFrame>(VOICE_EVENT, (event) => handler(event.payload));
 }

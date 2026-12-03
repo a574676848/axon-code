@@ -6,6 +6,7 @@ import android.net.Uri
 import android.os.Build
 import android.provider.OpenableColumns
 import android.util.Base64
+import java.io.ByteArrayOutputStream
 import org.json.JSONObject
 
 object AxonShareBridge {
@@ -73,8 +74,20 @@ object AxonShareBridge {
   private fun readBoundedBytes(context: Context, uri: Uri): ByteArray? {
     return try {
       context.contentResolver.openInputStream(uri)?.use { stream ->
-        val raw = stream.readNBytes(MAX_SHARED_BYTES + 1)
-        if (raw.isEmpty() || raw.size > MAX_SHARED_BYTES) null else raw
+        val out = ByteArrayOutputStream()
+        val buf = ByteArray(8192)
+        var total = 0
+        while (true) {
+          val read = stream.read(buf)
+          if (read <= 0) break
+          total += read
+          if (total > MAX_SHARED_BYTES) {
+            return null
+          }
+          out.write(buf, 0, read)
+        }
+        val raw = out.toByteArray()
+        if (raw.isEmpty()) null else raw
       }
     } catch (_: Exception) {
       null

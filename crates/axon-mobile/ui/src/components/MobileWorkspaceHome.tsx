@@ -3,6 +3,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import {
   latencyText,
+  loadConnectionState,
   retryProbe,
   setSessionSecret,
   switchProfile,
@@ -28,7 +29,12 @@ import {
   PlusIcon,
   RefreshIcon,
 } from '@axon/ui-core/icons';
-import { registerBackHandler, syncSystemBars, triggerHaptic } from '../layout/nativeBridge';
+import {
+  registerBackHandler,
+  registerNewIntentHandler,
+  syncSystemBars,
+  triggerHaptic,
+} from '../layout/nativeBridge';
 import type { MobileWindowClass } from '../layout/windowClass';
 import { useViewportInsets } from '../layout/useViewportInsets';
 import { useMobileShortcuts } from '../layout/useMobileShortcuts';
@@ -231,7 +237,11 @@ export const MobileWorkspaceHome: React.FC<MobileWorkspaceHomeProps> = ({
       }
     };
     document.addEventListener('visibilitychange', onVisibility);
-    return () => document.removeEventListener('visibilitychange', onVisibility);
+    const offNewIntent = registerNewIntentHandler(consumeDeepLink);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibility);
+      offNewIntent();
+    };
   }, [consumeDeepLink, retryWorkspaces]);
 
   useEffect(() => {
@@ -320,6 +330,8 @@ export const MobileWorkspaceHome: React.FC<MobileWorkspaceHomeProps> = ({
     triggerHaptic('selection');
     try {
       await switchProfile(profileId);
+      await loadConnectionState();
+      void retryWorkspaces();
       setConfigRevision((value) => value + 1);
       setHostSheetOpen(false);
     } finally {

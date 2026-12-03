@@ -27,6 +27,15 @@ export const isDesktopHost = (): boolean => {
   return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
 };
 
+/** 当前是否运行在任意 Tauri 原生宿主（桌面端或移动端）内。 */
+export const isNativeHost = (): boolean => {
+  const bridge = getHostBridge();
+  if (bridge !== null) {
+    return bridge.kind === 'desktop' || bridge.kind === 'app';
+  }
+  return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
+};
+
 /*
  * 只读命令的读取超时。
  *

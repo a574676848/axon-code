@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createTauriHostBridge, getHostBridge, registerHostBridge } from '@axon/ui-core/hostBridge';
+import { isDesktopHost, isNativeHost } from '@axon/ui-core/backend';
 import { connectionPairFromQr } from '@axon/ui-core/ipcTunnel';
 
 const HAD_WINDOW = 'window' in globalThis;
@@ -53,6 +54,8 @@ test('移动端桥接调用配对兑换命令时注入 app 身份并透传参数
     assert.ok(bridge !== null);
     assert.equal(bridge.kind, 'app');
     registerHostBridge(bridge);
+    assert.equal(isNativeHost(), true);
+    assert.equal(isDesktopHost(), false);
 
     const snap = await connectionPairFromQr('axon://pair/v1?payload=abc', 'pixel_7', '测试主机');
     assert.equal(snap.activeId, 'p1');

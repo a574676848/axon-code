@@ -3,8 +3,10 @@ import assert from 'node:assert/strict';
 import {
   dispatchAppBackground,
   dispatchMobileBack,
+  dispatchNewIntent,
   registerBackHandler,
   registerBackgroundHandler,
+  registerNewIntentHandler,
   shouldSuppressContextMenu,
 } from '../src/layout/nativeBridge.ts';
 
@@ -51,5 +53,17 @@ test('切后台回调在系统触发时实时执行并可准确注销', () => {
   assert.equal(count, 1);
   off();
   dispatchAppBackground();
+  assert.equal(count, 1);
+});
+
+test('前台新 Intent 回调可准确触发并注销', () => {
+  let count = 0;
+  const off = registerNewIntentHandler(() => {
+    count += 1;
+  });
+  dispatchNewIntent();
+  assert.equal(count, 1);
+  off();
+  dispatchNewIntent();
   assert.equal(count, 1);
 });

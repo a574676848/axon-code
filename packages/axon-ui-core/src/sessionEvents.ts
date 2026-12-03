@@ -7,7 +7,8 @@
  * 通知点击没有直接回调：宿主在窗口重新获得焦点时下发目标车道，界面据此切会话。
  */
 
-import { isDesktopHost } from './ipc';
+import { isNativeHost } from './ipc';
+import { getHostBridge } from './hostBridge';
 
 /** 会话有新结果的推送事件名，与 Rust 侧 `SESSION_ACTIVITY_EVENT` 一致。 */
 const SESSION_ACTIVITY_EVENT = 'axon://session-activity';
@@ -29,12 +30,16 @@ export interface SessionActivity {
   foreground: boolean;
 }
 
-/** 桌面宿主专属的事件订阅；非桌面宿主返回空订阅。 */
+/** 原生宿主（桌面或移动）专属的事件订阅；非原生宿主返回空订阅。 */
 async function listenDesktopEvent<T>(
   eventName: string,
   handler: (payload: T) => void,
 ): Promise<() => void> {
-  if (!isDesktopHost()) return () => undefined;
+  if (!isNativeHost()) return () => undefined;
+  const bridge = getHostBridge();
+  if (bridge?.listen !== undefined) {
+    return bridge.listen<T>(eventName, handler);
+  }
   const { listen } = await import('@tauri-apps/api/event');
   return listen<T>(eventName, (event) => handler(event.payload));
 }

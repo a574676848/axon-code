@@ -6,11 +6,13 @@ declare global {
   interface Window {
     __axonHandleBack?: () => boolean;
     __axonOnAppBackground?: () => void;
+    __axonOnNewIntent?: () => void;
   }
 }
 
 const backStack: Array<() => boolean> = [];
 const backgroundListeners = new Set<() => void>();
+const newIntentListeners = new Set<() => void>();
 
 /** 同步 Android 顶部状态栏与底部导航栏图标极性（纸白用深色图标，黑曜石用浅色图标）。 */
 export function syncSystemBars(dark: boolean): void {
@@ -82,5 +84,23 @@ export function registerBackgroundHandler(handler: () => void): () => void {
   }
   return () => {
     backgroundListeners.delete(handler);
+  };
+}
+
+/** 派发前台新 Intent（通知深链 / 分屏分享）到达事件。 */
+export function dispatchNewIntent(): void {
+  for (const listener of newIntentListeners) {
+    listener();
+  }
+}
+
+/** 注册前台新 Intent 实时刷新回调，返回注销函数。 */
+export function registerNewIntentHandler(handler: () => void): () => void {
+  newIntentListeners.add(handler);
+  if (typeof window !== 'undefined') {
+    window.__axonOnNewIntent = dispatchNewIntent;
+  }
+  return () => {
+    newIntentListeners.delete(handler);
   };
 }

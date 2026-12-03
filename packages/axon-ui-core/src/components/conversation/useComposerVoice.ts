@@ -1,5 +1,5 @@
 import React from 'react';
-import { isDesktopHost } from '../../backend';
+import { isNativeHost } from '../../backend';
 import * as ipc from '../../ipc';
 import { createVoiceCapture, type VoiceCapture } from '../../speech/capture';
 import { selectedDeviceId } from '../../speech/devices';
@@ -546,9 +546,9 @@ export function useComposerVoice({
     return ensureSession();
   }, [ensureSession, replyDestination, sessionId, workspaceId]);
 
-  /** 入口可用：桌面宿主，并且有工作区或能在首屏建一条。 */
+  /** 入口可用：原生宿主（桌面或移动），并且有工作区或能在首屏建一条。 */
   const available = React.useMemo(
-    () => enabled && isDesktopHost() && (workspaceId !== null || ensureSession !== undefined),
+    () => enabled && isNativeHost() && (workspaceId !== null || ensureSession !== undefined),
     [enabled, ensureSession, workspaceId],
   );
 
