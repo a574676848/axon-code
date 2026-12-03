@@ -335,6 +335,12 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
+      # rust-toolchain.toml 把工具链钉在 1.98.1；上面 action 装的是 stable 的 target，
+      # 仓库内 cargo 仍走 1.98.1，缺 std 会报 E0463。这里按仓库工具链补装一次。
+      - name: 为固定工具链补齐 Android target
+        shell: bash
+        run: rustup target add aarch64-linux-android
+
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-linux-android
