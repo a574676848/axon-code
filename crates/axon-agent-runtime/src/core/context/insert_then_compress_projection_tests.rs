@@ -113,12 +113,38 @@ fn fresh_window_keeps_injected_context_and_stops_at_assistant_boundary() {
         contents.contains(&"本轮问题"),
         "当前用户请求必须在：{contents:?}"
     );
-    for leaked in ["上一轮问题", "上一轮回答", "旧轮环境"] {
+    for leaked in ["上一轮问题", "旧轮环境"] {
         assert!(
             !contents.iter().any(|content| content.contains(leaked)),
             "{leaked} 属于更早的 turn，不得被带入新窗口：{contents:?}"
         );
     }
+
+    /*
+     * 最后一条回复按新契约只出现在换窗说明的「最后一条回复」段里，不能再作为独立消息
+     * 回到 tail：那等于把上一轮整段对话重新装回来，换窗就没意义了。
+     */
+    let digest_index = rebuilt
+        .messages
+        .iter()
+        .position(|message| {
+            message.kind
+                == crate::AgentModelMessageKind::RuntimeNote(
+                    crate::AgentRuntimeNoteKind::RolloverDigest,
+                )
+        })
+        .expect("换窗说明必须存在");
+    assert!(
+        rebuilt.messages[digest_index]
+            .content
+            .contains("上一轮回答"),
+        "最后一条回复必须出现在换窗说明里：{}",
+        rebuilt.messages[digest_index].content
+    );
+    let tail = &rebuilt.messages[digest_index + 1..];
+    assert_eq!(tail.len(), 2, "tail 只留注入上下文 + 当前用户请求");
+    assert!(tail[0].content.contains("本轮环境"));
+    assert_eq!(tail[1].content, "本轮问题");
 }
 
 /// 端到端：长会话换窗后，仍能回答「换窗前的决定是什么」，且能指向回读来源。

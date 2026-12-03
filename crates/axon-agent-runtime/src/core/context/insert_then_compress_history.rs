@@ -53,7 +53,7 @@ impl FreshWindowContext {
 ///
 /// 两段各答一件事，且都不与 checkpoint 正文重叠：路线说明「怎么把上下文接回来」，
 /// 动作段说明「换窗前刚做了什么」。动作段为空时路线照常下发。
-fn rollover_note_text(digest: Option<&str>) -> String {
+fn rollover_note_text(digest: Option<&str>, last_reply: Option<&str>) -> String {
     let mut text = String::from(
         "上一个窗口已归档。回读路线（按需要选一条，不要凭印象补全）：\n\
          - 交接摘要就是 checkpoint.md 原文时，正文已完整带入，不必再整份重读；\n\
@@ -61,12 +61,52 @@ fn rollover_note_text(digest: Option<&str>) -> String {
          - 便签不止一份时用 builtin.notes_list_files_by_prefix 列举；\n\
          - 更早的细节用 history 四件套：builtin.history_list_windows 看窗口、builtin.history_list_items 列条目、builtin.history_read_item 读单条、builtin.history_search_contents 搜内容。",
     );
+    /*
+     * 最后一条回复必须带上：换窗的切片右边界停在当前用户请求，上一轮的 assistant 正文
+     * 不会进 replacement。只靠便签时，只要便签写得简略（或只写待办），新窗口就不知道
+     * 上一轮已经下过什么结论，于是把已经做过的事重做一遍。这里按原文补一段，并明确
+     * 截断后怎么回读完整内容。
+     */
+    if let Some(reply) = last_reply.map(str::trim).filter(|value| !value.is_empty()) {
+        text.push_str(
+            "\n换窗前最后一条回复（供接续判断，不要重做这里已经给出的结论；完整内容用 builtin.history_search_contents 回读）：\n",
+        );
+        text.push_str(&truncate_reply(reply));
+    }
     if let Some(digest) = digest.map(str::trim).filter(|value| !value.is_empty()) {
         text.push_str("\n换窗前最近的动作（运行时回执，按时间先后）：\n");
         text.push_str(digest);
     }
     text
 }
+
+/// 换窗前最后一条回复的最大保留字符数。
+///
+/// 与便签上限同一量级：够放下结论与理由，又不至于让新窗口的 baseline 被一条长回复拖回去。
+const ROLLOVER_LAST_REPLY_MAX_CHARS: usize = 2_000;
+
+/// 按字符截断最后一条回复；超出部分给出回读指令而不是直接丢。
+fn truncate_reply(text: &str) -> String {
+    if text.chars().count() <= ROLLOVER_LAST_REPLY_MAX_CHARS {
+        return text.to_owned();
+    }
+    let mut truncated: String = text.chars().take(ROLLOVER_LAST_REPLY_MAX_CHARS).collect();
+    truncated.push_str("……（已截断，完整内容用 builtin.history_search_contents 回读）");
+    truncated
+}
+
+/// 取换窗前最后一条 assistant 文本；只为工具调用、内容为空的轮次不算回复。
+fn last_assistant_reply(messages: &[AgentModelMessage]) -> Option<&str> {
+    messages
+        .iter()
+        .rev()
+        .find(|message| {
+            message.role == ROLLOVER_ASSISTANT_ROLE && !message.content.trim().is_empty()
+        })
+        .map(|message| message.content.as_str())
+}
+
+const ROLLOVER_ASSISTANT_ROLE: &str = "assistant";
 
 /// 稳定前缀按内容去重，保留首次出现。
 ///
@@ -157,7 +197,7 @@ pub(super) fn build_fresh_window_history_from_normalized(
      */
     messages.push(AgentModelMessage::runtime_note(
         AgentRuntimeNoteKind::RolloverDigest,
-        rollover_note_text(rollover_digest),
+        rollover_note_text(rollover_digest, last_assistant_reply(provider_messages)),
     ));
     if let Some(context) = captured_context {
         messages.extend(context.active_turn_tail.clone());
