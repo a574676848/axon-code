@@ -40,6 +40,7 @@ pub(super) enum TtsCommand {
     Speak {
         epoch: u32,
         text: String,
+        style: Option<String>,
         generation: u64,
     },
     FinishTurn {

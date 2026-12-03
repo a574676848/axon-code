@@ -92,7 +92,7 @@ pub(super) async fn synth_wav(cfg: &DashscopeTtsConfig, text: &str) -> Result<Ve
     const WS_SEND_TIMEOUT: Duration = Duration::from_secs(5);
     const WS_CLOSE_TIMEOUT: Duration = Duration::from_millis(800);
     let task_id = Uuid::new_v4().simple().to_string();
-    let run_task = run_task_payload(&task_id, cfg);
+    let run_task = run_task_payload(&task_id, cfg, None);
     tokio::time::timeout(WS_SEND_TIMEOUT, socket.send(Message::Text(run_task.into())))
         .await
         .map_err(|_| TtsError::Timeout)?
@@ -214,7 +214,21 @@ pub(super) fn build_request(
     Ok(request)
 }
 
-pub(super) fn run_task_payload(task_id: &str, cfg: &DashscopeTtsConfig) -> String {
+pub(super) fn run_task_payload(
+    task_id: &str,
+    cfg: &DashscopeTtsConfig,
+    style: Option<&str>,
+) -> String {
+    let mut parameters = serde_json::json!({
+        "text_type": "PlainText",
+        "voice": cfg.speaker,
+        "format": "pcm",
+        "sample_rate": SAMPLE_RATE,
+        "rate": dashscope_rate(cfg.speech_rate),
+    });
+    if let Some(hint) = style.map(str::trim).filter(|value| !value.is_empty()) {
+        parameters["instruction"] = serde_json::Value::String(hint.to_owned());
+    }
     serde_json::json!({
         "header": {
             "action": "run-task",
@@ -226,13 +240,7 @@ pub(super) fn run_task_payload(task_id: &str, cfg: &DashscopeTtsConfig) -> Strin
             "task": "tts",
             "function": "SpeechSynthesizer",
             "model": cfg.model,
-            "parameters": {
-                "text_type": "PlainText",
-                "voice": cfg.speaker,
-                "format": "pcm",
-                "sample_rate": SAMPLE_RATE,
-                "rate": dashscope_rate(cfg.speech_rate),
-            },
+            "parameters": parameters,
             "input": {},
         },
     })
@@ -312,7 +320,7 @@ mod tests {
         assert!((dashscope_rate(-99) - 0.5).abs() < 1e-6);
         assert!((dashscope_rate(200) - 2.0).abs() < 1e-6);
         let cfg = DashscopeTtsConfig::new("", "k", "qwen-audio-3.1-tts-plus", "Cherry", 15);
-        assert!(run_task_payload("t-15", &cfg).contains("\"rate\":1.15"));
+        assert!(run_task_payload("t-15", &cfg, None).contains("\"rate\":1.15"));
     }
 
     #[test]
@@ -320,10 +328,19 @@ mod tests {
         let cfg = DashscopeTtsConfig::new("", "k", "qwen-audio-3.1-tts-plus", "Cherry", 20);
         assert_eq!(cfg.endpoint, DEFAULT_DASHSCOPE_TTS_ENDPOINT);
         let run: serde_json::Value =
-            serde_json::from_str(&run_task_payload("t-9", &cfg)).expect("合法 JSON");
+            serde_json::from_str(&run_task_payload("t-9", &cfg, None)).expect("合法 JSON");
         assert_eq!(run["payload"]["model"], "qwen-audio-3.1-tts-plus");
         assert_eq!(run["payload"]["parameters"]["voice"], "Cherry");
         assert_eq!(run["payload"]["parameters"]["format"], "pcm");
+        assert!(run["payload"]["parameters"]["instruction"].is_null());
+
+        let styled: serde_json::Value =
+            serde_json::from_str(&run_task_payload("t-10", &cfg, Some("请用温和亲切的口吻")))
+                .expect("合法 JSON");
+        assert_eq!(
+            styled["payload"]["parameters"]["instruction"],
+            "请用温和亲切的口吻"
+        );
 
         let cont: serde_json::Value =
             serde_json::from_str(&continue_task_payload("t-9", "你好")).expect("合法 JSON");

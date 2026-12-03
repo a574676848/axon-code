@@ -221,6 +221,9 @@ pub struct Speak {
     pub seq: u32,
     /// 文本。
     pub text: String,
+    /// 本轮朗读语气或情绪控制指令（可选，仅用于初始化合成会话，不计入朗读文本）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub style: Option<String>,
 }
 
 /// `speakFinish` 消息：本轮文本句已全部下发，等待 TTS 自然排空。

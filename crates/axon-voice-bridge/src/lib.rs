@@ -348,17 +348,38 @@ impl<T: HostTransport> VoiceBridge<T> {
         seq: u32,
         text: &str,
     ) -> Result<(), BridgeError> {
+        self.speak_with_style(turn_id, epoch, seq, text, None)
+    }
+
+    /// 下发一句带语气/情绪风格提示的已渲染朗读稿；`seq` 每轮从 1 起。
+    ///
+    /// # Errors
+    ///
+    /// 没有会话、朗读稿为空或传输失败。
+    pub fn speak_with_style(
+        &mut self,
+        turn_id: &str,
+        epoch: u32,
+        seq: u32,
+        text: &str,
+        style: Option<&str>,
+    ) -> Result<(), BridgeError> {
         if self.state != BridgeState::InSession {
             return Err(BridgeError::NoSession);
         }
         if text.trim().is_empty() {
             return Err(BridgeError::Protocol("朗读稿为空".to_owned()));
         }
+        let clean_style = style
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_owned);
         self.send_control(&Control::Speak(Speak {
             turn_id: turn_id.to_owned(),
             epoch,
             seq,
             text: text.to_owned(),
+            style: clean_style,
         }))
     }
 

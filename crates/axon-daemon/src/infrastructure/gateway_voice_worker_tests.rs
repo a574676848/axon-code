@@ -95,6 +95,7 @@ fn speak_and_cancel_are_queued_as_controls() {
         epoch: 1,
         seq: 1,
         text: "第一句。".to_owned(),
+        style: None,
     });
     queue.push_control(Command::Cancel("user_cancel".to_owned()));
     // 音频容量只约束音频：新音频挤掉最旧音频，控制命令必须留到收尾。
@@ -105,7 +106,7 @@ fn speak_and_cancel_are_queued_as_controls() {
     let drained = queue.drain();
     assert!(drained.iter().any(|command| matches!(
         command,
-        Command::Speak { turn_id, epoch, seq, text }
+        Command::Speak { turn_id, epoch, seq, text, .. }
             if turn_id == "interaction-1:1" && *epoch == 1 && *seq == 1 && text == "第一句。"
     )));
     assert!(

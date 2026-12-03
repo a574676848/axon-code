@@ -1,7 +1,8 @@
 //! 语音双脑编排辅助：后台订阅转发、TTS 帧发送、语音信封与会话标识生成。
 
-use std::sync::Arc;
+use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use axon_domain::DaemonSessionId;
@@ -10,7 +11,7 @@ use tokio::sync::mpsc as tokio_mpsc;
 
 use super::super::gateway_voice_frames::StartRequest;
 use super::super::gateway_voice_metrics::VoiceMetrics;
-use super::super::gateway_voice_turn::{SpeakFrame, TurnCompletePlan};
+use super::super::gateway_voice_turn::{SpeakFrame, TurnCompletePlan, VoiceTurn};
 use super::super::gateway_voice_turn_stream::{TurnSignal, spawn_turn_subscription};
 use super::super::gateway_voice_worker::VoiceWorker;
 use super::{GatewayHttpState, HandoffEvent};
@@ -21,6 +22,41 @@ use crate::infrastructure::gateway_kernel::{GatewayContext, GatewayKernelError};
 const VOICE_CHANNEL: &str = "desktop";
 /// 语音事件的存活上限：超过这个时长的转写不再进入 turn。
 const VOICE_EVENT_TTL_MS: u64 = 60_000;
+
+/// RAII 工作区语音互斥锁：同工作区同一时刻只允许一路活跃语音会话。
+pub(in crate::infrastructure::gateway_http) struct VoiceWorkspaceGuard {
+    workspaces: Arc<Mutex<HashSet<String>>>,
+    workspace_id: String,
+}
+
+impl VoiceWorkspaceGuard {
+    /// 尝试占用工作区语音互斥名额；已被占用时返回 `None`。
+    pub(in crate::infrastructure::gateway_http) fn try_acquire(
+        workspaces: &Arc<Mutex<HashSet<String>>>,
+        workspace_id: &str,
+    ) -> Option<Self> {
+        let mut guard = workspaces
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !guard.insert(workspace_id.to_owned()) {
+            return None;
+        }
+        Some(Self {
+            workspaces: Arc::clone(workspaces),
+            workspace_id: workspace_id.to_owned(),
+        })
+    }
+}
+
+impl Drop for VoiceWorkspaceGuard {
+    fn drop(&mut self) {
+        let mut guard = self
+            .workspaces
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard.remove(&self.workspace_id);
+    }
+}
 
 pub(super) fn spawn_handoff_subscription(
     context: GatewayContext,
@@ -64,8 +100,31 @@ pub(in crate::infrastructure::gateway_http) fn send_speaks(
         return;
     };
     for speak in speaks {
-        worker.speak(&speak.turn_id, speak.epoch, speak.seq, &speak.text);
+        worker.speak(
+            &speak.turn_id,
+            speak.epoch,
+            speak.seq,
+            &speak.text,
+            speak.style.as_deref(),
+        );
     }
+}
+
+pub(super) fn emit_front_clean_text(
+    state: &Arc<GatewayHttpState>,
+    voice: &mut VoiceTurn,
+    worker: Option<&Arc<VoiceWorker>>,
+    session_id: &DaemonSessionId,
+    interaction_id: &str,
+    accumulated: &mut String,
+    piece: &str,
+) {
+    accumulated.push_str(piece);
+    state
+        .context
+        .emit_voice_front_delta(session_id, interaction_id, piece);
+    let speaks = voice.on_assistant_delta(piece);
+    send_speaks(worker, &speaks);
 }
 
 pub(in crate::infrastructure::gateway_http) fn apply_turn_complete_plan(

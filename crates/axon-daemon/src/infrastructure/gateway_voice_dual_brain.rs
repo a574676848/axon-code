@@ -9,9 +9,8 @@
 //! - 用户点击打断或上行 `CancelReason::UserCancel` **仅**中止当前前脑与 TTS，绝不中止主会话
 //!   `Agent Run`；只有用户明确提出取消且前脑调用 `cancel_handoff` 时才调用 `cancel_active_turn`。
 
-use std::collections::HashSet;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use axon_domain::DaemonSessionId;
@@ -29,16 +28,17 @@ use super::gateway_voice_turn::{TurnPhase, VoiceTurn, submit_rejected_json, turn
 use super::gateway_voice_turn_stream::TurnSignal;
 use super::gateway_voice_worker::VoiceWorker;
 use super::voice_front_brain::{FrontBrainHistory, FrontBrainRequest, FrontBrainTurnOutput};
+use super::voice_tone::{StreamingToneParser, strip_tone_header};
 
 #[path = "gateway_voice_dual_brain_helpers.rs"]
 mod helpers;
 #[path = "gateway_voice_dual_brain_tools.rs"]
 mod tools;
-use helpers::send_json;
 pub(super) use helpers::{
-    apply_turn_complete_plan, new_session_id, reject_reason, send_speaks,
+    VoiceWorkspaceGuard, apply_turn_complete_plan, new_session_id, reject_reason, send_speaks,
     spawn_front_brain_prewarm, voice_envelope,
 };
+use helpers::{emit_front_clean_text, send_json};
 use tools::{ToolCallContext, ToolCallFeedback, execute_tool_call};
 
 /// 前脑回合启动所需的借用集合与本次入参：socket 与 voice 分属不同字段，可同时可变借用。
@@ -70,41 +70,6 @@ const HANDOFF_CHANNEL_CAPACITY: usize = 128;
 /// 最近一次 `partial` 之后多久没有新识别就认为用户已不在说话。
 const USER_SPEAKING_STALE: Duration = Duration::from_secs(4);
 
-/// RAII 工作区语音互斥锁：同工作区同一时刻只允许一路活跃语音会话。
-pub(super) struct VoiceWorkspaceGuard {
-    workspaces: Arc<Mutex<HashSet<String>>>,
-    workspace_id: String,
-}
-
-impl VoiceWorkspaceGuard {
-    /// 尝试占用工作区语音互斥名额；已被占用时返回 `None`。
-    pub(super) fn try_acquire(
-        workspaces: &Arc<Mutex<HashSet<String>>>,
-        workspace_id: &str,
-    ) -> Option<Self> {
-        let mut guard = workspaces
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if !guard.insert(workspace_id.to_owned()) {
-            return None;
-        }
-        Some(Self {
-            workspaces: Arc::clone(workspaces),
-            workspace_id: workspace_id.to_owned(),
-        })
-    }
-}
-
-impl Drop for VoiceWorkspaceGuard {
-    fn drop(&mut self) {
-        let mut guard = self
-            .workspaces
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        guard.remove(&self.workspace_id);
-    }
-}
-
 /// 前脑流式线程向 WS 主循环回传的事件。
 pub(super) enum FrontBrainEvent {
     /// 增量文本片段。
@@ -130,6 +95,7 @@ struct ActiveFrontTurn {
     accumulated: String,
     cancel: Arc<AtomicBool>,
     is_announcement: bool,
+    tone_parser: StreamingToneParser,
 }
 
 /// 单条语音 WS 会话的双脑编排状态。
@@ -375,6 +341,7 @@ impl DualBrainSession {
             accumulated: String::new(),
             cancel: Arc::clone(&cancel),
             is_announcement,
+            tone_parser: StreamingToneParser::new(),
         });
 
         let voice_runtime = state.voice_runtime.snapshot();
@@ -435,14 +402,21 @@ impl DualBrainSession {
                 if active.epoch != epoch || active.cancel.load(Ordering::Acquire) {
                     return Vec::new();
                 }
-                active.accumulated.push_str(&text);
-                state.context.emit_voice_front_delta(
-                    &active.session_id,
-                    &active.interaction_id,
-                    &text,
-                );
-                let speaks = voice.on_assistant_delta(&text);
-                send_speaks(worker, &speaks);
+                let (resolved, clean) = active.tone_parser.push(&text);
+                if let Some(directive) = resolved {
+                    voice.set_turn_style(directive.map(|item| item.instruction));
+                }
+                if !clean.is_empty() {
+                    emit_front_clean_text(
+                        state,
+                        voice,
+                        worker,
+                        &active.session_id,
+                        &active.interaction_id,
+                        &mut active.accumulated,
+                        &clean,
+                    );
+                }
                 Vec::new()
             }
             FrontBrainEvent::Finished { epoch, result } => {
@@ -473,7 +447,7 @@ impl DualBrainSession {
 
     async fn finish_front_turn(&mut self, outcome: FrontTurnOutcome<'_>) -> Vec<String> {
         let FrontTurnOutcome {
-            active,
+            mut active,
             result,
             state,
             voice,
@@ -482,12 +456,29 @@ impl DualBrainSession {
             request,
             connection_session_id,
         } = outcome;
+        let pending_tail = active.tone_parser.finish();
+        if !pending_tail.is_empty() {
+            emit_front_clean_text(
+                state,
+                voice,
+                worker,
+                &active.session_id,
+                &active.interaction_id,
+                &mut active.accumulated,
+                &pending_tail,
+            );
+        }
         let mut extra_frames = Vec::new();
         let mut compacted_in_turn = false;
         let final_spoken = match result {
             Ok(output) => {
                 metrics.record_front_brain_turn(output.ttft_ms);
-                let mut spoken = output.spoken_text;
+                let (final_directive, mut spoken) = strip_tone_header(&output.spoken_text);
+                if active.tone_parser.resolved_instruction().is_none()
+                    && let Some(directive) = final_directive
+                {
+                    voice.set_turn_style(Some(directive.instruction));
+                }
                 let mut must_speak = Vec::new();
                 let mut fallbacks = Vec::new();
                 if let Some(req) = request {
@@ -539,6 +530,7 @@ impl DualBrainSession {
                 axon_logger::warning(&format!("语音前脑请求失败：{error}"));
                 metrics.record_error("internal");
                 let apology = "抱歉，刚才语音助手响应失败，请再说一次。".to_owned();
+                voice.set_turn_style(Some("请用温和致歉、安抚用户的口吻回答".to_owned()));
                 state.context.emit_voice_front_delta(
                     &active.session_id,
                     &active.interaction_id,

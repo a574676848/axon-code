@@ -105,7 +105,7 @@ impl HostTransport for DuplexVoiceTransport {
             Control::Speak(speak) => {
                 if let Some(tts) = self.tts.as_ref() {
                     self.tts_active_epoch = Some(speak.epoch);
-                    tts.speak(speak.epoch, speak.text.clone());
+                    tts.speak(speak.epoch, speak.text.clone(), speak.style.clone());
                 }
                 Ok(())
             }

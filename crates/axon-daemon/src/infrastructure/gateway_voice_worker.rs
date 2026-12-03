@@ -48,6 +48,8 @@ pub(super) enum Command {
         seq: u32,
         /// 朗读稿。
         text: String,
+        /// 可选的语气/情绪控制提示。
+        style: Option<String>,
     },
     /// 通知 TTS 本轮文本已结束，等待所有音频产出完毕。
     FinishSpeak(u32),
@@ -285,12 +287,20 @@ impl VoiceWorker {
     }
 
     /// 下发一句朗读稿。
-    pub(super) fn speak(&self, turn_id: &str, epoch: u32, seq: u32, text: &str) {
+    pub(super) fn speak(
+        &self,
+        turn_id: &str,
+        epoch: u32,
+        seq: u32,
+        text: &str,
+        style: Option<&str>,
+    ) {
         self.queue.push_control(Command::Speak {
             turn_id: turn_id.to_owned(),
             epoch,
             seq,
             text: text.to_owned(),
+            style: style.map(str::to_owned),
         });
     }
 
@@ -555,9 +565,10 @@ fn run_worker(
                     epoch,
                     seq,
                     text,
+                    style,
                 } => {
                     speak_wait_started.get_or_insert_with(std::time::Instant::now);
-                    bridge.speak(&turn_id, epoch, seq, &text)
+                    bridge.speak_with_style(&turn_id, epoch, seq, &text, style.as_deref())
                 }
                 Command::FinishSpeak(epoch) => bridge.finish_speak(epoch),
                 Command::CueSpeak {

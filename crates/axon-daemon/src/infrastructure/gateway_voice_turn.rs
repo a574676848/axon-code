@@ -44,6 +44,8 @@ pub(super) struct SpeakFrame {
     pub(super) seq: u32,
     /// 已渲染的朗读稿。
     pub(super) text: String,
+    /// 可选的单轮情绪/语气控制提示（由首句随 `Speak` 传给 TTS 会话）。
+    pub(super) style: Option<String>,
 }
 
 /// 会话相位；只取与语音回合有关的三个值，其余相位由既有连线负责。
@@ -105,6 +107,8 @@ struct ActiveTurn {
     tool_cue_at: Option<Instant>,
     /// 本轮是否已经触发过慢工具口语提示（每轮最多一次）。
     cue_emitted: bool,
+    /// 本轮前脑解析出的朗读语气/情绪控制提示。
+    tts_style: Option<String>,
     seq: u32,
 }
 
@@ -196,6 +200,7 @@ impl VoiceTurn {
             first_audio_sent_at: None,
             tool_cue_at: None,
             cue_emitted: false,
+            tts_style: None,
             seq: 0,
         });
         self.awaiting = None;
@@ -209,6 +214,15 @@ impl VoiceTurn {
     pub(super) fn rejected(&mut self) {
         if self.active.is_none() {
             self.phase = TurnPhase::Listening;
+        }
+    }
+
+    /// 设置本轮朗读的语气/情绪控制提示（仅对尚未停播的当前轮次生效）。
+    pub(super) fn set_turn_style(&mut self, style: Option<String>) {
+        if let Some(active) = self.active.as_mut()
+            && !active.stopped
+        {
+            active.tts_style = style;
         }
     }
 
@@ -481,6 +495,7 @@ impl VoiceTurn {
                 epoch: active.epoch,
                 seq: active.seq,
                 text: text.to_owned(),
+                style: active.tts_style.clone(),
             });
         }
         if !speaks.is_empty() {

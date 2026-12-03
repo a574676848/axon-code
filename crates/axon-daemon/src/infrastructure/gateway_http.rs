@@ -49,6 +49,8 @@ mod voice_duplex_transport;
 mod voice_front_brain;
 #[path = "voice_pcm_resample.rs"]
 mod voice_pcm_resample;
+#[path = "voice_tone.rs"]
+mod voice_tone;
 #[path = "voice_tts_dashscope.rs"]
 mod voice_tts_dashscope;
 #[path = "voice_tts_stream.rs"]

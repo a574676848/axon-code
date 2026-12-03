@@ -225,6 +225,7 @@ impl BackendPool {
     pub(super) async fn open_turn(
         &mut self,
         first_text: &str,
+        style: Option<&str>,
         generation: u64,
         signal_rx: &mut watch::Receiver<TtsSignal>,
     ) -> Result<ActiveTtsSession, &'static str> {
@@ -232,13 +233,14 @@ impl BackendPool {
         tokio::select! {
             biased;
             _ = wait_cancelled(&mut cancel_rx, generation) => Err("cancelled"),
-            res = self.open_turn_inner(first_text) => res,
+            res = self.open_turn_inner(first_text, style) => res,
         }
     }
 
     async fn open_turn_inner(
         &mut self,
         first_text: &str,
+        style: Option<&str>,
     ) -> Result<ActiveTtsSession, &'static str> {
         let config = self.config.clone();
         for attempt in 0..2 {
@@ -257,7 +259,8 @@ impl BackendPool {
                     let ok = send_with_timeout(
                         &mut conn.sink,
                         Message::Binary(
-                            start_session_frame(&session_id, &cfg.speaker, cfg.speech_rate).into(),
+                            start_session_frame(&session_id, &cfg.speaker, cfg.speech_rate, style)
+                                .into(),
                         ),
                     )
                     .await
@@ -293,7 +296,7 @@ impl BackendPool {
                     let task_id = Uuid::new_v4().simple().to_string();
                     let ok = send_with_timeout(
                         &mut sock,
-                        Message::Text(run_task_payload(&task_id, cfg).into()),
+                        Message::Text(run_task_payload(&task_id, cfg, style).into()),
                     )
                     .await
                     .is_ok()
@@ -326,7 +329,7 @@ impl BackendPool {
         signal_rx: &mut watch::Receiver<TtsSignal>,
     ) -> Result<Vec<u8>, ()> {
         let mut session = self
-            .open_turn(text, generation, signal_rx)
+            .open_turn(text, None, generation, signal_rx)
             .await
             .map_err(|_| ())?;
         if tokio::select! {

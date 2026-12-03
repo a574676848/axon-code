@@ -29,6 +29,7 @@ struct StubHost {
     reply_tx: std::sync::mpsc::Sender<Frame>,
     replies: std::sync::mpsc::Receiver<Frame>,
     spoken_texts: Option<Arc<Mutex<Vec<String>>>>,
+    spoken_styles: Option<Arc<Mutex<Vec<Option<String>>>>>,
 }
 
 impl StubHost {
@@ -56,6 +57,9 @@ impl HostTransport for StubHost {
             Control::Speak(speak) => {
                 if let Some(captured) = self.spoken_texts.as_ref() {
                     captured.lock().unwrap().push(speak.text.clone());
+                }
+                if let Some(styles) = self.spoken_styles.as_ref() {
+                    styles.lock().unwrap().push(speak.style.clone());
                 }
                 self.reply(Frame::AudioOut {
                     epoch: speak.epoch,
@@ -121,6 +125,7 @@ fn stub_host() -> HostLauncher {
             reply_tx,
             replies,
             spoken_texts: None,
+            spoken_styles: None,
         }) as BoxedTransport)
     })
 }
@@ -133,6 +138,23 @@ fn stub_host_recording_speaks(spoken_texts: Arc<Mutex<Vec<String>>>) -> HostLaun
             reply_tx,
             replies,
             spoken_texts: Some(Arc::clone(&spoken_texts)),
+            spoken_styles: None,
+        }) as BoxedTransport)
+    })
+}
+
+fn stub_host_recording_speaks_and_styles(
+    spoken_texts: Arc<Mutex<Vec<String>>>,
+    spoken_styles: Arc<Mutex<Vec<Option<String>>>>,
+) -> HostLauncher {
+    Arc::new(move || {
+        let (reply_tx, replies) = std::sync::mpsc::channel();
+        Ok(Box::new(StubHost {
+            next_seq: AtomicU32::new(1),
+            reply_tx,
+            replies,
+            spoken_texts: Some(Arc::clone(&spoken_texts)),
+            spoken_styles: Some(Arc::clone(&spoken_styles)),
         }) as BoxedTransport)
     })
 }
@@ -502,4 +524,47 @@ async fn front_brain_panic_is_caught_and_recovers_with_apology() {
 
     assert_eq!(ingress.front_completed().len(), 1);
     assert!(ingress.front_completed()[0].1.contains("抱歉"));
+}
+
+#[tokio::test]
+async fn front_brain_tone_header_is_stripped_and_forwarded_as_tts_style() {
+    let ingress = RecordingIngress::idle();
+    let front_brain = Arc::new(RuntimeFaultFrontBrain {
+        mode: RuntimeFaultMode::EmitInsideTokioRuntime(vec![
+            "[to",
+            "ne:cheerful]",
+            "太好了，",
+            "全部通过！",
+        ]),
+    });
+    let spoken = Arc::new(Mutex::new(Vec::new()));
+    let styles = Arc::new(Mutex::new(Vec::new()));
+    let (server, _) = TestServer::start_dual_brain(
+        Arc::clone(&ingress),
+        timeouts(),
+        stub_host_recording_speaks_and_styles(Arc::clone(&spoken), Arc::clone(&styles)),
+        Some(front_brain as Arc<dyn VoiceFrontBrain>),
+        None,
+    );
+
+    let mut socket = connect_start(&server, "ws-tone-style").await;
+    send_audio(&mut socket).await;
+    drain_turn(&mut socket).await;
+
+    let spoken_joined = spoken.lock().unwrap().join("");
+    assert_eq!(spoken_joined, "太好了，全部通过！");
+    assert!(!spoken_joined.contains("[tone"));
+
+    let completed = ingress.front_completed();
+    assert_eq!(completed.len(), 1);
+    assert_eq!(completed[0].1, "太好了，全部通过！");
+
+    let captured_styles = styles.lock().unwrap();
+    assert!(!captured_styles.is_empty());
+    assert!(
+        captured_styles
+            .iter()
+            .all(|style| style.as_deref().is_some_and(|s| s.contains("轻快愉悦"))),
+        "情绪头应映射为轻快语气并透传至全部朗读句：{captured_styles:?}"
+    );
 }

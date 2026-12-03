@@ -113,8 +113,8 @@ fn volc_duplex_tts_reuses_warm_connection_streams_multiple_sentences_and_resampl
     assert!(handle.warmup(Duration::from_secs(2)).is_ok());
 
     // 第 1 轮：连发两句 + FinishTurn
-    handle.speak(1, "第一句。".to_owned());
-    handle.speak(1, "第二句。".to_owned());
+    handle.speak(1, "第一句。".to_owned(), None);
+    handle.speak(1, "第二句。".to_owned(), None);
     handle.finish_turn(1);
 
     let mut turn1_pcm = 0usize;
@@ -136,7 +136,7 @@ fn volc_duplex_tts_reuses_warm_connection_streams_multiple_sentences_and_resampl
     );
 
     // 第 2 轮：复用同一热连接再说一句
-    handle.speak(2, "第二轮。".to_owned());
+    handle.speak(2, "第二轮。".to_owned(), None);
     handle.finish_turn(2);
     let mut turn2_pcm = 0usize;
     let mut got_end_2 = false;
@@ -261,8 +261,8 @@ fn dashscope_duplex_tts_streams_audio_and_caches_cue() {
     );
 
     // 正常两句对话 + Cancel 中断。
-    handle.speak(1, "你好。".to_owned());
-    handle.speak(1, "世界。".to_owned());
+    handle.speak(1, "你好。".to_owned(), None);
+    handle.speak(1, "世界。".to_owned(), None);
     handle.finish_turn(1);
     let mut pcm_bytes = 0usize;
     let mut ended = false;
@@ -302,7 +302,7 @@ fn shutdown_does_not_deadlock_when_speak_queue_is_saturated() {
     };
     let handle = TtsStreamHandle::spawn(VoiceTtsConfig::Volc(cfg));
     for i in 0..320 {
-        handle.speak(1, format!("饱和测试句子 {i}"));
+        handle.speak(1, format!("饱和测试句子 {i}"), None);
     }
     handle.finish_turn(1);
 
@@ -366,7 +366,7 @@ fn cancel_promptly_aborts_stalled_connect_without_waiting_for_timeout() {
         speech_rate: 0,
     };
     let handle = TtsStreamHandle::spawn(VoiceTtsConfig::Volc(cfg));
-    handle.speak(1, "挂起握手测试。".to_owned());
+    handle.speak(1, "挂起握手测试。".to_owned(), None);
     std::thread::sleep(Duration::from_millis(80));
     handle.cancel();
 
@@ -404,4 +404,173 @@ fn out_queue_clear_pending_drops_audio_and_errors() {
 
     out.clear_pending();
     assert!(out.try_recv().is_none(), "clear_pending 后队列应彻底排空");
+}
+
+#[test]
+fn style_directive_is_forwarded_to_volc_and_dashscope_tts_sessions() {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+
+    // 1) 火山回环：校验 StartSession (ev=100) 中的 req_params.additions JSON 字符串携带 context_texts
+    let volc_additions = Arc::new(std::sync::Mutex::new(None::<String>));
+    let volc_additions_srv = Arc::clone(&volc_additions);
+    let volc_listener = rt.block_on(TcpListener::bind("127.0.0.1:0")).unwrap();
+    let volc_addr = volc_listener.local_addr().unwrap();
+    std::thread::spawn(move || {
+        rt.block_on(async move {
+            if let Ok((stream, _)) = volc_listener.accept().await {
+                let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
+                while let Some(Ok(Message::Binary(bytes))) = ws.next().await {
+                    let (ev, sid) = parse_client_volc_event(&bytes);
+                    match ev {
+                        1 => {
+                            let _ = ws
+                                .send(Message::Binary(
+                                    volc_event_frame(0x09, 0x04, 50, b"{}").into(),
+                                ))
+                                .await;
+                        }
+                        100 => {
+                            let sid_len =
+                                u32::from_be_bytes(bytes[8..12].try_into().unwrap()) as usize;
+                            let payload_start = 12 + sid_len + 4;
+                            let v: serde_json::Value =
+                                serde_json::from_slice(&bytes[payload_start..]).unwrap();
+                            *volc_additions_srv.lock().unwrap() =
+                                v["req_params"]["additions"].as_str().map(str::to_owned);
+                            let _ = ws
+                                .send(Message::Binary(
+                                    volc_event_frame(0x09, 0x04, 150, b"{}").into(),
+                                ))
+                                .await;
+                        }
+                        200 => {
+                            let _ = ws
+                                .send(Message::Binary(volc_audio_frame(&sid, &[0u8; 600]).into()))
+                                .await;
+                        }
+                        102 => {
+                            let _ = ws
+                                .send(Message::Binary(
+                                    volc_event_frame(0x09, 0x04, 152, b"{}").into(),
+                                ))
+                                .await;
+                        }
+                        2 => break,
+                        _ => {}
+                    }
+                }
+            }
+        });
+    });
+
+    let volc_handle = TtsStreamHandle::spawn(VoiceTtsConfig::Volc(VolcTtsConfig {
+        endpoint: format!("ws://{volc_addr}/tts"),
+        api_key: "k".to_owned(),
+        resource_id: "seed-tts-2.0".to_owned(),
+        speaker: "speaker-1".to_owned(),
+        speech_rate: 0,
+    }));
+    volc_handle.speak(
+        1,
+        "太好了！".to_owned(),
+        Some("请用轻快愉悦的口吻回答".to_owned()),
+    );
+    volc_handle.finish_turn(1);
+    while let Some(ev) = volc_handle.recv_timeout(Duration::from_secs(2)) {
+        if matches!(ev, TtsStreamEvent::AudioEnd { epoch: 1 }) {
+            break;
+        }
+    }
+    volc_handle.shutdown();
+
+    let additions_raw = volc_additions
+        .lock()
+        .unwrap()
+        .clone()
+        .expect("火山 StartSession 必须携带 additions JSON 字符串");
+    let parsed: serde_json::Value = serde_json::from_str(&additions_raw).expect("合法 JSON");
+    assert_eq!(parsed["context_texts"][0], "请用轻快愉悦的口吻回答");
+
+    // 2) 百炼回环：校验 run-task 中的 payload.parameters.instruction
+    let ds_rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let ds_instruction = Arc::new(std::sync::Mutex::new(None::<String>));
+    let ds_instruction_srv = Arc::clone(&ds_instruction);
+    let ds_listener = ds_rt.block_on(TcpListener::bind("127.0.0.1:0")).unwrap();
+    let ds_addr = ds_listener.local_addr().unwrap();
+    std::thread::spawn(move || {
+        ds_rt.block_on(async move {
+            if let Ok((stream, _)) = ds_listener.accept().await {
+                let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
+                while let Some(Ok(Message::Text(raw))) = ws.next().await {
+                    let v: serde_json::Value = serde_json::from_str(&raw).unwrap();
+                    let action = v["header"]["action"].as_str().unwrap_or_default();
+                    let tid = v["header"]["task_id"].as_str().unwrap_or_default();
+                    match action {
+                        "run-task" => {
+                            *ds_instruction_srv.lock().unwrap() =
+                                v["payload"]["parameters"]["instruction"]
+                                    .as_str()
+                                    .map(str::to_owned);
+                            let _ = ws
+                                .send(Message::Text(
+                                    serde_json::json!({
+                                        "header": {"event": "task-started", "task_id": tid}
+                                    })
+                                    .to_string()
+                                    .into(),
+                                ))
+                                .await;
+                        }
+                        "continue-task" => {
+                            let _ = ws.send(Message::Binary(vec![0x11u8; 300].into())).await;
+                        }
+                        "finish-task" => {
+                            let _ = ws
+                                .send(Message::Text(
+                                    serde_json::json!({
+                                        "header": {"event": "task-finished", "task_id": tid}
+                                    })
+                                    .to_string()
+                                    .into(),
+                                ))
+                                .await;
+                            break;
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        });
+    });
+
+    let ds_handle = TtsStreamHandle::spawn(VoiceTtsConfig::Dashscope(DashscopeTtsConfig {
+        endpoint: format!("ws://{ds_addr}/ds"),
+        api_key: "k".to_owned(),
+        model: "qwen-audio-3.1-tts-plus".to_owned(),
+        speaker: "longanlingxin_v3.1".to_owned(),
+        speech_rate: 0,
+    }));
+    ds_handle.speak(
+        1,
+        "放心吧。".to_owned(),
+        Some("请用温和亲切的口吻回答".to_owned()),
+    );
+    ds_handle.finish_turn(1);
+    while let Some(ev) = ds_handle.recv_timeout(Duration::from_secs(2)) {
+        if matches!(ev, TtsStreamEvent::AudioEnd { epoch: 1 }) {
+            break;
+        }
+    }
+    ds_handle.shutdown();
+
+    assert_eq!(
+        ds_instruction.lock().unwrap().as_deref(),
+        Some("请用温和亲切的口吻回答")
+    );
 }

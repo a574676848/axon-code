@@ -137,6 +137,14 @@ fn every_control_variant_roundtrips() {
             epoch: 1,
             seq: 1,
             text: "你好。".to_owned(),
+            style: None,
+        }),
+        Control::Speak(Speak {
+            turn_id: "t-1:2".to_owned(),
+            epoch: 2,
+            seq: 1,
+            text: "太好了！".to_owned(),
+            style: Some("请用轻快愉悦的口吻回答".to_owned()),
         }),
         Control::SpeakFinish(SpeakFinish { epoch: 1 }),
         Control::AudioEnd(AudioEnd { epoch: 1 }),
@@ -171,4 +179,34 @@ fn every_control_variant_roundtrips() {
             control.type_name()
         );
     }
+}
+
+#[test]
+fn speak_omits_absent_style_on_wire_and_keeps_present_style() {
+    let plain = Control::Speak(Speak {
+        turn_id: "t-1:1".to_owned(),
+        epoch: 1,
+        seq: 1,
+        text: "你好。".to_owned(),
+        style: None,
+    })
+    .encode()
+    .expect("编码应成功");
+    let plain_text = std::str::from_utf8(&plain).expect("UTF-8");
+    assert!(
+        !plain_text.contains("\"style\""),
+        "无 style 时不得写入 JSON"
+    );
+
+    let styled = Control::Speak(Speak {
+        turn_id: "t-1:2".to_owned(),
+        epoch: 2,
+        seq: 1,
+        text: "收到！".to_owned(),
+        style: Some("请用轻快口吻".to_owned()),
+    })
+    .encode()
+    .expect("编码应成功");
+    let styled_text = std::str::from_utf8(&styled).expect("UTF-8");
+    assert!(styled_text.contains("\"style\":\"请用轻快口吻\""));
 }

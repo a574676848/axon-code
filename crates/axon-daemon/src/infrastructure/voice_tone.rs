@@ -1,0 +1,282 @@
+//! 语音前脑情绪/语气头流式解析与 TTS 风格指令映射。
+//!
+//! 前脑可在回复最开头输出可选的 `[tone:标签]` 或 `[tone:标签|简短语气说明]`。
+//! 本模块在流式增量阶段尽早识别并剥离该头部（绝不透出到聊天气泡、转录或 TTS 朗读正文），
+//! 并将其映射为云端流式 TTS（火山 `context_texts` / 百炼 `instruction`）可理解的自然语言风格指令。
+
+/// 语气控制头缓冲长度上限（字节）：超过则按普通正文立即放行，避免阻塞首包。
+const MAX_HEADER_BYTES: usize = 160;
+/// 映射后发给云端 TTS 的单条风格指令最大字符数。
+const MAX_INSTRUCTION_CHARS: usize = 120;
+
+/// 解析后的单轮语音合成风格指令。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct VoiceToneDirective {
+    /// 归一化后的情绪标签（如 `warm`、`cheerful`）。
+    pub(super) tone: String,
+    /// 传给流式 TTS 的自然语言风格描述。
+    pub(super) instruction: String,
+}
+
+/// 前脑回复头部的流式语气解析器（每轮语音回合创建一个实例）。
+pub(super) struct StreamingToneParser {
+    buffer: String,
+    resolved: bool,
+    directive: Option<VoiceToneDirective>,
+    skip_leading_ws: bool,
+}
+
+impl StreamingToneParser {
+    pub(super) fn new() -> Self {
+        Self {
+            buffer: String::new(),
+            resolved: false,
+            directive: None,
+            skip_leading_ws: false,
+        }
+    }
+
+    /// 喂入一段增量文本，返回 `(首次确定的风格决策, 剥离头部后的纯净正文)`。
+    ///
+    /// 返回的风格决策仅在解析器从「待定」切换为「已定」那一刻为 `Some(...)`，后续恒为 `None`。
+    pub(super) fn push(&mut self, delta: &str) -> (Option<Option<VoiceToneDirective>>, String) {
+        if delta.is_empty() {
+            return (None, String::new());
+        }
+        if self.resolved {
+            if self.skip_leading_ws {
+                let trimmed = trim_leading_ws(delta);
+                if trimmed.is_empty() {
+                    return (None, String::new());
+                }
+                self.skip_leading_ws = false;
+                return (None, trimmed.to_owned());
+            }
+            return (None, delta.to_owned());
+        }
+
+        self.buffer.push_str(delta);
+        self.try_resolve()
+    }
+
+    /// 结束当前流并刷新未决缓冲，确保不丢失任何前缀文本。
+    pub(super) fn finish(&mut self) -> String {
+        self.skip_leading_ws = false;
+        if self.resolved {
+            return String::new();
+        }
+        self.resolved = true;
+        std::mem::take(&mut self.buffer)
+    }
+
+    /// 若本轮已解析出非中性风格指令，返回其 TTS 指令文本。
+    pub(super) fn resolved_instruction(&self) -> Option<&str> {
+        self.directive
+            .as_ref()
+            .map(|item| item.instruction.as_str())
+    }
+
+    fn try_resolve(&mut self) -> (Option<Option<VoiceToneDirective>>, String) {
+        let trimmed = trim_leading_ws(&self.buffer);
+        if trimmed.is_empty() {
+            if self.buffer.len() >= 16 {
+                return self.resolve_plain();
+            }
+            return (None, String::new());
+        }
+
+        let (prefix, close_char) = if trimmed.starts_with('[') {
+            ("[tone:", ']')
+        } else if trimmed.starts_with('【') {
+            ("【tone:", '】')
+        } else {
+            return self.resolve_plain();
+        };
+
+        let prefix_chars = prefix.chars().count();
+        let lower_head: String = trimmed.chars().take(prefix_chars).collect();
+        let lower_head = lower_head.to_ascii_lowercase();
+        if trimmed.chars().count() < prefix_chars {
+            if !prefix.starts_with(&lower_head) || self.buffer.len() > MAX_HEADER_BYTES {
+                return self.resolve_plain();
+            }
+            return (None, String::new());
+        }
+        if lower_head != prefix {
+            return self.resolve_plain();
+        }
+
+        let body_and_rest = &trimmed[prefix.len()..];
+        let Some(close_rel) = body_and_rest.find(close_char) else {
+            if body_and_rest.contains(['\n', '\r']) || self.buffer.len() > MAX_HEADER_BYTES {
+                return self.resolve_plain();
+            }
+            return (None, String::new());
+        };
+
+        let inner = &body_and_rest[..close_rel];
+        if inner.contains(['\n', '\r']) || self.buffer.len() > MAX_HEADER_BYTES + 32 {
+            return self.resolve_plain();
+        }
+
+        let rest = trim_leading_ws(&body_and_rest[close_rel + close_char.len_utf8()..]).to_owned();
+        let directive = parse_directive_inner(inner);
+        self.resolved = true;
+        self.directive = directive.clone();
+        self.skip_leading_ws = rest.is_empty();
+        self.buffer.clear();
+        (Some(directive), rest)
+    }
+
+    fn resolve_plain(&mut self) -> (Option<Option<VoiceToneDirective>>, String) {
+        self.resolved = true;
+        self.directive = None;
+        self.skip_leading_ws = false;
+        let out = std::mem::take(&mut self.buffer);
+        (Some(None), out)
+    }
+}
+
+/// 一次性解析并剥离整段文本开头的 `[tone:...]`（用于终态文本兜底与测试）。
+pub(super) fn strip_tone_header(text: &str) -> (Option<VoiceToneDirective>, String) {
+    let mut parser = StreamingToneParser::new();
+    let (resolved, mut clean) = parser.push(text);
+    clean.push_str(&parser.finish());
+    (resolved.flatten(), clean)
+}
+
+fn trim_leading_ws(s: &str) -> &str {
+    s.trim_start_matches([' ', '\t', '\r', '\n'])
+}
+
+fn parse_directive_inner(inner: &str) -> Option<VoiceToneDirective> {
+    let (raw_tag, raw_detail) = match inner.split_once('|') {
+        Some((tag, detail)) => (tag.trim(), Some(detail.trim())),
+        None => (inner.trim(), None),
+    };
+    let clean_detail = raw_detail
+        .map(sanitize_hint)
+        .filter(|hint| !hint.is_empty());
+    let tag_lower = raw_tag.to_ascii_lowercase();
+    let preset = match tag_lower.as_str() {
+        "" | "neutral" | "calm" | "平和" => None,
+        "warm" | "温和" | "亲切" => Some("请用温和亲切、略带关心的自然口吻回答"),
+        "cheerful" | "happy" | "轻快" | "愉悦" | "开心" => {
+            Some("请用轻快愉悦、略带笑意的自然口吻回答")
+        }
+        "serious" | "沉稳" | "认真" | "严肃" => Some("请用沉稳认真、利落克制的专业口吻回答"),
+        "empathetic" | "gentle" | "安慰" | "安抚" => Some("请用柔和耐心、体谅安抚的口吻回答"),
+        "urgent" | "crisp" | "紧凑" | "干脆" => Some("请用紧凑干脆、突出重点的清晰口吻回答"),
+        "playful" | "humor" | "轻松" | "幽默" => Some("请用轻松俏皮、带点幽默感的口吻回答"),
+        _ => None,
+    };
+
+    let instruction = match (preset, clean_detail) {
+        (Some(base), Some(detail)) => format!("{base}，{detail}"),
+        (Some(base), None) => base.to_owned(),
+        (None, Some(detail)) => detail,
+        (None, None) => {
+            let clean_tag = sanitize_hint(raw_tag);
+            if clean_tag.is_empty() || matches!(tag_lower.as_str(), "neutral" | "calm" | "平和") {
+                return None;
+            }
+            format!("请用{clean_tag}的口吻回答")
+        }
+    };
+
+    let clamped: String = instruction.chars().take(MAX_INSTRUCTION_CHARS).collect();
+    if clamped.is_empty() {
+        return None;
+    }
+    let tone = if tag_lower.is_empty() {
+        "custom".to_owned()
+    } else {
+        tag_lower
+    };
+    Some(VoiceToneDirective {
+        tone,
+        instruction: clamped,
+    })
+}
+
+fn sanitize_hint(raw: &str) -> String {
+    raw.chars()
+        .filter(|ch| !ch.is_control())
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{StreamingToneParser, strip_tone_header};
+
+    #[test]
+    fn split_token_tone_header_is_stripped_and_mapped() {
+        let mut parser = StreamingToneParser::new();
+        let mut resolved_seen = Vec::new();
+        let mut out = String::new();
+        for piece in ["[to", "ne:cheer", "ful|语速稍", "快]  \n", "太好", "了！"] {
+            let (dir, clean) = parser.push(piece);
+            if let Some(val) = dir {
+                resolved_seen.push(val);
+            }
+            out.push_str(&clean);
+        }
+        out.push_str(&parser.finish());
+
+        assert_eq!(resolved_seen.len(), 1);
+        let directive = resolved_seen[0].as_ref().expect("应解析出愉悦语气");
+        assert_eq!(directive.tone, "cheerful");
+        assert!(directive.instruction.contains("轻快愉悦"));
+        assert!(directive.instruction.contains("语速稍快"));
+        assert_eq!(out, "太好了！");
+    }
+
+    #[test]
+    fn fullwidth_brackets_and_neutral_tag_work_cleanly() {
+        let (d_warm, clean_warm) = strip_tone_header("【TONE:warm】\n先生好，我在。");
+        let warm = d_warm.expect("全角括号应识别");
+        assert_eq!(warm.tone, "warm");
+        assert!(warm.instruction.contains("温和亲切"));
+        assert_eq!(clean_warm, "先生好，我在。");
+
+        let (d_neutral, clean_neutral) = strip_tone_header("[tone:neutral] 收到，马上办。");
+        assert!(d_neutral.is_none(), "neutral 且无补充说明不额外下发条件");
+        assert_eq!(clean_neutral, "收到，马上办。");
+    }
+
+    #[test]
+    fn non_tone_bracket_and_plain_text_flush_immediately() {
+        let mut parser = StreamingToneParser::new();
+        let (d1, c1) = parser.push("[注意]");
+        assert_eq!(d1, Some(None));
+        assert_eq!(c1, "[注意]");
+        let (d2, c2) = parser.push("这里有风险");
+        assert!(d2.is_none());
+        assert_eq!(c2, "这里有风险");
+
+        let mut plain = StreamingToneParser::new();
+        let (dp, cp) = plain.push("普通开场");
+        assert_eq!(dp, Some(None));
+        assert_eq!(cp, "普通开场");
+    }
+
+    #[test]
+    fn truncated_prefix_is_not_lost_on_finish() {
+        let mut parser = StreamingToneParser::new();
+        let (d, c) = parser.push("[to");
+        assert!(d.is_none());
+        assert!(c.is_empty());
+        assert_eq!(parser.finish(), "[to");
+    }
+
+    #[test]
+    fn newline_or_oversized_header_falls_back_to_plain_text() {
+        let mut parser = StreamingToneParser::new();
+        let (d, c) = parser.push("[tone:warm\n还是普通文本");
+        assert_eq!(d, Some(None));
+        assert_eq!(c, "[tone:warm\n还是普通文本");
+    }
+}

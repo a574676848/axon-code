@@ -163,7 +163,7 @@ pub(super) async fn synth_wav(cfg: &VolcTtsConfig, text: &str) -> Result<Vec<u8>
     tokio::time::timeout(
         WS_SEND_TIMEOUT,
         sink.send(Message::Binary(
-            start_session_frame(&session_id, &cfg.speaker, cfg.speech_rate).into(),
+            start_session_frame(&session_id, &cfg.speaker, cfg.speech_rate, None).into(),
         )),
     )
     .await
@@ -313,7 +313,12 @@ pub(super) fn finish_connection_frame() -> Vec<u8> {
     connection_frame(EVENT_FINISH_CONNECTION, b"{}")
 }
 
-pub(super) fn start_session_frame(session_id: &str, speaker: &str, speech_rate: i32) -> Vec<u8> {
+pub(super) fn start_session_frame(
+    session_id: &str,
+    speaker: &str,
+    speech_rate: i32,
+    style: Option<&str>,
+) -> Vec<u8> {
     let mut audio_params = serde_json::json!({
         "format": "pcm",
         "sample_rate": SAMPLE_RATE,
@@ -321,14 +326,19 @@ pub(super) fn start_session_frame(session_id: &str, speaker: &str, speech_rate: 
     if speech_rate != 0 {
         audio_params["speech_rate"] = serde_json::json!(speech_rate);
     }
+    let mut req_params = serde_json::json!({
+        "speaker": speaker,
+        "audio_params": audio_params,
+    });
+    if let Some(hint) = style.map(str::trim).filter(|value| !value.is_empty()) {
+        req_params["additions"] =
+            serde_json::Value::String(serde_json::json!({ "context_texts": [hint] }).to_string());
+    }
     let payload = serde_json::json!({
         "user": { "uid": "axon" },
         "event": EVENT_START_SESSION,
         "namespace": NAMESPACE_BIDIRECTIONAL_TTS,
-        "req_params": {
-            "speaker": speaker,
-            "audio_params": audio_params,
-        },
+        "req_params": req_params,
     })
     .to_string();
     session_frame(EVENT_START_SESSION, session_id, payload.as_bytes())
@@ -544,7 +554,7 @@ mod tests {
 
     #[test]
     fn session_frames_carry_session_id_speaker_rate_and_text() {
-        let start = start_session_frame("sid-1", "speaker", 0);
+        let start = start_session_frame("sid-1", "speaker", 0, None);
         assert_eq!(&start[..4], &EVENT_REQUEST_HEADER);
         assert_eq!(
             i32::from_be_bytes(start[4..8].try_into().unwrap()),
@@ -559,10 +569,17 @@ mod tests {
         assert!(body.contains("\"speaker\""));
         assert!(body.contains("\"pcm\""));
         assert!(!body.contains("speech_rate"), "0 语速不写进请求");
+        assert!(!body.contains("additions"), "无风格提示不写进 additions");
 
-        let rated = start_session_frame("sid-1", "speaker", 20);
-        let rated_body = String::from_utf8(rated[21..].to_vec()).expect("UTF-8 JSON");
-        assert!(rated_body.contains("\"speech_rate\":20"));
+        let rated = start_session_frame("sid-1", "speaker", 20, Some("请用轻快语气"));
+        let rated_json: serde_json::Value =
+            serde_json::from_slice(&rated[21..]).expect("UTF-8 JSON");
+        assert_eq!(rated_json["req_params"]["audio_params"]["speech_rate"], 20);
+        let additions_str = rated_json["req_params"]["additions"]
+            .as_str()
+            .expect("additions 必须是 JSON 字符串");
+        let additions: serde_json::Value = serde_json::from_str(additions_str).expect("合法 JSON");
+        assert_eq!(additions["context_texts"][0], "请用轻快语气");
 
         let task = task_request_frame("sid-1", "你好");
         assert_eq!(

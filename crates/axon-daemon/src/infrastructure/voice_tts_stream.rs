@@ -111,8 +111,8 @@ impl TtsStreamHandle {
         reply_rx.recv_timeout(timeout).unwrap_or(Err(()))
     }
 
-    /// 下发一句文本开始或继续本轮流式合成。
-    pub(super) fn speak(&self, epoch: u32, text: String) {
+    /// 下发一句文本开始或继续本轮流式合成（首句可携带语气/情绪控制提示）。
+    pub(super) fn speak(&self, epoch: u32, text: String, style: Option<String>) {
         let generation = self.signal_tx.borrow().generation;
         let accepted = {
             let mut q = self
@@ -122,6 +122,7 @@ impl TtsStreamHandle {
             q.push_bounded(TtsCommand::Speak {
                 epoch,
                 text,
+                style,
                 generation,
             })
         };
@@ -287,6 +288,7 @@ fn run_worker(
                 TtsCommand::Speak {
                     epoch,
                     text,
+                    style,
                     generation,
                 } => {
                     if state.signal_rx.borrow().shutdown
@@ -297,7 +299,7 @@ fn run_worker(
                     }
                     state.aborted_epoch = None;
                     let (keep_running, early_aborted) =
-                        run_turn(&mut state, epoch, generation, text).await;
+                        run_turn(&mut state, epoch, generation, text, style).await;
                     if early_aborted {
                         state.aborted_epoch = Some(epoch);
                     }
@@ -339,11 +341,17 @@ async fn run_turn(
     epoch: u32,
     generation: u64,
     first_text: String,
+    first_style: Option<String>,
 ) -> (bool, bool) {
     state.emit.reset();
     let mut session = match state
         .pool
-        .open_turn(&first_text, generation, &mut state.signal_rx)
+        .open_turn(
+            &first_text,
+            first_style.as_deref(),
+            generation,
+            &mut state.signal_rx,
+        )
         .await
     {
         Ok(session) => session,
@@ -420,7 +428,7 @@ async fn run_turn(
                 }
             },
             cmd = recv_cmd(&state.cmd_queue, &state.cmd_notify, &mut cmd_signal_rx), if !text_finished => match cmd {
-                Some(TtsCommand::Speak { epoch: e, text, generation: g }) if e == epoch && g == generation => {
+                Some(TtsCommand::Speak { epoch: e, text, generation: g, .. }) if e == epoch && g == generation => {
                     idle_deadline = (tokio::time::Instant::now() + STREAM_IDLE_TIMEOUT).min(max_deadline);
                     if session.send_text(&text).await.is_err() {
                         state.emit.send_control(TtsStreamEvent::AudioEnd { epoch });
