@@ -247,7 +247,11 @@ fn request_with_rollover(root: PathBuf) -> RunRequest {
     request.model.max_output_tokens = Some(TEST_OUTPUT_RESERVE);
     request.model_payload.messages = vec![
         AgentModelMessage::text("user", "原始目标"),
+        // 较早的 assistant 轮次：换窗后必须留在归档里，不得复活。
         AgentModelMessage::text("assistant", "不应复活的旧工具输出"),
+        AgentModelMessage::text("user", "中间进展"),
+        // 换窗前最后一条回复：新行为会把它按原文写进 rollover note，用于承接上一轮结论。
+        AgentModelMessage::text("assistant", "上一轮结论：旧改动已完成"),
         AgentModelMessage::text("user", "当前输入"),
         AgentModelMessage::runtime_note(AgentRuntimeNoteKind::ContextRolloverRequest, "开启新窗口"),
     ];
