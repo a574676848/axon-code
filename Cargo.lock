@@ -926,6 +926,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "axon-mobile"
+version = "0.0.3"
+dependencies = [
+ "axon-client-core",
+ "axon-rustls-provider",
+ "jni 0.22.4",
+ "rustls-platform-verifier",
+ "serde",
+ "serde_json",
+ "tauri",
+ "tauri-build",
+ "tauri-plugin-opener",
+ "tokio",
+ "url",
+]
+
+[[package]]
 name = "axon-output-filter"
 version = "0.0.4"
 dependencies = [

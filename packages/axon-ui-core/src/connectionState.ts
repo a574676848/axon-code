@@ -115,6 +115,17 @@ export function saveProfile(label: string, address: string): Promise<void> {
   });
 }
 
+/** 扫描或粘贴配对码兑换设备 Key 并自动建档，随后刷新连接快照。 */
+export function pairFromQr(
+  qrRaw: string,
+  deviceName?: string,
+  profileLabel?: string,
+): Promise<void> {
+  return ipc.connectionPairFromQr(qrRaw, deviceName, profileLabel).then((next) => {
+    publish({ ...state, snapshot: next, error: null });
+  });
+}
+
 /** 删除档案并刷新快照。 */
 export function deleteProfile(id: string): Promise<void> {
   return ipc.connectionDeleteProfile(id).then((next) => {

@@ -1,0 +1,48 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "useDefineForClassFields": true,
+    "lib": ["ES2022", "DOM", "DOM.Iterable"],
+    "module": "ESNext",
+    "skipLibCheck": true,
+    "moduleResolution": "bundler",
+    "allowImportingTsExtensions": false,
+    "resolveJsonModule": true,
+    "isolatedModules": true,
+    "noEmit": true,
+    "jsx": "react-jsx",
+    "strict": true,
+    "noUnusedLocals": true,
+    "noUnusedParameters": true,
+    "noFallthroughCasesInSwitch": true,
+    "baseUrl": ".",
+    "typeRoots": ["./node_modules/@types"],
+    "paths": {
+      "@axon/ui-core/hostBridge": ["../../../packages/axon-ui-core/src/hostBridge.ts"],
+      "@axon/ui-core/backend": ["../../../packages/axon-ui-core/src/backend.ts"],
+      "@axon/ui-core/errors": ["../../../packages/axon-ui-core/src/errors.ts"],
+      "@axon/ui-core/ipc": ["../../../packages/axon-ui-core/src/ipc.ts"],
+      "@axon/ui-core/ipcTunnel": ["../../../packages/axon-ui-core/src/ipcTunnel.ts"],
+      "@axon/ui-core/connectionState": ["../../../packages/axon-ui-core/src/connectionState.ts"],
+      "@axon/ui-core/connectionTypes": ["../../../packages/axon-ui-core/src/connectionTypes.ts"],
+      "@axon/ui-core/theme": ["../../../packages/axon-ui-core/src/theme.ts"],
+      "@axon/ui-core/types": ["../../../packages/axon-ui-core/src/types.ts"],
+      "@axon/ui-core/icons": ["../../../packages/axon-ui-core/src/icons.tsx"],
+      "@axon/ui-core/components/ui/controls": ["../../../packages/axon-ui-core/src/components/ui/controls.tsx"],
+      "@axon/ui-core/components/ui/surfaces": ["../../../packages/axon-ui-core/src/components/ui/surfaces.tsx"],
+      "@axon/ui-core/*": ["../../../packages/axon-ui-core/src/*"],
+      "react": ["./node_modules/@types/react/index.d.ts"],
+      "react/*": ["./node_modules/@types/react/*"],
+      "react-dom": ["./node_modules/@types/react-dom/index.d.ts"],
+      "react-dom/*": ["./node_modules/@types/react-dom/*"],
+      "shiki/core": ["./node_modules/shiki/dist/core.d.mts"],
+      "shiki/engine/javascript": ["./node_modules/shiki/dist/engine-javascript.d.mts"],
+      "@shikijs/langs/*": ["./node_modules/@shikijs/langs/dist/*.d.mts"],
+      "*": ["./node_modules/*"]
+    }
+  },
+  "include": [
+    "src",
+    "../../../packages/axon-ui-core/src"
+  ]
+}

@@ -36,11 +36,11 @@ export function getHostBridge(): HostBridge | null {
 }
 
 /**
- * 构造基于 Tauri 2 运行时的标准桌面端桥接。
+ * 构造基于 Tauri 2 运行时的宿主桥接（支持桌面端与移动端身份）。
  *
  * 在浏览器测试环境或脱离 Tauri 容器运行时安全降级，不会抛错。
  */
-export function createTauriHostBridge(): HostBridge | null {
+export function createTauriHostBridge(kind: 'desktop' | 'app' = 'desktop'): HostBridge | null {
   if (typeof window === 'undefined' || !('__TAURI_INTERNALS__' in window)) {
     return null;
   }
@@ -53,11 +53,12 @@ export function createTauriHostBridge(): HostBridge | null {
   ).__TAURI_INTERNALS__;
 
   return {
-    kind: 'desktop',
-    isDesktopHost: () => true,
-    invoke: <T>(command: string, args: Record<string, unknown> = {}) =>
-      internals.invoke<T>(command, args),
-    listen: async <T>(event: string, handler: (payload: T) => void) => {
+    kind,
+    isDesktopHost: () => kind === 'desktop',
+    invoke<T>(command: string, args: Record<string, unknown> = {}): Promise<T> {
+      return internals.invoke<T>(command, args);
+    },
+    async listen<T>(event: string, handler: (payload: T) => void): Promise<() => void> {
       const { listen } = await import('@tauri-apps/api/event');
       return listen<T>(event, (message) => handler(message.payload));
     },

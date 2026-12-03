@@ -19,3 +19,11 @@ __pycache__/
 # 本地临时排查脚本与提取产物（不随仓库分发）
 .tmp-*
 
+# Android Gradle 与 NDK 交叉编译中间产物（gen/android 骨架源码照常入库）
+crates/axon-mobile/gen/android/.gradle/
+crates/axon-mobile/gen/android/build/
+crates/axon-mobile/gen/android/app/build/
+crates/axon-mobile/gen/android/app/src/main/jniLibs/
+crates/axon-mobile/gen/android/local.properties
+crates/axon-mobile/gen/android/app/tauri.properties
+crates/axon-mobile/gen/schemas/

@@ -222,13 +222,48 @@ pub struct LoadedDocument {
 
 /// 解析客户端自有根。
 ///
-/// 优先级：`AXON_CLIENT_ROOT` > 用户主目录下的 `~/.axon/client`。它**不读**
-/// `AXON_RUNTIME_ROOT`：两者互不推导，任一设置都不得改变另一方的解析结果。
+/// 优先级：`install_client_root` 注入路径 > `AXON_CLIENT_ROOT` > 用户主目录下的 `~/.axon-desktop`。
+/// 它**不读** `AXON_RUNTIME_ROOT`：两者互不推导，任一设置都不得改变另一方的解析结果。
 #[must_use]
 pub fn client_root() -> PathBuf {
     static ROOT: OnceLock<PathBuf> = OnceLock::new();
-    ROOT.get_or_init(|| resolve_client_root(std::env::var_os(CLIENT_ROOT_ENV).as_deref()))
-        .clone()
+    ROOT.get_or_init(|| {
+        resolve_client_root_with_override(
+            installed_client_root().as_deref(),
+            std::env::var_os(CLIENT_ROOT_ENV).as_deref(),
+        )
+    })
+    .clone()
+}
+
+fn installed_root_slot() -> &'static OnceLock<PathBuf> {
+    static INSTALLED_ROOT: OnceLock<PathBuf> = OnceLock::new();
+    &INSTALLED_ROOT
+}
+
+/// 由移动或嵌入宿主在启动早期显式注入客户端自有根目录。
+///
+/// 必须在首次访问 [`client_root`] 或 [`super::runtime`] 之前调用；重复调用时保留首次值。
+pub fn install_client_root(root: PathBuf) {
+    let _ = installed_root_slot().set(root);
+}
+
+fn installed_client_root() -> Option<PathBuf> {
+    installed_root_slot().get().cloned()
+}
+
+/// 解析客户端自有根（支持显式宿主注入根与环境变量覆盖），便于纯单测逐项断言。
+#[must_use]
+pub fn resolve_client_root_with_override(
+    installed: Option<&Path>,
+    override_root: Option<&OsStr>,
+) -> PathBuf {
+    if let Some(root) = installed.filter(|path| !path.as_os_str().is_empty())
+        && !is_inside_backend_root(root)
+    {
+        return root.to_path_buf();
+    }
+    resolve_client_root(override_root)
 }
 
 /// 解析客户端自有根的纯函数形态，便于按环境组合逐项断言。
@@ -577,5 +612,22 @@ mod tests {
         );
 
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn installed_client_root_takes_precedence_over_env_override() {
+        use std::ffi::OsStr;
+
+        let installed = temp_root("installed-root");
+        let env_dir = temp_root("env-override");
+        let resolved =
+            super::resolve_client_root_with_override(Some(&installed), Some(OsStr::new(&env_dir)));
+        assert_eq!(resolved, installed);
+
+        let fallback = super::resolve_client_root_with_override(None, Some(OsStr::new(&env_dir)));
+        assert_eq!(fallback, env_dir);
+
+        let _ = fs::remove_dir_all(&installed);
+        let _ = fs::remove_dir_all(&env_dir);
     }
 }

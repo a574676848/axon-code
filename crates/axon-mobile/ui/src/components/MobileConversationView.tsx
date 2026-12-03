@@ -1,0 +1,523 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  targetOfSession,
+  useConversation,
+  type SessionSelection,
+} from '@axon/ui-core/conversation/useConversation';
+import { useConversationObservations } from '@axon/ui-core/conversation/useConversationObservations';
+import { reflectionNoticeText } from '@axon/ui-core/conversation/reflectionNotice';
+import { lastRunningTurnIndex, workingLineOf, type AttachmentRef } from '@axon/ui-core/conversation/transcript';
+import { coverFace, showsHero, type StageFrame } from '@axon/ui-core/conversation/stage';
+import { useConversationMcp } from '@axon/ui-core/conversation/useConversationMcp';
+import { effectiveSessionModelHint, resolveConfig, resolveEffectiveModel, type ResolvedConfig } from '@axon/ui-core/conversation/viewConfig';
+import type { SessionRuntimeFacts } from '@axon/ui-core/conversation/runtimeFacts';
+import {
+  CAPABILITY_PENDING_PLACEHOLDER,
+  READ_ONLY_PLACEHOLDER,
+  UNREGISTERED_SESSION_PLACEHOLDER,
+  sessionWriteGate,
+  voiceCapabilityPending,
+} from '@axon/ui-core/sessionOpening';
+import * as ipc from '@axon/ui-core/ipc';
+import type { CronJob, WorkspaceItem } from '@axon/ui-core/types';
+import { ConversationActionsProvider, UnfoldingProvider } from '@axon/ui-core/components/conversation/actions';
+import { ConversationCover } from '@axon/ui-core/components/conversation/ConversationCover';
+import { ConversationFailureCards } from '@axon/ui-core/components/conversation/ConversationFailureCards';
+import { ConversationStream } from '@axon/ui-core/components/conversation/ConversationStream';
+import { InputDock } from '@axon/ui-core/components/conversation/InputDock';
+import { PlanDock } from '@axon/ui-core/components/conversation/PlanDock';
+import { sessionReferenceIndex } from '@axon/ui-core/components/conversation/referenceAnchors';
+import { useComposerPick } from '@axon/ui-core/components/conversation/useComposerPick';
+import { useConversationActionsValue } from '@axon/ui-core/components/conversation/useConversationActionsValue';
+import { useExplicitTurnSettings } from '@axon/ui-core/components/conversation/useExplicitTurnSettings';
+import { useOpeningStage } from '@axon/ui-core/components/conversation/useOpeningStage';
+import { useReflectionNotice } from '@axon/ui-core/components/conversation/useReflectionNotice';
+import { useRuntimeFactsReport } from '@axon/ui-core/components/conversation/useRuntimeFactsReport';
+import { useSessionBootstrap } from '@axon/ui-core/components/conversation/useSessionBootstrap';
+import { useSettledValue } from '@axon/ui-core/components/conversation/conversationViewUtils';
+import { useExpiringNotice } from '@axon/ui-core/components/conversation/composerNotice';
+import { Banner, Chip } from '@axon/ui-core/components/ui/surfaces';
+import { AlertCircleIcon, CloseIcon } from '@axon/ui-core/icons';
+import { triggerHaptic } from '../layout/nativeBridge';
+import { MobileSubagentsSheet } from './MobileSubagentsSheet';
+
+const CRON_DESTINATION_PREFIX = 'cron-';
+const NO_COMPOSER_MODELS: string[] = [];
+const MAX_MOBILE_UPLOAD_BYTES = 10 * 1024 * 1024;
+
+export interface MobileConversationMeta {
+  /** 当前展示模型名。 */
+  modelLabel: string;
+  /** 本会话是否正在生成或运行中。 */
+  working: boolean;
+  /** 已派生的子代理数量。 */
+  subagentCount: number;
+}
+
+export interface MobileConversationViewProps {
+  /** 当前选中的会话；为空时进入首屏提问引导。 */
+  selection: SessionSelection | null;
+  /** 当前所属工作区。 */
+  workspace: WorkspaceItem | null;
+  /** 配置变更序号，变化时重读模型目录。 */
+  configRevision: number;
+  /** 切换会话回调。 */
+  onSelectSession: (selection: SessionSelection) => void;
+  /** 上报当前会话运行态事实。 */
+  onRuntimeFacts?: (facts: SessionRuntimeFacts) => void;
+  /** 顶部应用栏控制的子代理表单开关。 */
+  subagentsOpen: boolean;
+  /** 关闭子代理表单回调。 */
+  onCloseSubagents: () => void;
+  /** 向单一原生顶栏回传模型与运行态元数据。 */
+  onMetaChange?: (meta: MobileConversationMeta) => void;
+}
+
+const fileToBase64 = (file: File): Promise<string> =>
+  new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const raw = typeof reader.result === 'string' ? reader.result : '';
+      const comma = raw.indexOf(',');
+      resolve(comma >= 0 ? raw.slice(comma + 1) : raw);
+    };
+    reader.onerror = () => reject(new Error('读取本地图片失败'));
+    reader.readAsDataURL(file);
+  });
+
+/** 移动端实时流式对话视图（覆盖 WBS 6.2.1 与 6.2.2 问题交互卡与子代理抽屉）。 */
+export const MobileConversationView: React.FC<MobileConversationViewProps> = ({
+  selection,
+  workspace,
+  configRevision,
+  onSelectSession,
+  onRuntimeFacts,
+  subagentsOpen,
+  onCloseSubagents,
+  onMetaChange,
+}) => {
+  const target = useMemo(() => (selection === null ? null : targetOfSession(selection)), [selection]);
+  const snapshotSessionId = selection?.sessionId ?? null;
+  const sessionFacts = useMemo(() => {
+    if (snapshotSessionId === null) return null;
+    const found = workspace?.sessions.find((item) => item.id === snapshotSessionId);
+    return found === undefined
+      ? null
+      : { sessionId: found.id, interactionCount: found.interaction_count };
+  }, [snapshotSessionId, workspace]);
+
+  const conversation = useConversation(target, sessionFacts);
+  const mcp = useConversationMcp(workspace?.path ?? null);
+  const sessionKey = selection === null ? null : `${selection.workspaceId}:${selection.sessionId}`;
+
+  const [config, setConfig] = useState<ResolvedConfig | null>(null);
+  const [cronConfig, setCronConfig] = useState<CronJob | null>(null);
+  const cronJobId = selection?.destination.startsWith(CRON_DESTINATION_PREFIX)
+    ? selection.destination.slice(CRON_DESTINATION_PREFIX.length)
+    : null;
+  const fixedModel = (cronConfig?.jobId === cronJobId ? cronConfig?.model : null) ?? selection?.fixedModel;
+  const fixedReasoningEffort =
+    (cronConfig?.jobId === cronJobId ? cronConfig?.reasoningEffort : null) ?? selection?.fixedReasoningEffort;
+
+  const heroSession =
+    selection === null || (selection.pending === true && conversation.state.turns.length === 0);
+  const composerPick = useComposerPick(config?.models ?? NO_COMPOSER_MODELS);
+  const { explicitModel, explicitReasoningEffort, onModelChange, onReasoningEffortChange } =
+    useExplicitTurnSettings(sessionKey, {
+      inherited: heroSession ? composerPick.inherited : null,
+      selectableModels: config?.models ?? null,
+      onRememberModel: composerPick.rememberModel,
+      onRememberReasoningEffort: composerPick.rememberReasoningEffort,
+    });
+
+  const effectiveModel = resolveEffectiveModel(
+    config,
+    fixedModel ?? null,
+    explicitModel,
+    effectiveSessionModelHint(conversation.working, conversation.sessionModel),
+  );
+
+  const { evidence } = useConversationObservations(
+    selection?.sessionId ?? null,
+    conversation.working,
+    conversation.state.turns.length,
+    effectiveModel.contextWindow,
+    conversation.state.turns,
+    (interactionId, verdict) => conversation.settleSilentTurn(interactionId, verdict),
+    !conversation.loadingHistory,
+  );
+
+  const memoryReflection = reflectionNoticeText(conversation.sessionReflectionNotice);
+  const gate = sessionWriteGate(selection, conversation.sessionFacts, conversation.sessionFactsLoaded);
+  const [followToken, setFollowToken] = useState(0);
+  const [questionReopenToken, setQuestionReopenToken] = useState(0);
+  const [stagedAttachments, setStagedAttachments] = useState<AttachmentRef[]>([]);
+  const [uploadNotice, setUploadNotice] = useState<string | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  useExpiringNotice(uploadNotice, () => setUploadNotice(null));
+
+  useEffect(() => {
+    setStagedAttachments([]);
+  }, [sessionKey]);
+
+  useEffect(() => {
+    let cancelled = false;
+    void ipc
+      .readConfig()
+      .then((value) => {
+        if (!cancelled) setConfig(resolveConfig(value, fixedModel));
+      })
+      .catch(() => {
+        // 模型列表读取失败不阻断对话收发。
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [configRevision, fixedModel]);
+
+  useEffect(() => {
+    let cancelled = false;
+    setCronConfig(null);
+    if (cronJobId !== null) {
+      void ipc
+        .cronGet(cronJobId)
+        .then((job) => {
+          if (!cancelled) setCronConfig(job);
+        })
+        .catch(() => {
+          // 定时任务已删除时仍允许浏览历史。
+        });
+    }
+    return () => {
+      cancelled = true;
+    };
+  }, [cronJobId]);
+
+  const { creating, createError, clearCreateError, submitFromHero, ensureVoiceSession } =
+    useSessionBootstrap({ selection, workspace, conversation, onSelectSession });
+
+  const runningTurnAt = lastRunningTurnIndex(conversation.state.turns);
+  const runningTurn = runningTurnAt < 0 ? null : conversation.state.turns[runningTurnAt];
+  const workingLine =
+    selection !== null && (conversation.working || conversation.loadingHistory)
+      ? workingLineOf(runningTurn, conversation.queued, conversation.loadingHistory, runningTurnAt + 1)
+      : null;
+
+  const { settling, slowOpening } = useOpeningStage(conversation.opening, sessionKey);
+  const settledReflection = useSettledValue(memoryReflection, settling);
+  const visibleReflection = useReflectionNotice(settledReflection, sessionKey);
+
+  const conversationRef = useRef(conversation);
+  conversationRef.current = conversation;
+  const actions = useConversationActionsValue(
+    {
+      submit: (text, attachments, structuredInput) => {
+        void conversationRef.current.submit(
+          text,
+          [...attachments],
+          structuredInput,
+          explicitModel,
+          explicitReasoningEffort,
+        );
+      },
+      unfoldTurn: (interactionId) => conversationRef.current.unfoldTurn(interactionId),
+      collapseTurn: (interactionId) => conversationRef.current.collapseTurn(interactionId),
+      openResource: (address) => {
+        setUploadNotice(`已记录资源地址：${address}（右侧分栏将在后续工作区查看中展开）`);
+      },
+      openQuestion: () => {
+        setQuestionReopenToken((value) => value + 1);
+        conversationRef.current.reconcileQuestions();
+      },
+      referenceIndex: () => sessionReferenceIndex(conversationRef.current.state.turns),
+    },
+    workspace?.path ?? null,
+    selection?.sessionId ?? null,
+  );
+
+  const settledWorkingLine = useSettledValue(workingLine, settling);
+  const dockWorking = evidence.showRunning
+    ? conversation.loadingHistory
+      ? workingLine
+      : settledWorkingLine
+    : null;
+  const dockPlan = useSettledValue(conversation.state.plan, settling);
+  const dockError = conversation.submitError ?? createError;
+  useExpiringNotice(conversation.submitError, conversation.clearSubmitError);
+  useExpiringNotice(createError, clearCreateError);
+
+  const { openSubagentSession } = useRuntimeFactsReport({
+    conversation,
+    selection,
+    onSelectSession,
+    onRuntimeFacts,
+  });
+
+  const shown = useSettledValue<StageFrame>({ key: sessionKey, turns: conversation.state.turns }, settling);
+  const heroVisible = showsHero({
+    noSelection: selection === null,
+    pending: selection?.pending === true,
+    turns: conversation.state.turns.length,
+    opening: conversation.opening,
+    loadingHistory: conversation.loadingHistory,
+    ready: conversation.sessionReadyId !== null,
+  });
+  const cover = coverFace(settling, slowOpening, heroVisible);
+  const [coverContent, setCoverContent] = useState<'hero' | 'skeleton'>('hero');
+  if (cover !== 'none' && cover !== coverContent) setCoverContent(cover);
+
+  const handleFilesSelected = useCallback(async (event: React.ChangeEvent<HTMLInputElement>) => {
+    const picked = Array.from(event.target.files ?? []);
+    event.target.value = '';
+    if (picked.length === 0) return;
+
+    const uploaded: AttachmentRef[] = [];
+    for (const file of picked) {
+      if (file.size > MAX_MOBILE_UPLOAD_BYTES) {
+        setUploadNotice(`图片 ${file.name} 超过 10MB 限制`);
+        continue;
+      }
+      try {
+        const b64 = await fileToBase64(file);
+        const staged = await ipc.attachmentStage(file.name, b64);
+        uploaded.push(staged);
+      } catch (caught: unknown) {
+        setUploadNotice(caught instanceof Error ? caught.message : `暂存 ${file.name} 失败`);
+      }
+    }
+    if (uploaded.length > 0) {
+      setStagedAttachments((prev) => [...prev, ...uploaded]);
+    }
+  }, []);
+
+  const handleSubmit = useCallback(
+    (text: string, attachments: AttachmentRef[], structuredInput: string) => {
+      triggerHaptic('confirm');
+      const mergedAttachments = [...stagedAttachments, ...attachments];
+      setStagedAttachments([]);
+      setFollowToken((value) => value + 1);
+      if (selection === null || selection.draft === true) {
+        submitFromHero(
+          text,
+          mergedAttachments,
+          structuredInput,
+          explicitModel,
+          explicitReasoningEffort,
+        );
+      } else {
+        void conversation.submit(
+          text,
+          mergedAttachments,
+          structuredInput,
+          explicitModel,
+          explicitReasoningEffort,
+        );
+      }
+    },
+    [
+      stagedAttachments,
+      selection,
+      submitFromHero,
+      explicitModel,
+      explicitReasoningEffort,
+      conversation,
+    ],
+  );
+
+  const subagentCount = conversation.state.subagents.length;
+
+  useEffect(() => {
+    onMetaChange?.({
+      modelLabel: effectiveModel.label,
+      working: conversation.working,
+      subagentCount,
+    });
+  }, [onMetaChange, effectiveModel.label, conversation.working, subagentCount]);
+
+  const dismissKeyboardOnBlankTap = useCallback((event: React.MouseEvent<HTMLDivElement>) => {
+    const target = event.target as HTMLElement | null;
+    if (target?.closest('button, a, input, textarea, select, pre, code') !== null) {
+      return;
+    }
+    const sel = window.getSelection();
+    if (sel !== null && !sel.isCollapsed) {
+      return;
+    }
+    const active = document.activeElement;
+    if (active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement) {
+      active.blur();
+    }
+  }, []);
+
+  return (
+    <ConversationActionsProvider value={actions}>
+      <div className="flex-1 min-w-0 min-h-0 flex flex-col overflow-clip bg-canvas">
+        <input
+          ref={fileInputRef}
+          type="file"
+          accept="image/*"
+          multiple
+          className="hidden"
+          onChange={(event) => void handleFilesSelected(event)}
+        />
+
+        <ConversationFailureCards conversation={conversation} sessionKey={sessionKey} evidence={evidence} />
+
+        {uploadNotice !== null && (
+          <div className="px-3 pt-2 shrink-0">
+            <Banner tone="danger" icon={<AlertCircleIcon size={14} />} title={uploadNotice} />
+          </div>
+        )}
+
+        <div className="relative flex-1 min-h-0 flex flex-col">
+          <div className="relative flex-1 min-h-0 flex flex-col">
+            <div
+              data-conversation-stage="content"
+              className="mobile-stage flex-1 min-h-0 flex flex-col"
+              inert={cover !== 'none'}
+              aria-hidden={cover !== 'none'}
+              onClick={dismissKeyboardOnBlankTap}
+            >
+              <UnfoldingProvider value={conversation.unfoldingId}>
+                <ConversationStream
+                  mobile
+                  sessionKey={shown.key}
+                  turns={shown.turns}
+                  followToken={followToken}
+                  hasOlder={conversation.hasOlder}
+                  loadingOlder={conversation.loadingOlder}
+                  onLoadOlder={() => void conversation.loadOlder()}
+                  prependToken={conversation.prependToken}
+                  reflectionNotice={visibleReflection}
+                  readOnly={gate.readOnly}
+                />
+              </UnfoldingProvider>
+            </div>
+            <ConversationCover cover={cover} content={coverContent} />
+          </div>
+
+          <div
+            className="relative z-40 shrink-0 bg-canvas"
+            style={{ paddingBottom: 'var(--keyboard-inset, 0px)' }}
+          >
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-x-0 -top-6 h-6"
+              style={{
+                backgroundImage: 'linear-gradient(to top, var(--color-canvas), transparent)',
+              }}
+            />
+            {stagedAttachments.length > 0 && (
+              <div className="px-3 pb-1.5 flex flex-wrap gap-1.5">
+                {stagedAttachments.map((item) => (
+                  <Chip key={item.path} className="gap-1">
+                    <span className="max-w-[140px] truncate">{item.name}</span>
+                    <button
+                      type="button"
+                      aria-label={`移除附件 ${item.name}`}
+                      className="inline-flex items-center justify-center min-w-[20px] min-h-[20px]"
+                      onClick={() =>
+                        setStagedAttachments((prev) => prev.filter((x) => x.path !== item.path))
+                      }
+                    >
+                      <CloseIcon size={12} />
+                    </button>
+                  </Chip>
+                ))}
+              </div>
+            )}
+            <PlanDock key={shown.key} plan={dockPlan} />
+            <InputDock
+              workspaceRoot={workspace?.path ?? null}
+              workspaceId={selection?.workspaceId ?? workspace?.id ?? null}
+              replyDestination={selection?.draft === true ? '' : (selection?.destination ?? '')}
+              sessionId={selection?.draft === true ? '' : (selection?.sessionId ?? '')}
+              voiceTarget={{
+                ensureSession: ensureVoiceSession,
+                onTurn: (interactionId, utterance, targetSessionId) => {
+                  setFollowToken((value) => value + 1);
+                  void conversation.attachVoiceTurn(interactionId, utterance, targetSessionId);
+                },
+                capabilityPending: voiceCapabilityPending(
+                  gate,
+                  selection?.pending === true,
+                  workspace !== null || selection !== null,
+                ),
+              }}
+              mobile
+              compact={false}
+              onPickAttachment={() => fileInputRef.current?.click()}
+              enabled={gate.ready && !gate.readOnly && (workspace !== null || selection !== null)}
+              readOnly={gate.readOnly}
+              disabledPlaceholder={
+                gate.unregistered
+                  ? UNREGISTERED_SESSION_PLACEHOLDER
+                  : !gate.ready
+                    ? CAPABILITY_PENDING_PLACEHOLDER
+                    : gate.readOnly
+                      ? READ_ONLY_PLACEHOLDER
+                      : undefined
+              }
+              busy={conversation.submitting || creating}
+              hintVisible={false}
+              model={effectiveModel.label}
+              models={config?.models ?? []}
+              configLocked={
+                selection?.channel === 'cron' ||
+                cronJobId !== null ||
+                (conversation.sessionFacts?.kind ?? 'primary') !== 'primary'
+              }
+              reasoningEffort={
+                fixedReasoningEffort ?? explicitReasoningEffort ?? config?.reasoningEffort ?? null
+              }
+              onModelChange={onModelChange}
+              onReasoningEffortChange={onReasoningEffortChange}
+              onSubmit={handleSubmit}
+              onRunCommand={mcp.run}
+              error={dockError}
+              working={
+                dockWorking === null
+                  ? null
+                  : { ...dockWorking, interruptible: dockWorking.interruptible && gate.canInterrupt }
+              }
+              onInterrupt={() => void conversation.interrupt()}
+              sessionKey={sessionKey}
+              activeQuestion={gate.answerable ? conversation.activeQuestion : null}
+              onAnswerQuestion={conversation.answerQuestion}
+              reopenToken={questionReopenToken}
+              questionError={conversation.questionError}
+              onDismissQuestionError={conversation.dismissQuestionError}
+            />
+          </div>
+        </div>
+      </div>
+
+      <MobileSubagentsSheet
+        open={subagentsOpen}
+        sessionId={selection?.sessionId ?? null}
+        onClose={onCloseSubagents}
+        onOpenSubagent={(item) => {
+          onCloseSubagents();
+          if (item.sessionId === null) return;
+          const matched = conversation.state.subagents.find(
+            (row) => row.sessionId === item.sessionId || row.agentId === item.agentId,
+          );
+          if (matched !== undefined) {
+            openSubagentSession(matched);
+            return;
+          }
+          onSelectSession({
+            workspaceId: selection?.workspaceId ?? workspace?.id ?? '',
+            workspacePath: selection?.workspacePath ?? workspace?.path ?? '',
+            sessionId: item.sessionId,
+            destination: '',
+            title: item.title?.trim() || item.agentId || '子代理会话',
+            channel: 'subagent',
+            backTo: selection === null ? null : { ...selection, backTo: null },
+          });
+        }}
+      />
+    </ConversationActionsProvider>
+  );
+};

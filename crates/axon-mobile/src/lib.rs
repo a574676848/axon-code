@@ -1,0 +1,219 @@
+//! Axon 移动端宿主库（Tauri 2 Android + iOS/iPadOS）。
+//!
+//! 本 crate 严格遵循纯远程遥控边界：不内嵌本地执行引擎、不依赖数据库或桌面窗口材质，
+//! 全部连接、探活、会话流、问答与看板协议统一委派给零 Tauri 依赖的 `axon-client-core`。
+
+/// 移动端 Android Keystore 凭据库端口。
+pub mod android_keystore;
+/// Android 平台根证书验证器的 JVM 上下文桥接。
+pub mod android_tls;
+/// 移动端 IPC 命令模块。
+pub mod commands;
+/// 移动端在线系统通知与前后台分流。
+pub mod notifications;
+
+use std::path::PathBuf;
+use std::sync::{Arc, Once};
+
+use axon_client_core::conversation::stream::{CONVERSATION_EVENT, ConversationStream, shared};
+use axon_client_core::conversation::stream_batch::StreamBatcher;
+use axon_client_core::identity::{ClientIdentity, install_client_identity};
+use axon_client_core::session_source::{GatewaySessionSource, SessionSource};
+use tauri::{Emitter, Manager};
+
+use commands::connection::{
+    connection_complete_onboarding, connection_delete_profile, connection_pair_from_qr,
+    connection_rename_profile, connection_retry_probe, connection_save_profile,
+    connection_set_session_secret, connection_skip_onboarding, connection_state,
+    connection_switch_profile, connection_test, connection_tunnel_status, gateway_health,
+    mobile_host_info, open_external_url,
+};
+use commands::conversation::{
+    attachment_preview, attachment_stage, conversation_answer_question,
+    conversation_context_snapshot, conversation_history, conversation_history_events,
+    conversation_interrupt, conversation_job_output, conversation_send_subagent_message,
+    conversation_session_jobs, conversation_session_live, conversation_session_questions,
+    conversation_session_subagents, conversation_set_active_session,
+    conversation_settle_silent_turn, conversation_stop_job, conversation_submit,
+    conversation_unsubscribe, conversation_watch, conversation_watch_turns,
+};
+use commands::gateway_extra::{
+    attachment_pick, config_read, cron_get, input_history_append, input_history_list,
+    mcp_runtime_refresh, mcp_runtime_status, memory_archive, memory_forget, memory_get,
+    memory_remove, memory_unarchive, memory_write, mobile_consume_deep_link, mobile_haptic,
+    mobile_push_deep_link, mobile_set_foreground, mobile_sync_system_bars, skills_list,
+    usage_diagnostics, usage_distribution, usage_events, workspace_list_entries,
+    workspace_read_file, workspace_stat_path,
+};
+use commands::preferences::{
+    desktop_preferences, desktop_remember_view, desktop_set_composer_model,
+    desktop_set_composer_reasoning_effort, desktop_set_notifications,
+    desktop_set_sidebar_collapsed, desktop_set_theme,
+};
+use commands::readonly::{
+    goal_get, goal_list, memory_list, memory_scopes, memory_stats, usage_overview, usage_realtime,
+};
+use commands::workspace::{
+    session_create, session_draft, session_rename, session_reorder, session_set_archived,
+    session_set_pinned, workspace_add, workspace_list, workspace_remove,
+};
+
+/// 移动端共享运行态：承载经网关访问的数据源与进程内唯一会话订阅器。
+pub struct MobileAppState {
+    /// 远端工作区与会话数据源。
+    pub sessions: Arc<dyn SessionSource>,
+    /// 进程内唯一会话事件订阅器。
+    pub conversation: Arc<ConversationStream>,
+}
+
+/// 幂等初始化移动端跨端核心：注入 `app` 渠道身份、客户端根目录与 TLS 加密底座。
+///
+/// 必须在任何 `axon_client_core::connection::runtime()` 调用之前执行。
+pub fn init_mobile_core(client_root: Option<PathBuf>) {
+    static INIT: Once = Once::new();
+    INIT.call_once(|| {
+        install_client_identity(ClientIdentity::app());
+        if let Some(root) = client_root {
+            axon_client_core::connection::store::install_client_root(root);
+        }
+        axon_rustls_provider::ensure_rustls_crypto_provider();
+        #[cfg(target_os = "android")]
+        axon_client_core::connection::secret_store::install_secret_store(Arc::new(
+            android_keystore::MobileKeyStorePort::new(),
+        ));
+    });
+}
+
+/// 启动 Axon 移动端 Tauri 应用（Android / iOS 静态入口与桌面预览共用）。
+///
+/// # Panics
+///
+/// Tauri 运行时上下文初始化失败时 panic。
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    let state = MobileAppState {
+        sessions: Arc::new(GatewaySessionSource::new()),
+        conversation: shared().clone(),
+    };
+
+    tauri::Builder::default()
+        .plugin(tauri_plugin_opener::init())
+        .setup(|app| {
+            let data_dir = app.path().app_data_dir().ok();
+            init_mobile_core(data_dir);
+            android_tls::install_from_app(app);
+
+            let emit_handle = app.handle().clone();
+            let notice_handle = app.handle().clone();
+            let batcher = StreamBatcher::start(Arc::new(move |batch| {
+                let _ = emit_handle.emit(CONVERSATION_EVENT, batch);
+            }));
+            shared().install_emitter(Arc::new(move |event| {
+                notifications::observe_stream_event(&notice_handle, &event);
+                batcher.push(event);
+            }));
+            Ok(())
+        })
+        .manage(state)
+        .invoke_handler(tauri::generate_handler![
+            connection_state,
+            connection_retry_probe,
+            connection_test,
+            connection_save_profile,
+            connection_delete_profile,
+            connection_rename_profile,
+            connection_switch_profile,
+            connection_set_session_secret,
+            connection_complete_onboarding,
+            connection_skip_onboarding,
+            connection_pair_from_qr,
+            connection_tunnel_status,
+            gateway_health,
+            mobile_host_info,
+            open_external_url,
+            desktop_preferences,
+            desktop_set_theme,
+            desktop_set_notifications,
+            desktop_set_sidebar_collapsed,
+            desktop_set_composer_model,
+            desktop_set_composer_reasoning_effort,
+            desktop_remember_view,
+            workspace_list,
+            workspace_add,
+            workspace_remove,
+            session_draft,
+            session_create,
+            session_set_pinned,
+            session_set_archived,
+            session_rename,
+            session_reorder,
+            conversation_submit,
+            conversation_answer_question,
+            conversation_set_active_session,
+            conversation_history,
+            conversation_history_events,
+            conversation_session_questions,
+            conversation_watch,
+            conversation_watch_turns,
+            conversation_unsubscribe,
+            conversation_interrupt,
+            conversation_settle_silent_turn,
+            conversation_context_snapshot,
+            conversation_session_live,
+            conversation_stop_job,
+            conversation_send_subagent_message,
+            conversation_session_jobs,
+            conversation_session_subagents,
+            conversation_job_output,
+            attachment_stage,
+            attachment_preview,
+            attachment_pick,
+            goal_list,
+            goal_get,
+            memory_list,
+            memory_stats,
+            memory_scopes,
+            usage_overview,
+            usage_realtime,
+            usage_distribution,
+            usage_diagnostics,
+            usage_events,
+            config_read,
+            cron_get,
+            memory_get,
+            memory_write,
+            memory_forget,
+            memory_archive,
+            memory_unarchive,
+            memory_remove,
+            input_history_list,
+            input_history_append,
+            mcp_runtime_status,
+            mcp_runtime_refresh,
+            skills_list,
+            workspace_list_entries,
+            workspace_read_file,
+            workspace_stat_path,
+            mobile_set_foreground,
+            mobile_consume_deep_link,
+            mobile_push_deep_link,
+            mobile_sync_system_bars,
+            mobile_haptic,
+        ])
+        .run(tauri::generate_context!())
+        .expect("启动 Axon 移动端失败");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::init_mobile_core;
+    use axon_client_core::identity::client_identity;
+
+    #[test]
+    fn mobile_core_installs_app_channel_identity() {
+        init_mobile_core(None);
+        let identity = client_identity();
+        assert_eq!(identity.session_channel, "app");
+        assert_eq!(identity.client_name, "app");
+    }
+}

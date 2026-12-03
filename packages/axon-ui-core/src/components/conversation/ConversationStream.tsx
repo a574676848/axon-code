@@ -97,15 +97,10 @@ export interface ConversationStreamProps {
    * 补偿同样的高度差，读者眼前的这一段不会跳走。
    */
   prependToken?: number;
-  /**
-   * 轮后提示：这条会话最近一次记忆动作的投影。
-   *
-   * 落在时间线尾部而不是正文上方的固定带：它是上一次收口之后的产物，属于这两轮之间
-   * 的一行注记。钉在正文上方会被读成常驻横幅，也跟着指标条一起脱离阅读顺序。
-   *
-   * 传空即整行不渲染；停留多久、什么时候退场由上层决定。
-   */
+  /** 轮后提示：默认空。 */
   reflectionNotice?: string | null;
+  /** 移动端阅读模式：采用窄屏全宽边距、触控尺寸按钮，并隐藏桌面右侧轨道条。 */
+  mobile?: boolean;
 }
 
 export const ConversationStream: React.FC<ConversationStreamProps> = ({
@@ -119,6 +114,7 @@ export const ConversationStream: React.FC<ConversationStreamProps> = ({
   onLoadOlder,
   prependToken = 0,
   reflectionNotice = null,
+  mobile = false,
 }) => {
   const scrollRef = React.useRef<HTMLDivElement>(null);
   const sentinelRef = React.useRef<HTMLDivElement>(null);
@@ -342,7 +338,9 @@ export const ConversationStream: React.FC<ConversationStreamProps> = ({
       */}
       <div
         ref={scrollRef}
-        className="absolute inset-0 overflow-y-auto overflow-x-hidden px-5 pt-4 pb-3 select-text"
+        className={`absolute inset-0 overflow-y-auto overflow-x-hidden pb-3 select-text ${
+          mobile ? 'px-3.5 pt-3' : 'px-5 pt-4'
+        }`}
         /*
          * 原生滚动锚定：流式追加时由浏览器自己把视口钉住，
          * 因此不需要任何滚动监听，也不会出现「内容长高、读的位置被顶走」。
@@ -432,7 +430,11 @@ export const ConversationStream: React.FC<ConversationStreamProps> = ({
         外层放行指针事件，只有按钮本身可点，因此它压住的那几行照常可以交互。
       */}
       {!atBottom && (
-        <div className="absolute bottom-2.5 left-0 right-0 z-20 flex justify-center px-5 pointer-events-none">
+        <div
+          className={`absolute left-0 right-0 z-20 flex justify-center pointer-events-none ${
+            mobile ? 'bottom-3 px-3.5' : 'bottom-2.5 px-5'
+          }`}
+        >
           <div className="w-full max-w-chat flex justify-end">
             <button
               type="button"
@@ -440,7 +442,9 @@ export const ConversationStream: React.FC<ConversationStreamProps> = ({
                 setAtBottom(true);
                 scrollToBottom();
               }}
-              className="popover-up-in pointer-events-auto h-7 px-3 inline-flex items-center gap-1 rounded-full hairline border-border-strong bg-surface/92 backdrop-blur-xs shadow-lift text-meta font-medium text-text-secondary transition-transform duration-100 active:scale-95 hover:bg-surface hover:text-text-primary"
+              className={`popover-up-in pointer-events-auto inline-flex items-center gap-1 rounded-full hairline border-border-strong bg-surface/92 backdrop-blur-xs shadow-lift text-meta font-medium text-text-secondary transition-transform duration-100 active:scale-95 hover:bg-surface hover:text-text-primary ${
+                mobile ? 'min-h-[36px] px-3.5' : 'h-7 px-3'
+              }`}
             >
               <ChevronDownIcon size={13} />
               回到最新
@@ -449,9 +453,16 @@ export const ConversationStream: React.FC<ConversationStreamProps> = ({
         </div>
       )}
 
-      {/* 导航条的两个回调都要引用稳定：正文每帧都在变，回调每帧换一次就会连带重渲染。 */}
-      <MessageRail turns={turns} scrollRef={scrollRef} anchors={anchors} atBottom={atBottom}
-        onNavigate={releaseFollow} />
+      {/* 导航条的两个回调都要引用稳定：移动端省略右侧桌面刻度条，正文保留全宽阅读空间。 */}
+      {!mobile && (
+        <MessageRail
+          turns={turns}
+          scrollRef={scrollRef}
+          anchors={anchors}
+          atBottom={atBottom}
+          onNavigate={releaseFollow}
+        />
+      )}
     </div>
   );
 };

@@ -159,12 +159,16 @@ jobs:
           node-version: 22
           # 缓存 npm 下载目录：`npm ci` 严格按锁文件还原，命中缓存时只剩本地链接。
           cache: npm
-          cache-dependency-path: crates/axon-desktop/ui/package-lock.json
+          cache-dependency-path: |
+            crates/axon-desktop/ui/package-lock.json
+            crates/axon-mobile/ui/package-lock.json
 
-      - name: 前端构建 (axon-desktop UI)
+      - name: 前端构建 (axon-desktop UI 与 axon-mobile UI)
         run: |
           npm --prefix crates/axon-desktop/ui ci
           npm --prefix crates/axon-desktop/ui run build
+          npm --prefix crates/axon-mobile/ui ci
+          npm --prefix crates/axon-mobile/ui run build
 
       - name: 校验 UI 契约门禁
         run: python3 tools/verify_ui_contract.py
@@ -174,6 +178,8 @@ jobs:
         run: |
           npm --prefix crates/axon-desktop/ui run lint
           npm --prefix crates/axon-desktop/ui test
+          npm --prefix crates/axon-mobile/ui run lint
+          npm --prefix crates/axon-mobile/ui test
 
   check:
     name: Check (${{ matrix.os }})
@@ -244,12 +250,13 @@ jobs:
       # `tauri::generate_context!()` 在编译期要求 build.frontendDist（ui/dist）存在，否则直接 panic。
       # 真实前端产物由 Frontend job 构建与校验；这里只放一个占位目录，让 axon-desktop 能过编译、clippy 与 test。
       # 少了这一步，把前端拆出矩阵后三条腿都会以 "ui/dist this path doesn't exist" 失败。
-      - name: 准备 axon-desktop 前端占位目录
+      - name: 准备桌面端与移动端前端占位目录
         if: needs.changes.outputs.code == 'true'
         shell: bash
         run: |
-          mkdir -p crates/axon-desktop/ui/dist
+          mkdir -p crates/axon-desktop/ui/dist crates/axon-mobile/ui/dist
           printf '<!doctype html><title>ci placeholder</title>\n' > crates/axon-desktop/ui/dist/index.html
+          printf '<!doctype html><title>ci placeholder</title>\n' > crates/axon-mobile/ui/dist/index.html
 
       # 性能契约：与基线比较，回退即失败；尚未人工测量的项在 CI 里放行并逐项列出。
       - name: 性能契约门禁

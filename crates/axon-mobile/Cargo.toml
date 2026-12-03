@@ -1,0 +1,39 @@
+[package]
+name = "axon-mobile"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "Axon Mobile Client Shell (Android & iOS/iPadOS)"
+keywords = ["mobile", "android", "ios", "tauri", "ai"]
+categories = ["development-tools"]
+
+[lib]
+name = "axon_mobile_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[dependencies]
+axon-client-core = { path = "../axon-client-core" }
+axon-rustls-provider = { path = "../axon-rustls-provider" }
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true }
+tauri = { version = "2.12.1", features = ["custom-protocol"] }
+tauri-plugin-opener = "2.7.0"
+tokio = { workspace = true, features = ["rt", "rt-multi-thread", "net", "time", "sync", "macros"] }
+url = { workspace = true }
+
+[target.'cfg(target_os = "android")'.dependencies]
+jni = { version = "0.22", default-features = false }
+rustls-platform-verifier = "0.7"
+
+[build-dependencies]
+tauri-build = { version = "2.7.1" }
+
+[lints]
+# Android 启动期的 JVM TLS 验证器注册必须跨 JNI 句柄移交原始指针，且 `#[tauri::mobile_entry_point]`
+# 在静态入口展开属性宏，与工作区其余 FFI 边界 crate 同口径放开 `unsafe_code`；业务与协议仍留在
+# `unsafe_code = "forbid"` 的 `axon-client-core`。
+[lints.rust]
+unsafe_code = "allow"
+missing_docs = "warn"

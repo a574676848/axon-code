@@ -254,3 +254,21 @@ fn ready_outcome(lease_active: Option<bool>) -> crate::connection::probe::ProbeO
         lease_active,
     }))
 }
+
+#[test]
+fn mobile_app_identity_never_creates_local_profile_on_bootstrap() {
+    let mut mobile_doc = ClientStateDocument::default();
+    super::bootstrap_local_profile_if_needed(&mut mobile_doc, true, || true);
+    assert!(
+        mobile_doc.profiles.is_empty(),
+        "移动端首开不得自动生成 local 档案"
+    );
+    assert_eq!(mobile_doc.active_profile_id(), None);
+
+    let mut desktop_doc = ClientStateDocument::default();
+    super::bootstrap_local_profile_if_needed(&mut desktop_doc, false, || true);
+    assert!(
+        desktop_doc.profiles.contains_key(LOCAL_PROFILE_ID),
+        "桌面端存在后端配置时应自愈本机档案"
+    );
+}

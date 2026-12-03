@@ -124,4 +124,8 @@ export interface InputDockProps {
   questionError?: string | null;
   /** 关闭作答失败弹窗。 */
   onDismissQuestionError?: () => void;
+  /** 移动端触控模式：Enter 换行、隐藏桌面热麦与右键菜单并放大按钮触控面积。 */
+  mobile?: boolean;
+  /** 自定义附件选择回调；未传时回退桌面内置 picker。 */
+  onPickAttachment?: () => void;
 }

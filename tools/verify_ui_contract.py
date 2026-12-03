@@ -17,6 +17,7 @@ for _stream in (sys.stdout, sys.stderr):
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 UI_ROOT = REPO_ROOT / "crates" / "axon-desktop" / "ui"
+MOBILE_UI_ROOT = REPO_ROOT / "crates" / "axon-mobile" / "ui"
 UI_CORE_SRC = REPO_ROOT / "packages" / "axon-ui-core" / "src"
 
 DASH_RE = re.compile(r"[\u2013\u2014]")
@@ -144,9 +145,10 @@ def check_ui_contract() -> int:
         return 1
 
     src_root = UI_ROOT / "src"
+    mobile_src_root = MOBILE_UI_ROOT / "src"
     src_files = [
         path
-        for root in (src_root, UI_CORE_SRC)
+        for root in (src_root, mobile_src_root, UI_CORE_SRC)
         if root.is_dir()
         for path in sorted(root.rglob("*"))
         if path.is_file() and path.suffix in {".ts", ".tsx", ".css"}
@@ -154,16 +156,18 @@ def check_ui_contract() -> int:
     # 随包发布的静态页（应用入口与兜底页）同样受契约约束：它们不是 bundle 的一部分，
     # 因此源码扫描看不到它们，必须显式纳入。
     shell_pages: list[Path] = []
-    index_html = UI_ROOT / "index.html"
-    if index_html.is_file():
-        shell_pages.append(index_html)
+    for ui_dir in (UI_ROOT, MOBILE_UI_ROOT):
+        index_html = ui_dir / "index.html"
+        if index_html.is_file():
+            shell_pages.append(index_html)
+        ui_public = ui_dir / "public"
+        if ui_public.is_dir():
+            shell_pages.extend(
+                path
+                for path in sorted(ui_public.rglob("*"))
+                if path.is_file() and path.suffix in {".html", ".css", ".js"}
+            )
     public_root = UI_ROOT / "public"
-    if public_root.is_dir():
-        shell_pages.extend(
-            path
-            for path in sorted(public_root.rglob("*"))
-            if path.is_file() and path.suffix in {".html", ".css", ".js"}
-        )
     all_checked = src_files + shell_pages
     gate = Gate()
 
@@ -358,8 +362,10 @@ def check_ui_contract() -> int:
     brand_files: list[Path] = []
     for rel in (
         "crates/axon-desktop/src",
+        "crates/axon-mobile/src",
         "crates/axon-client-core/src",
         "crates/axon-desktop/ui/src",
+        "crates/axon-mobile/ui/src",
         "packages/axon-ui-core/src",
     ):
         scan_root = REPO_ROOT / rel
@@ -466,30 +472,38 @@ def check_ui_contract() -> int:
         print("UI contract verification failed.", file=sys.stderr)
         return 1
 
-    dist_entry = UI_ROOT / "dist" / "index.html"
-    if dist_entry.is_file():
-        dist_time = dist_entry.stat().st_mtime
-        # 产物新鲜度要覆盖全部构建输入：入口页、构建配置与随包静态页同样是 dist 的来源，
-        # 只看 src 会让「改了 index.html 或 public/ 却忘了重建」悄悄过关。
-        inputs = [path for path in src_root.rglob("*") if path.is_file()]
-        if UI_CORE_SRC.is_dir():
-            inputs.extend(path for path in UI_CORE_SRC.rglob("*") if path.is_file())
-        for extra in ("index.html", "vite.config.ts", "package.json", "tsconfig.json"):
-            candidate = UI_ROOT / extra
-            if candidate.is_file():
-                inputs.append(candidate)
-        if public_root.is_dir():
-            inputs.extend(path for path in public_root.rglob("*") if path.is_file())
-        newest = max(inputs, key=lambda path: path.stat().st_mtime, default=None)
-        if newest is not None and newest.stat().st_mtime > dist_time:
-            print("   [FAILED] ui/dist 比前端源码旧：先 npm run build 再构建桌面端")
-            print(f"     源码: {newest}")
-            print(f"     产物: {dist_entry}")
-            print("UI contract verification failed.", file=sys.stderr)
-            return 1
-        print("   [PASSED] (前端产物不比源码旧)")
-    else:
-        print("   [SKIPPED] (尚未构建 ui/dist)")
+    dist_checks = [
+        ("桌面端", UI_ROOT, src_root),
+        ("移动端", MOBILE_UI_ROOT, mobile_src_root),
+    ]
+    for label, ui_dir, ui_src in dist_checks:
+        if not ui_dir.is_dir():
+            continue
+        dist_entry = ui_dir / "dist" / "index.html"
+        if dist_entry.is_file():
+            dist_time = dist_entry.stat().st_mtime
+            # 产物新鲜度要覆盖全部构建输入：入口页、构建配置与随包静态页同样是 dist 的来源，
+            # 只看 src 会让「改了 index.html 或 public/ 却忘了重建」悄悄过关。
+            inputs = [path for path in ui_src.rglob("*") if path.is_file()]
+            if UI_CORE_SRC.is_dir():
+                inputs.extend(path for path in UI_CORE_SRC.rglob("*") if path.is_file())
+            for extra in ("index.html", "vite.config.ts", "package.json", "tsconfig.json"):
+                candidate = ui_dir / extra
+                if candidate.is_file():
+                    inputs.append(candidate)
+            ui_public = ui_dir / "public"
+            if ui_public.is_dir():
+                inputs.extend(path for path in ui_public.rglob("*") if path.is_file())
+            newest = max(inputs, key=lambda path: path.stat().st_mtime, default=None)
+            if newest is not None and newest.stat().st_mtime > dist_time:
+                print(f"   [FAILED] {label} ui/dist 比前端源码旧：先 npm run build 再构建二进制")
+                print(f"     源码: {newest}")
+                print(f"     产物: {dist_entry}")
+                print("UI contract verification failed.", file=sys.stderr)
+                return 1
+            print(f"   [PASSED] ({label}前端产物不比源码旧)")
+        else:
+            print(f"   [SKIPPED] (尚未构建{label} ui/dist)")
 
     print("=== UI CONTRACT ALL GATES PASSED ===")
     return 0

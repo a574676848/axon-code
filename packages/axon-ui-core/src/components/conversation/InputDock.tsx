@@ -95,6 +95,8 @@ export const InputDock: React.FC<InputDockProps> = ({
   reopenToken = 0,
   questionError = null,
   onDismissQuestionError,
+  mobile = false,
+  onPickAttachment: onPickAttachmentProp,
 }) => {
   /*
    * 问答占座卡：何时占位、草稿存在哪、外部入口怎么叫回来，与输入和提交无关，
@@ -389,6 +391,7 @@ export const InputDock: React.FC<InputDockProps> = ({
     nextHistory: recall.next,
     historyActive: recall.active,
     caretPlacement,
+    enterSubmits: !mobile,
     submit,
   });
 
@@ -406,7 +409,7 @@ export const InputDock: React.FC<InputDockProps> = ({
     <div
       {...dropHandlers}
       className={`relative shrink-0 flex justify-center bg-canvas ${
-        compact ? 'px-2 pb-2.5 pt-2' : 'px-4 pb-4 pt-3'
+        mobile ? 'px-2.5 pb-2 pt-1.5' : compact ? 'px-2 pb-2.5 pt-2' : 'px-4 pb-4 pt-3'
       }`}
     >
       <div className="w-full max-w-chat relative">
@@ -415,8 +418,8 @@ export const InputDock: React.FC<InputDockProps> = ({
         {/* 占座卡：抢占输入坞主展示位；语音激活时保留语音舞台以便随时打断或关闭热麦 */}
         {occupiesDock && activeQuestion ? (
           <>
-            {!compact && <ComposerVoiceLayer voice={voice} />}
-            {!compact && voice.phase !== 'idle' && (
+            {!compact && !mobile && <ComposerVoiceLayer voice={voice} />}
+            {!compact && !mobile && voice.phase !== 'idle' && (
               <div className="mb-2 overflow-hidden rounded-[18px] bg-surface hairline border-border shadow-dock">
                 <ComposerVoiceBar voice={voice} />
               </div>
@@ -432,7 +435,7 @@ export const InputDock: React.FC<InputDockProps> = ({
           </>
         ) : (
           <>
-            {!compact && <ComposerVoiceLayer voice={voice} />}
+            {!compact && !mobile && <ComposerVoiceLayer voice={voice} />}
             {/* 本机指令的执行态：按下即出现，结束后换成回执与清单。 */}
             {command.label !== null && (
               <ComposerWorkingLine primary={command.label} elapsedMs={command.elapsedMs} queued={0} interruptible={false} />
@@ -490,14 +493,14 @@ export const InputDock: React.FC<InputDockProps> = ({
                 }`}
               >
                 {/* 顶边 3 秒长按蓄力进度轨：与输入坞内卡圆角融为一体。 */}
-                {!compact && (
+                {!compact && !mobile && (
                   <VoiceHoldProgress
                     progress={voice.holdProgress}
                     closing={voice.phase !== 'idle'}
                   />
                 )}
                 {/* 语音声学舞台长在坞内：活跃态与蓄力态坞自身变形，不在坞外另挂横条。 */}
-                {!compact && <ComposerVoiceBar voice={voice} />}
+                {!compact && !mobile && <ComposerVoiceBar voice={voice} />}
                 {!compact && (links.links.length > 0 || attachments.length > 0) && (
                   <ComposerTray
                     links={links.links}
@@ -555,7 +558,9 @@ export const InputDock: React.FC<InputDockProps> = ({
                     editing.onCompositionEnd(event);
                   }}
                   onKeyDown={onKeyDown}
-                  onContextMenu={(event) => menu.open(event, editing.buildMenu())}
+                  onContextMenu={
+                    mobile ? () => {} : (event) => menu.open(event, editing.buildMenu())
+                  }
                   ariaExpanded={openCandidates !== null}
                   ariaControls={openCandidates?.listId}
                   ariaActiveDescendant={
@@ -567,9 +572,10 @@ export const InputDock: React.FC<InputDockProps> = ({
 
                 <ComposerActionBar
                   compact={compact}
+                  mobile={mobile}
                   enabled={enabled}
                   readOnly={readOnly}
-                  hintVisible={hintVisible}
+                  hintVisible={mobile ? false : hintVisible}
                   hintText={hint ?? KEYBOARD_HINT}
                   model={model}
                   models={models}
@@ -587,6 +593,10 @@ export const InputDock: React.FC<InputDockProps> = ({
                   voiceHolding={voice.holdProgress > 0}
                   onToggleVoice={voice.toggle}
                   onPickAttachment={() => {
+                    if (onPickAttachmentProp !== undefined) {
+                      onPickAttachmentProp();
+                      return;
+                    }
                     setLocalError(null);
                     pick();
                   }}
@@ -613,7 +623,7 @@ export const InputDock: React.FC<InputDockProps> = ({
           </>
         )}
       </div>
-      {menu.menu !== null && (
+      {!mobile && menu.menu !== null && (
         <ContextMenu items={menu.menu.items} position={menu.menu.position} onClose={menu.close} />
       )}
       {previewing !== null && (

@@ -1,0 +1,14 @@
+//! Axon 移动端 IPC 命令模块。
+
+/// 连接档案、探活、二维码配对与移动端运行态信息命令。
+pub mod connection;
+/// 会话提交、流式订阅、历史翻页与交互式问答命令。
+pub mod conversation;
+/// 移动端对话渲染、只读看板扩展与深链网关转发命令。
+pub mod gateway_extra;
+/// 移动端外观与视图偏好命令。
+pub mod preferences;
+/// 目标看板、记忆与用量统计只读命令。
+pub mod readonly;
+/// 工作区与会话目录命令。
+pub mod workspace;

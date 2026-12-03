@@ -14,6 +14,7 @@ const ICON_SPRING = { type: 'spring' as const, stiffness: 520, damping: 32 };
 
 export interface ComposerActionBarProps {
   compact: boolean;
+  mobile?: boolean;
   enabled: boolean;
   /** 只读会话：模型选择器整块不渲染。 */
   readOnly: boolean;
@@ -48,6 +49,7 @@ export interface ComposerActionBarProps {
 
 export const ComposerActionBar: React.FC<ComposerActionBarProps> = ({
   compact,
+  mobile = false,
   enabled,
   readOnly,
   hintVisible,
@@ -94,9 +96,11 @@ export const ComposerActionBar: React.FC<ComposerActionBarProps> = ({
           title="添加附件"
           disabled={!enabled}
           onClick={onPickAttachment}
-          className="shrink-0 w-7 h-7 rounded-sm flex items-center justify-center text-text-secondary transition-colors duration-100 active:scale-95 hover:bg-hover hover:text-text-primary disabled:cursor-not-allowed disabled:opacity-40"
+          className={`shrink-0 rounded-sm flex items-center justify-center text-text-secondary transition-colors duration-100 active:scale-95 hover:bg-hover hover:text-text-primary disabled:cursor-not-allowed disabled:opacity-40 ${
+            mobile ? 'w-9 h-9' : 'w-7 h-7'
+          }`}
         >
-          <PlusIcon size={16} />
+          <PlusIcon size={mobile ? 18 : 16} />
         </button>
       )}
 
@@ -124,7 +128,7 @@ export const ComposerActionBar: React.FC<ComposerActionBarProps> = ({
         />
       )}
 
-      {!compact && (
+      {!compact && !mobile && (
         <button
           type="button"
           aria-label={
@@ -172,7 +176,9 @@ export const ComposerActionBar: React.FC<ComposerActionBarProps> = ({
         }
         disabled={showStop ? false : !sendable}
         onClick={showStop ? onInterrupt : onSubmit}
-        className={`group shrink-0 w-8 h-8 rounded-full flex items-center justify-center transition-transform duration-100 active:scale-92 ${
+        className={`group shrink-0 rounded-full flex items-center justify-center transition-transform duration-100 active:scale-92 ${
+          mobile ? 'w-9 h-9' : 'w-8 h-8'
+        } ${
           activeButton
             ? 'bg-primary text-white shadow-btn-primary hover:bg-primary-hover'
             : 'bg-surface-sunken text-text-tertiary opacity-40'

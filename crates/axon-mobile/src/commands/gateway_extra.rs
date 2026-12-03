@@ -1,0 +1,381 @@
+//! 移动端对话渲染、看板与深链所需网关转发及状态命令。
+//!
+//! 本模块所有远端读写均通过 `axon-client-core` 经 HTTP 控制面完成，遵守移动端
+//! 零本地数据库、零本地执行器边界。
+
+use axon_client_core::config::ConfigReadResponse;
+use axon_client_core::deep_link::{DeepLinkTarget, parse_deep_link};
+use axon_client_core::documents::SkillDto;
+use axon_client_core::workspace_files_gateway::{
+    FileEntryDto, fetch_text, is_directory, list_entries,
+};
+use serde::Serialize;
+use serde_json::Value;
+
+use crate::{android_tls, notifications};
+
+const BINARY_SNIFF_BYTES: usize = 8192;
+
+/// 与 `@axon/ui-core` `FileTextItem` 对齐的文件文本结构。
+#[derive(Debug, Clone, Serialize)]
+pub struct FileTextDto {
+    /// 展示路径。
+    pub path: String,
+    /// 绝对展示路径。
+    pub absolute_path: String,
+    /// UTF-8 正文内容；二进制文件留空。
+    pub content: String,
+    /// 是否超出读取上限被截断。
+    pub truncated: bool,
+    /// 是否判定为二进制文件。
+    pub binary: bool,
+}
+
+/// 与 `@axon/ui-core` `PathStatItem` 对齐的路径探测结果。
+#[derive(Debug, Clone, Serialize)]
+pub struct PathStatDto {
+    /// 目标是否为目录。
+    pub is_dir: bool,
+    /// 绝对路径。
+    pub absolute_path: String,
+    /// 展示路径。
+    pub display_path: String,
+}
+
+/// 移动端深链解析结构（WBS 8.3.1）。
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeepLinkTargetDto {
+    /// 目标会话标识。
+    pub session_id: String,
+    /// 可选 Interaction 标识。
+    pub interaction_id: Option<String>,
+    /// 可选轮次标识。
+    pub turn_id: Option<String>,
+    /// 可选提问 call ID。
+    pub call_id: Option<String>,
+}
+
+impl From<DeepLinkTarget> for DeepLinkTargetDto {
+    fn from(value: DeepLinkTarget) -> Self {
+        Self {
+            session_id: value.session_id,
+            interaction_id: value.interaction_id,
+            turn_id: value.turn_id,
+            call_id: value.call_id,
+        }
+    }
+}
+
+fn cloud_display(root: &str, relative: &str) -> String {
+    let trimmed = relative.trim().replace('\\', "/");
+    let root_norm = root
+        .trim()
+        .replace('\\', "/")
+        .trim_end_matches('/')
+        .to_owned();
+    if let Some(rest) = trimmed.strip_prefix(&root_norm) {
+        rest.trim_start_matches('/').to_owned()
+    } else {
+        trimmed.trim_start_matches("./").to_owned()
+    }
+}
+
+fn cloud_absolute(root: &str, relative: &str) -> String {
+    let trimmed = relative.trim().replace('\\', "/");
+    if trimmed.starts_with('/') || (trimmed.len() >= 2 && trimmed.as_bytes()[1] == b':') {
+        return trimmed;
+    }
+    let root_norm = root
+        .trim()
+        .replace('\\', "/")
+        .trim_end_matches('/')
+        .to_owned();
+    let rel = trimmed.trim_start_matches("./").trim_start_matches('/');
+    if root_norm.is_empty() || rel.is_empty() {
+        root_norm
+    } else {
+        format!("{root_norm}/{rel}")
+    }
+}
+
+#[cfg(target_os = "android")]
+fn take_android_pending_deep_link() -> Option<String> {
+    use jni::objects::JString;
+
+    let outcome = android_tls::with_android_bridge(|env, handles| {
+        let value = env.call_static_method(
+            &handles.deeplink_class,
+            jni::jni_str!("takePending"),
+            jni::jni_sig!("()Ljava/lang/String;"),
+            &[],
+        )?;
+        let obj = value.l()?;
+        if obj.is_null() {
+            return Ok(None);
+        }
+        let j_str = env.cast_local::<JString>(obj)?;
+        let decoded = j_str.try_to_string(env)?;
+        Ok(Some(decoded))
+    });
+    match outcome {
+        Ok(found) => found,
+        Err(reason) => {
+            eprintln!("WARNING: 读取 Android 待消费深链失败：{reason}");
+            None
+        }
+    }
+}
+
+#[cfg(not(target_os = "android"))]
+fn take_android_pending_deep_link() -> Option<String> {
+    None
+}
+
+/// 读取远端基础配置快照（模型目录与默认思考强度）。
+#[tauri::command(async)]
+pub fn config_read() -> Result<ConfigReadResponse, String> {
+    android_tls::wait_ready();
+    axon_client_core::config::config_read()
+}
+
+/// 读取用量分布统计（按模型或供应商）。
+#[tauri::command(async)]
+pub fn usage_distribution(
+    dimension: Option<String>,
+    period: Option<String>,
+) -> Result<Value, String> {
+    android_tls::wait_ready();
+    axon_client_core::usage::usage_distribution(dimension, period)
+}
+
+/// 读取用量延迟与效率诊断。
+#[tauri::command(async)]
+pub fn usage_diagnostics(period: Option<String>) -> Result<Value, String> {
+    android_tls::wait_ready();
+    axon_client_core::usage::usage_diagnostics(period)
+}
+
+/// 读取最近请求事件日志（游标分页）。
+#[tauri::command(async)]
+pub fn usage_events(
+    model: Option<String>,
+    source: Option<String>,
+    status: Option<String>,
+    cursor: Option<String>,
+    limit: Option<usize>,
+) -> Result<Value, String> {
+    android_tls::wait_ready();
+    axon_client_core::usage::usage_events(model, source, status, cursor, limit)
+}
+
+/// 读取单条记忆详情。
+#[tauri::command(async)]
+pub fn memory_get(memory_id: String) -> Result<Value, String> {
+    android_tls::wait_ready();
+    axon_client_core::automation::memory_get(memory_id)
+}
+
+/// 新增或更新远端记忆。
+#[tauri::command(async)]
+pub fn memory_write(input: Value) -> Result<Value, String> {
+    android_tls::wait_ready();
+    axon_client_core::automation::memory_write(input)
+}
+
+/// 遗忘远端记忆。
+#[tauri::command(async)]
+pub fn memory_forget(memory_id: String) -> Result<Value, String> {
+    android_tls::wait_ready();
+    axon_client_core::automation::memory_forget(memory_id)
+}
+
+/// 归档远端记忆。
+#[tauri::command(async)]
+pub fn memory_archive(memory_id: String) -> Result<Value, String> {
+    android_tls::wait_ready();
+    axon_client_core::automation::memory_archive(memory_id)
+}
+
+/// 恢复已归档远端记忆。
+#[tauri::command(async)]
+pub fn memory_unarchive(memory_id: String) -> Result<Value, String> {
+    android_tls::wait_ready();
+    axon_client_core::automation::memory_unarchive(memory_id)
+}
+
+/// 删除远端记忆。
+#[tauri::command(async)]
+pub fn memory_remove(memory_id: String) -> Result<Value, String> {
+    android_tls::wait_ready();
+    axon_client_core::automation::memory_remove(memory_id)
+}
+
+/// 读取定时任务配置（供 cron 会话锁定模型/推理强度）。
+#[tauri::command(async)]
+pub fn cron_get(job_id: String) -> Result<Value, String> {
+    android_tls::wait_ready();
+    axon_client_core::automation::cron_get(job_id)
+}
+
+/// 读取云端输入框历史草稿列表。
+#[tauri::command(async)]
+pub fn input_history_list() -> Result<Vec<String>, String> {
+    axon_client_core::input_history::input_history_list()
+}
+
+/// 追加一条输入框历史记录。
+#[tauri::command(async)]
+pub fn input_history_append(text: String) -> Result<Vec<String>, String> {
+    axon_client_core::input_history::input_history_append(text)
+}
+
+/// 查询远端 MCP 运行态。
+#[tauri::command(async)]
+pub fn mcp_runtime_status(cwd: String) -> Result<Value, String> {
+    android_tls::wait_ready();
+    axon_client_core::mcp_runtime::mcp_runtime_status(cwd)
+}
+
+/// 刷新远端 MCP 运行态。
+#[tauri::command(async)]
+pub fn mcp_runtime_refresh(cwd: String) -> Result<Value, String> {
+    android_tls::wait_ready();
+    axon_client_core::mcp_runtime::mcp_runtime_refresh(cwd)
+}
+
+/// 列出远端可用技能。
+#[tauri::command(async)]
+pub fn skills_list() -> Result<Vec<SkillDto>, String> {
+    android_tls::wait_ready();
+    axon_client_core::documents::skills_list()
+}
+
+/// 经网关列出工作区目录子项。
+#[tauri::command(async)]
+pub fn workspace_list_entries(
+    root: String,
+    relative_path: Option<String>,
+) -> Result<Vec<FileEntryDto>, String> {
+    android_tls::wait_ready();
+    list_entries(&root, relative_path.as_deref().unwrap_or_default())
+}
+
+/// 移动端占位选择入口：引导使用对话栏相册选择或粘贴图片，避免桌面 dialog 未注册报错。
+#[tauri::command(async)]
+pub fn attachment_pick() -> Result<Vec<Value>, String> {
+    Err("移动端请使用顶部相册按钮或粘贴图片添加附件".to_owned())
+}
+
+/// 经网关读取工作区文本文件。
+#[tauri::command(async)]
+pub fn workspace_read_file(root: String, relative_path: String) -> Result<FileTextDto, String> {
+    android_tls::wait_ready();
+    let (text, truncated) = fetch_text(&root, &relative_path)?;
+    let bytes = text.as_bytes();
+    let binary = bytes[..bytes.len().min(BINARY_SNIFF_BYTES)].contains(&0);
+    Ok(FileTextDto {
+        path: cloud_display(&root, &relative_path),
+        absolute_path: cloud_absolute(&root, &relative_path),
+        content: if binary { String::new() } else { text },
+        truncated: truncated && !binary,
+        binary,
+    })
+}
+
+/// 经网关探测工作区路径是否为目录。
+#[tauri::command(async)]
+pub fn workspace_stat_path(root: String, relative_path: String) -> PathStatDto {
+    android_tls::wait_ready();
+    let abs = cloud_absolute(&root, &relative_path);
+    let disp = cloud_display(&root, &relative_path);
+    let is_dir = !abs.is_empty() && is_directory(&abs).unwrap_or(false);
+    PathStatDto {
+        is_dir,
+        absolute_path: abs,
+        display_path: disp,
+    }
+}
+
+/// 同步移动端前后台可见态，用于在线通知前后台分流。
+#[tauri::command(async)]
+pub fn mobile_set_foreground(foreground: bool) {
+    notifications::set_foreground(foreground);
+}
+
+/// 消费一条待处理的 `axon://session/...` 深链或通知直达目标。
+#[tauri::command(async)]
+pub fn mobile_consume_deep_link() -> Result<Option<DeepLinkTargetDto>, String> {
+    if let Some(raw) = take_android_pending_deep_link() {
+        return parse_deep_link(&raw).map(DeepLinkTargetDto::from).map(Some);
+    }
+    if let Some(session_id) = axon_client_core::session_context::take_pending_open() {
+        return Ok(Some(DeepLinkTargetDto {
+            session_id,
+            interaction_id: None,
+            turn_id: None,
+            call_id: None,
+        }));
+    }
+    Ok(None)
+}
+
+/// 注入并校验一条 `axon://session/...` 深链目标（供通知卡片跳转与本地联调）。
+#[tauri::command(async)]
+pub fn mobile_push_deep_link(uri: String) -> Result<DeepLinkTargetDto, String> {
+    let parsed = parse_deep_link(&uri)?;
+    axon_client_core::session_context::remember_pending_open(&parsed.session_id);
+    Ok(DeepLinkTargetDto::from(parsed))
+}
+
+#[cfg(target_os = "android")]
+fn call_native_system_bars(dark: bool) {
+    use jni::objects::JValue;
+
+    let _ = android_tls::with_android_bridge(|env, handles| {
+        let res = env.call_static_method(
+            &handles.native_ui_class,
+            jni::jni_str!("setSystemBarsDark"),
+            jni::jni_sig!("(Landroid/content/Context;Z)Z"),
+            &[JValue::Object(handles.context.as_ref()), JValue::Bool(dark)],
+        )?;
+        res.z()
+    });
+}
+
+#[cfg(not(target_os = "android"))]
+fn call_native_system_bars(_dark: bool) {}
+
+#[cfg(target_os = "android")]
+fn call_native_haptic(kind: &str) {
+    use jni::objects::JValue;
+
+    let _ = android_tls::with_android_bridge(|env, handles| {
+        let j_kind = env.new_string(kind)?;
+        let res = env.call_static_method(
+            &handles.native_ui_class,
+            jni::jni_str!("haptic"),
+            jni::jni_sig!("(Landroid/content/Context;Ljava/lang/String;)Z"),
+            &[
+                JValue::Object(handles.context.as_ref()),
+                JValue::Object(j_kind.as_ref()),
+            ],
+        )?;
+        res.z()
+    });
+}
+
+#[cfg(not(target_os = "android"))]
+fn call_native_haptic(_kind: &str) {}
+
+/// 根据当前明暗主题同步系统状态栏与导航栏图标极性。
+#[tauri::command(async)]
+pub fn mobile_sync_system_bars(dark: bool) {
+    call_native_system_bars(dark);
+}
+
+/// 触发一次原生触觉反馈（`selection` / `long_press` / `confirm`）。
+#[tauri::command(async)]
+pub fn mobile_haptic(kind: String) {
+    call_native_haptic(&kind);
+}

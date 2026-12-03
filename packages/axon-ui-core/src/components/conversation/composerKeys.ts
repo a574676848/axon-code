@@ -76,6 +76,8 @@ export interface ComposerKeyContext {
    * 草稿当成一行，于是在第三行按上键也会翻历史。
    */
   caretPlacement: () => CaretPlacement | null;
+  /** Enter 是否直接提交（默认 true；移动端可设为 false 改为换行）。 */
+  enterSubmits?: boolean;
   /** 提交正文。 */
   submit: () => void;
 }
@@ -100,6 +102,7 @@ export function createComposerKeyHandler(
     nextHistory,
     caretPlacement,
     historyActive,
+    enterSubmits = true,
     submit,
   } = context;
 
@@ -191,6 +194,14 @@ export function createComposerKeyHandler(
       }
     }
 
+    if (!enterSubmits) {
+      if (event.key === 'Enter' && (event.metaKey || event.ctrlKey) && !event.shiftKey) {
+        event.preventDefault();
+        submit();
+      }
+      return;
+    }
+
     if (event.key !== 'Enter' || event.shiftKey) return;
     event.preventDefault();
     submit();
@@ -227,6 +238,8 @@ export interface ComposerKeyWiring {
   historyActive: boolean;
   /** 实测光标所在的可见行；未接线时按换行符判断。 */
   caretPlacement: () => CaretPlacement | null;
+  /** Enter 是否直接提交。 */
+  enterSubmits?: boolean;
   /** 提交正文。 */
   submit: () => void;
 }
@@ -254,6 +267,7 @@ export function useComposerKeyHandler(
     nextHistory,
     caretPlacement,
     historyActive,
+    enterSubmits = true,
     submit,
   } = wiring;
   const isReference = openCandidates?.isReference === true;
@@ -287,6 +301,7 @@ export function useComposerKeyHandler(
         nextHistory,
         caretPlacement,
         historyActive,
+        enterSubmits,
         submit,
       }),
     [
@@ -294,6 +309,7 @@ export function useComposerKeyHandler(
       caret,
       caretPlacement,
       commitText,
+      enterSubmits,
       historyActive,
       isReference,
       nextHistory,

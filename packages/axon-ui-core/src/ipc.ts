@@ -51,6 +51,7 @@ import type { ConversationStreamPayload, ConversationStreamEvent } from './conve
 import { expandStreamPayload } from './conversation/wire';
 import type { AnswerItem, QuestionSnapshot } from './conversation/questions';
 import { BRIDGE_PORT, call, isDesktopHost, singleFlight } from './backend';
+import { getHostBridge } from './hostBridge';
 
 const CONVERSATION_EVENT = 'axon://conversation';
 
@@ -468,6 +469,12 @@ async function listenStream(
   eventName: string,
   handler: (event: ConversationStreamEvent) => void,
 ): Promise<() => void> {
+  const bridge = getHostBridge();
+  if (bridge?.listen !== undefined) {
+    return bridge.listen<ConversationStreamPayload>(eventName, (payload) => {
+      for (const item of expandStreamPayload(payload)) handler(item);
+    });
+  }
   if (isDesktopHost()) {
     const { listen } = await import('@tauri-apps/api/event');
     // 桌面宿主把回放帧攒成一批下发：一次载荷里有几帧就按序喂几帧，
@@ -498,9 +505,10 @@ export const attachmentStage = (name: string, dataBase64: string): Promise<Stage
 /** 打开系统文件选择器并直接登记为附件。 */
 export const attachmentPick = (): Promise<StagedAttachment[]> => call('attachment_pick');
 
-/** 取一张附件图片的可渲染地址：桌面窗口走 IPC 数据地址，调试桥走字节路由。 */
+/** 取一张附件图片的可渲染地址：Tauri 宿主走 IPC 数据地址，调试桥走字节路由。 */
 export async function attachmentSource(path: string): Promise<string> {
-  return isDesktopHost()
+  const bridge = getHostBridge();
+  return bridge !== null || isDesktopHost()
     ? call('attachment_preview', { path })
     : `http://127.0.0.1:${BRIDGE_PORT}/attachment/${encodeURIComponent(path)}`;
 }

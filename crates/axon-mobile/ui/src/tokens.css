@@ -1,0 +1,89 @@
+@import "tailwindcss";
+@source "../../../../packages/axon-ui-core/src";
+@import "../../../../packages/axon-ui-core/src/tokens.css";
+
+:root {
+  --keyboard-inset: 0px;
+}
+
+/* 移动端禁止 Web 浏览器常见默认行为（双击缩放、长按呼出菜单、整页弹性溢出）。 */
+html,
+body {
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+  -webkit-touch-callout: none;
+  touch-action: manipulation;
+  overscroll-behavior: none;
+}
+
+/* 移动端隐藏桌面细滚动条轨道与滑块，改以顺滑触控惯性滚动。 */
+.mobile-shell * {
+  scrollbar-width: none;
+}
+
+.mobile-shell *::-webkit-scrollbar {
+  display: none;
+}
+
+/* 输入框采用 16px 字号，避免 iOS WKWebView 聚焦时自动放大视口。 */
+.mobile-shell textarea,
+.mobile-shell input {
+  font-size: 16px;
+  line-height: 24px;
+}
+
+/* 窄屏正文可读性调优（15.5px / 26px 行高）；代码块保持横向手势隔离。 */
+@media (max-width: 767px) {
+  .mobile-stage {
+    --text-content: 15.5px;
+    --text-content--line-height: 26px;
+  }
+}
+
+.mobile-scroll-x,
+.mobile-stage pre,
+.mobile-stage table {
+  touch-action: pan-x pan-y;
+  overscroll-behavior-x: contain;
+  -webkit-overflow-scrolling: touch;
+}
+
+/* 触控端抑制粘滞悬浮反馈，改用合成器级别按下态反馈（仅 opacity + transform）。 */
+@media (hover: none) {
+  .mobile-shell .hover\:bg-row-hover:hover,
+  .mobile-shell .hover\:bg-hover:hover {
+    background-color: transparent;
+  }
+}
+
+.mobile-pressable {
+  transition: transform 120ms var(--ease-standard), opacity 120ms var(--ease-standard);
+}
+
+.mobile-pressable:active {
+  opacity: 0.72;
+  transform: scale(0.985);
+}
+
+/* 复用桌面看板页时隐藏重复顶栏，让全应用共用唯一原生顶部应用栏。 */
+.mobile-board-host > main > header {
+  display: none;
+}
+
+.mobile-board-host > main > div > div {
+  padding: 12px 14px;
+  max-width: none;
+}
+
+/* 抽屉与底部表单只动合成器属性（transform / opacity），严禁触发布局重排。 */
+.mobile-backdrop {
+  transition: opacity 200ms var(--ease-standard);
+}
+
+.mobile-drawer-panel {
+  transition: transform 240ms var(--ease-spring-smooth);
+}
+
+.mobile-sheet-panel {
+  transition: transform 220ms var(--ease-spring-smooth), opacity 180ms var(--ease-standard);
+}

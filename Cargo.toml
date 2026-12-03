@@ -45,6 +45,7 @@ members = [
     "crates/axon-push-relay",
     "crates/axon-tunnel-host",
     "crates/axon-desktop",
+    "crates/axon-mobile",
     "crates/axon-webview2-failure",
     "tools/output-filter-acceptance",
 ]

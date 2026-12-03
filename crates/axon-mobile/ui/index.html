@@ -1,0 +1,27 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover, interactive-widget=resizes-content"
+    />
+    <title>Axon</title>
+    <!-- 首帧防闪：样式生效前先把主题属性挂上去，与共享主题令牌配合实现单帧切换。 -->
+    <script>
+      try {
+        var cached = window.localStorage.getItem('axon.theme');
+        if (cached === 'obsidian') {
+          document.documentElement.setAttribute('data-theme', cached);
+        }
+        document.documentElement.style.colorScheme = cached === 'obsidian' ? 'dark' : 'light';
+      } catch (error) {
+        /* localStorage 不可用时保持默认主题 */
+      }
+    </script>
+  </head>
+  <body class="bg-canvas text-primary antialiased overflow-hidden m-0 p-0 font-sans">
+    <div id="root" class="mobile-shell h-dvh w-full flex flex-col overflow-clip"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

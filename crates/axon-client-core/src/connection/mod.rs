@@ -109,14 +109,16 @@ impl Runtime {
             notice = Some("桌面状态已从旧版结构迁移，原文件已归档保留".to_owned());
         }
 
-        let backend_config_exists = ConfigLoader::default_user_config_path()
-            .map(|path| path.exists())
-            .unwrap_or(false);
         let was_empty = document.profiles.is_empty();
-        document.ensure_local_profile(backend_config_exists);
-        if was_empty
+        let is_mobile_app = crate::identity::client_identity().session_channel == "app";
+        bootstrap_local_profile_if_needed(&mut document, is_mobile_app, || {
+            ConfigLoader::default_user_config_path()
+                .map(|path| path.exists())
+                .unwrap_or(false)
+        });
+        if !loaded.read_only
+            && was_empty
             && !document.profiles.is_empty()
-            && !loaded.read_only
             && let Err(error) = store::save_document(&document)
         {
             eprintln!("WARNING: 自愈出的本机档案写入失败：{error}");
@@ -600,6 +602,18 @@ fn initial_health(active: Option<&ProfileEntry>, has_session_secret: bool) -> He
 /// 本机档案的凭据环境变量名。
 fn resolve_token_env_name() -> String {
     axon_config::DEFAULT_GATEWAY_API_TOKEN_ENV.to_owned()
+}
+
+/// 仅桌面等非移动应用身份才在零档案时自愈本机 `local` 档案。
+fn bootstrap_local_profile_if_needed(
+    document: &mut ClientStateDocument,
+    is_mobile_app: bool,
+    backend_config_exists: impl FnOnce() -> bool,
+) {
+    if is_mobile_app {
+        return;
+    }
+    document.ensure_local_profile(backend_config_exists());
 }
 
 /// 生效档案是否为远程档案（云端或穿透）。

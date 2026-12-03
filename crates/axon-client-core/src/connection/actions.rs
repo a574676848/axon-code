@@ -205,26 +205,42 @@ pub fn connection_save_profile(input: ConnectionSaveInput) -> Result<ConnectionS
         label
     };
 
-    let credential = match pending {
+    let (credential, session_secret) = match pending {
         Some(pending) if !pending.is_empty() => {
-            let key_id = uuid::Uuid::new_v4().to_string();
-            pending.persist(&key_id)?;
-            CredentialSource::Keychain { key_id }
+            if secret_store::status().is_available() {
+                let key_id = uuid::Uuid::new_v4().to_string();
+                pending.persist(&key_id)?;
+                (CredentialSource::Keychain { key_id }, None)
+            } else {
+                // 系统凭据库不可用时与扫码配对同口径：显式降级为 SessionOnly 并保留内存凭据。
+                let secret = pending.expose().to_owned();
+                (CredentialSource::SessionOnly, Some(secret))
+            }
         }
         _ => match secret_store::status() {
             SecretStoreStatus::Available => {
                 return Err("请先测试连接并填写 API Key".to_owned());
             }
-            SecretStoreStatus::Unavailable { .. } => CredentialSource::SessionOnly,
+            SecretStoreStatus::Unavailable { .. } => (CredentialSource::SessionOnly, None),
         },
     };
 
+    let activate_first = crate::identity::client_identity().session_channel == "app";
     runtime().update_document(|document| {
-        document.upsert_cloud_profile(label, &normalized.http_base, &ws_base, credential.clone());
+        let was_empty = document.profiles.is_empty();
+        let profile_id = document.upsert_cloud_profile(
+            label,
+            &normalized.http_base,
+            &ws_base,
+            credential.clone(),
+        );
+        if document.client.last_profile_id.is_none() || (activate_first && was_empty) {
+            document.client.last_profile_id = Some(profile_id);
+        }
         Ok(())
     })?;
     if matches!(credential, CredentialSource::SessionOnly) {
-        runtime().set_session_secret(None);
+        runtime().set_session_secret(session_secret);
     }
     Ok(views::snapshot())
 }
@@ -305,6 +321,40 @@ pub fn connection_complete_onboarding() -> Result<ConnectionSnapshot, String> {
 pub fn connection_skip_onboarding() -> Result<ConnectionSnapshot, String> {
     runtime().complete_onboarding()?;
     Ok(views::snapshot())
+}
+
+/// 移动端进程内切换生效档案：关闭既有事件流、清理隧道缓存并重新探测。
+///
+/// 移动操作系统不允许进程自行退出并拉起第二实例，因此在同一进程内重建会话订阅与探测状态。
+///
+/// # Errors
+///
+/// 目标档案不存在、状态文件只读或写盘失败时返回中文原因。
+pub fn connection_activate_profile_in_process(id: String) -> Result<ConnectionSnapshot, String> {
+    runtime().activate_profile(&id)?;
+    crate::conversation::stream::shared().close();
+    crate::transport::clear_cached_tunnel_client();
+    runtime().mark_probing();
+    let outcome = probe::probe();
+    runtime().record_probe(&outcome);
+    Ok(views::snapshot())
+}
+
+/// 移动端/跨端二维码解析、一次性兑换并完成自动建档。
+///
+/// # Errors
+///
+/// 二维码解析失败、兑换失败或状态/凭据写入失败时返回中文原因。
+pub fn connection_pair_from_qr(
+    qr_raw: String,
+    device_name: Option<String>,
+    profile_label: Option<String>,
+) -> Result<ConnectionSnapshot, String> {
+    super::pairing::connection_pair_from_qr(
+        &qr_raw,
+        device_name.as_deref(),
+        profile_label.as_deref(),
+    )
 }
 
 /// 状态文件路径，供排查使用。
