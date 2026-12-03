@@ -335,6 +335,16 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
+      # 宿主端单测会编译 tauri 的桌面依赖（glib/webkit），缺系统库时 glib-sys 直接构建失败；
+      # 与 check 矩阵同口径安装 Tauri 2 的 Linux 依赖，避免同一份依赖在两处各写一套版本口径。
+      - name: 安装 Linux 系统依赖 (Tauri 2 宿主构建)
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev librsvg2-dev patchelf libdbus-1-dev
+          sudo apt-get install -y libayatana-appindicator3-dev ||
+            sudo apt-get install -y libappindicator3-dev
+
       # rust-toolchain.toml 把工具链钉在 1.98.1；上面 action 装的是 stable 的 target，
       # 仓库内 cargo 仍走 1.98.1，缺 std 会报 E0463。这里按仓库工具链补装一次。
       - name: 为固定工具链补齐 Android target
