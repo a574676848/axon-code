@@ -124,7 +124,17 @@ fn apply_turn_started(
     turn: crate::domain::Turn,
 ) {
     if let Some(detail) = details.get_mut(&record.thread_id) {
-        detail.turns.push(turn);
+        // 续跑会为同一个 turn 再次写 TurnStarted：这里是 upsert 而不是 push，
+        // 否则同一轮次在投影里会出现两条。
+        if let Some(existing) = detail
+            .turns
+            .iter_mut()
+            .find(|existing| existing.turn_id == turn.turn_id)
+        {
+            *existing = turn;
+        } else {
+            detail.turns.push(turn);
+        }
         detail.thread.status = ThreadStatus::Active;
         detail.thread.updated_at_ms = record.recorded_at_ms;
     }
