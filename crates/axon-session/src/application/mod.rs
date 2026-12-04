@@ -8,6 +8,7 @@ mod session_identity;
 mod session_query_service;
 mod thread_service;
 mod thread_service_append;
+mod thread_service_reopen;
 mod workspace_resolver;
 
 /// thread 事件 schema 版本。
