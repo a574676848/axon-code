@@ -1,11 +1,13 @@
-//! 启动收敛：把「线程已空闲、末轮却仍 Active」的陈旧轮次收口。
+//! 启动收敛：把「已归档线程、末轮却仍 Active」的陈旧轮次收口。
 //!
 //! 与 [`super::daemon_host_runner_requeue`] 同一条启动时序：pid 锁之后、宿主 start 之前。
 //!
-//! 为什么需要单独一环：`repair_open_turns` 只在「某个线程要被恢复使用」时才跑，
-//! 因而一个再也没被打开的线程可以把 Active 轮次挂上数小时（现场：turn 26 从 20:16
-//! 挂到 22:16）。这里的判据只吃权威 thread 索引——索引里线程已经 `Idle`/`Archived`，
-//! 末轮却还是 `Active`，这是不可能同时成立的状态，直接按 R2 收口成 `Interrupted`。
+//! 为什么需要单独一环：`repair_open_turns` 只在「某个线程要被恢复使用」时才跑，因而一个
+//! 再也没被打开的线程可以把 Active 轮次挂上数小时（现场：turn 26 从 20:16 挂到 22:16）。
+//!
+//! 收口范围刻意收窄到**已归档**线程：Idle 线程仍可能被重投的在途会话接着跑，daemon
+//! 重启的正确语义是自动重试在途会话，而不是把它们标成中断；归档线程不会再被调度，
+//! 残留 Active 才是真陈旧，按 R2 收口成 `Interrupted`。
 //!
 //! 幂等：收口后索引的 `last_turn_status` 变成终态，第二次启动不会再命中。
 //! 有界：只遍历索引条目，不扫事件分片；单线程失败只告警，不阻断启动。
@@ -36,9 +38,12 @@ pub(crate) fn reconcile_stale_open_turns(runtime_root: &Path, now_ms: u64) -> us
         .entries
         .into_iter()
         .filter(|entry| {
-            // R1：已有终态的一律不动。R2：只有「线程已空闲、末轮仍 Active」才收口。
+            // R1：已有终态的一律不动。
+            // 只收口**已归档**线程的陈旧轮次：Idle 线程仍可能被重投的会话接着跑，
+            // daemon 重启的正确语义是自动重试在途会话，而不是把它们标成中断
+            // （用户明确要求）。归档线程不会再被调度，残留 Active 才是真陈旧。
             entry.last_turn_status == Some(TurnStatus::Active)
-                && matches!(entry.status, ThreadStatus::Idle | ThreadStatus::Archived)
+                && matches!(entry.status, ThreadStatus::Archived)
         })
         .take(RECONCILE_MAX_THREADS)
         .map(|entry| entry.thread_id)

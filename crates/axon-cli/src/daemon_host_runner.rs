@@ -36,10 +36,10 @@ mod gateway_adapters;
 #[path = "daemon_host_runner_lease.rs"]
 mod lease;
 
-#[path = "daemon_host_runner_requeue.rs"]
-pub(crate) mod requeue;
 #[path = "daemon_host_runner_reconcile.rs"]
 pub(crate) mod reconcile;
+#[path = "daemon_host_runner_requeue.rs"]
+pub(crate) mod requeue;
 #[path = "daemon_host_runner_steer_input.rs"]
 mod steer_input;
 #[path = "daemon_host_runner_workers.rs"]
@@ -211,8 +211,6 @@ fn try_run_daemon_host(
     // pid 锁先拿并抢在 host.start() 之前重排：start 内部的中断收敛会把这些执行标成终态。
     let _pid_file = DaemonPidFileGuard::acquire(&runtime_root)?;
     requeue::requeue_running_after_restart(&resume_store, axon_time::unix_now_ms());
-    // 重排之后、宿主 start 之前收口陈旧 Active 轮次：这一步同样依赖「中断收敛还没把
-    // 它们标成终态」的时序，且只认权威 thread 索引，幂等。
     reconcile::reconcile_stale_open_turns(&runtime_root, axon_time::unix_now_ms());
     host.start().map_err(|error| error.to_string())?;
     // 指标写入通道复用宿主代际：注册必须放在 host 启动之后，未启动时拿不到 host 记录。
