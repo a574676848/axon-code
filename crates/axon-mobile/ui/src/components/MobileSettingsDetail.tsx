@@ -1,0 +1,388 @@
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { BRAND_SLOGAN } from '@axon/ui-core/brand';
+import { latencyText } from '@axon/ui-core/connectionState';
+import type { ConnectionSnapshot } from '@axon/ui-core/connectionTypes';
+import * as ipc from '@axon/ui-core/ipc';
+import { selectableChatModels, selectableEmbeddingModels } from '@axon/ui-core/modelCatalog';
+import type { ConfigReadResult, SettingsSection, SystemInfo, ThemeId } from '@axon/ui-core/types';
+import { ConfigFieldRow } from '@axon/ui-core/components/settings/ConfigFieldRow';
+import { DocumentEditor } from '@axon/ui-core/components/settings/DocumentEditor';
+import { McpSettings } from '@axon/ui-core/components/settings/McpSettings';
+import { PersonaStatusPanel } from '@axon/ui-core/components/settings/PersonaStatusPanel';
+import { PricingSettings } from '@axon/ui-core/components/settings/PricingSettings';
+import { ModelsSettings } from '@axon/ui-core/components/settings/ProviderProfileCard';
+import { SettingsHeaderProvider } from '@axon/ui-core/components/settings/SettingsHeaderSlot';
+import { SkillsSettings } from '@axon/ui-core/components/settings/SkillsSettings';
+import {
+  PREFIX_SETTINGS_SECTIONS,
+  SETTINGS_SECTIONS,
+  toEditableConfigString,
+} from '@axon/ui-core/components/settings/settingsSections';
+import { ThemeCardPicker } from '@axon/ui-core/components/settings/ThemeCardPicker';
+import { VoiceSettings } from '@axon/ui-core/components/settings/VoiceSettings';
+import { UsageStatistics } from '@axon/ui-core/components/usage/UsageStatistics';
+import { Button, IconButton, Switch } from '@axon/ui-core/components/ui/controls';
+import {
+  Banner,
+  Chip,
+  EmptyState,
+  HairlineStack,
+  LoadingState,
+  Panel,
+  StateDot,
+  Text,
+  ToggleField,
+} from '@axon/ui-core/components/ui/surfaces';
+import { AlertCircleIcon, AxonLogo, ChevronLeftIcon, GlobeIcon } from '@axon/ui-core/icons';
+import { registerBackHandler, triggerHaptic } from '../layout/nativeBridge';
+
+export interface MobileSettingsDetailProps {
+  /** 当前打开的设置分区。 */
+  section: SettingsSection;
+  /** 返回设置分区清单。 */
+  onBack: () => void;
+  /** 写入远端配置后通知会话输入坞刷新模型目录。 */
+  onConfigChanged?: () => void;
+  /** 当前连接快照。 */
+  snapshot: ConnectionSnapshot | null;
+  /** 打开主机档案面板。 */
+  onOpenHostSheet: () => void;
+  /** 打开新增/配对主机页面。 */
+  onOpenConnect: () => void;
+  /** 当前主题。 */
+  theme: ThemeId;
+  /** 切换主题回调。 */
+  onToggleTheme: () => void;
+  /** 是否开启后台完成与提问系统通知。 */
+  notificationsEnabled: boolean;
+  /** 切换通知开关。 */
+  onToggleNotifications: () => void;
+}
+
+/** 移动端二级设置详情页：复用桌面端全部 `@axon/ui-core` 设置模块并适配系统返回栈。 */
+export const MobileSettingsDetail: React.FC<MobileSettingsDetailProps> = ({
+  section,
+  onBack,
+  onConfigChanged,
+  snapshot,
+  onOpenHostSheet,
+  onOpenConnect,
+  theme,
+  onToggleTheme,
+  notificationsEnabled,
+  onToggleNotifications,
+}) => {
+  const [config, setConfig] = useState<ConfigReadResult | null>(null);
+  const [sysInfo, setSysInfo] = useState<SystemInfo | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [busyKey, setBusyKey] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [actionSlot, setActionSlot] = useState<HTMLElement | null>(null);
+  const [statusSlot, setStatusSlot] = useState<HTMLElement | null>(null);
+
+  useEffect(() => {
+    return registerBackHandler(() => {
+      onBack();
+      return true;
+    });
+  }, [onBack]);
+
+  const spec = SETTINGS_SECTIONS.find((item) => item.id === section) ?? SETTINGS_SECTIONS[0];
+  const needsConfig = PREFIX_SETTINGS_SECTIONS.has(section) || section === 'models';
+
+  const loadConfig = useCallback(async () => {
+    setLoading(true);
+    try {
+      setConfig(await ipc.readConfig());
+      setError(null);
+    } catch (failure: unknown) {
+      setError(failure instanceof Error ? failure.message : '读取配置失败');
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (needsConfig) {
+      void loadConfig();
+    } else if (section === 'about') {
+      void ipc
+        .systemInfo()
+        .then((info) => {
+          setSysInfo(info);
+          setError(null);
+        })
+        .catch((failure: unknown) => {
+          setError(failure instanceof Error ? failure.message : '读取版本信息失败');
+        });
+    } else {
+      setError(null);
+    }
+  }, [needsConfig, section, loadConfig]);
+
+  const fields = useMemo(() => {
+    if (config === null) return [];
+    return config.specs.filter((item) =>
+      spec.prefixes.some((prefix) => item.key.startsWith(prefix)),
+    );
+  }, [config, spec]);
+
+  const embeddingModelNames = useMemo(
+    () =>
+      selectableEmbeddingModels(config?.models ?? [], config?.providers ?? null).map(
+        (item) => item.name,
+      ),
+    [config],
+  );
+  const modelNames = useMemo(
+    () =>
+      selectableChatModels(config?.models ?? [], config?.providers ?? null).map((item) => item.name),
+    [config],
+  );
+
+  const applyValue = async (key: string, value: string): Promise<void> => {
+    setBusyKey(key);
+    setError(null);
+    try {
+      await ipc.applyConfigValues({ [key]: value });
+      onConfigChanged?.();
+      await loadConfig();
+    } catch (failure: unknown) {
+      setError(failure instanceof Error ? failure.message : '写入配置失败');
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const latency = latencyText(snapshot?.latencyMs ?? null);
+  const activeProfile = snapshot?.profiles.find((p) => p.id === snapshot.activeId) ?? null;
+
+  return (
+    <div className="flex-1 min-h-0 flex flex-col bg-surface">
+      <header className="shrink-0 px-3 py-2.5 bg-surface hairline-b border-border-hairline space-y-1">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-1 min-w-0">
+            <IconButton
+              label="返回设置清单"
+              className="min-w-[44px] min-h-[44px] -ml-1.5 shrink-0 mobile-pressable"
+              onClick={() => {
+                triggerHaptic('selection');
+                onBack();
+              }}
+            >
+              <ChevronLeftIcon size={18} />
+            </IconButton>
+            <Text size="base" strong truncate className="min-w-0">
+              {spec.label}
+            </Text>
+          </div>
+          <div ref={setActionSlot} className="shrink-0 flex items-center gap-1.5" />
+        </div>
+        <div className="pl-1 flex items-center justify-between gap-2">
+          <Text tone="secondary" size="xs" className="min-w-0">
+            {spec.description}
+          </Text>
+          <div ref={setStatusSlot} className="shrink-0 flex items-center gap-1.5" />
+        </div>
+      </header>
+
+      <div className="flex-1 min-h-0 overflow-y-auto px-4 py-4 space-y-4">
+        {error !== null && (
+          <Banner
+            tone="danger"
+            icon={<AlertCircleIcon size={14} />}
+            title={`配置操作失败：${error}`}
+            action={
+              <Button variant="ghost" size="sm" onClick={() => setError(null)}>
+                知道了
+              </Button>
+            }
+          />
+        )}
+
+        <SettingsHeaderProvider actionSlot={actionSlot} statusSlot={statusSlot}>
+          {needsConfig && config === null ? (
+            loading ? (
+              <LoadingState label="正在读取配置" />
+            ) : (
+              <EmptyState title="无法读取配置" description={error ?? '配置暂时不可用'} />
+            )
+          ) : (
+            <>
+              {section === 'connection' && (
+                <Panel clip className="p-4 space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <StateDot state={snapshot?.health.dot ?? 'idle'} />
+                      <Text size="sm" strong className="truncate">
+                        {snapshot?.activeLabel ?? '未连接主机'}
+                      </Text>
+                    </div>
+                    <Chip>{snapshot?.mode ?? '未建档'}</Chip>
+                  </div>
+                  <Text tone="secondary" size="xs" className="block">
+                    {snapshot?.health.detail ?? '尚未选择宿主网关档案'}
+                    {latency !== null ? ` · 往返延迟 ${latency}` : ''}
+                  </Text>
+                  {activeProfile !== null && (
+                    <Text tone="tertiary" size="micro" className="block break-all">
+                      目标地址：{activeProfile.endpoint}
+                    </Text>
+                  )}
+                  <div className="flex flex-wrap gap-2 pt-1">
+                    <Button
+                      variant="outline"
+                      size="md"
+                      className="flex-1 min-h-[44px] mobile-pressable"
+                      onClick={onOpenHostSheet}
+                    >
+                      切换主机档案
+                    </Button>
+                    <Button
+                      variant="primary"
+                      size="md"
+                      className="flex-1 min-h-[44px] mobile-pressable"
+                      onClick={onOpenConnect}
+                    >
+                      <GlobeIcon size={14} />
+                      添加或配对主机
+                    </Button>
+                  </div>
+                </Panel>
+              )}
+
+              {section === 'models' && config !== null && (
+                <div className="overflow-x-auto">
+                  <ModelsSettings
+                    providers={config.providers}
+                    models={config.models}
+                    protocols={config.provider_protocols}
+                    wireTransports={config.provider_wire_transports}
+                    onChanged={() => {
+                      void loadConfig();
+                      onConfigChanged?.();
+                    }}
+                  />
+                </div>
+              )}
+
+              {section === 'voice' && <VoiceSettings onChanged={onConfigChanged} />}
+              {section === 'mcp' && <McpSettings />}
+              {section === 'skills' && <SkillsSettings />}
+              {section === 'pricing' && (
+                <div className="overflow-x-auto">
+                  <PricingSettings />
+                </div>
+              )}
+              {section === 'usage' && (
+                <div className="overflow-x-auto">
+                  <UsageStatistics />
+                </div>
+              )}
+
+              {section === 'soul' && (
+                <div className="space-y-3">
+                  <PersonaStatusPanel />
+                  <div className="min-h-[360px] flex flex-col">
+                    <DocumentEditor documentId="soul" placeholder="写下 Axon 的人设与长期偏好" />
+                  </div>
+                </div>
+              )}
+
+              {section === 'agents' && (
+                <div className="min-h-[420px] flex flex-col">
+                  <DocumentEditor
+                    documentId="agents"
+                    placeholder="写下必须遵守的行为约束与工程规范"
+                  />
+                </div>
+              )}
+
+              {section === 'system' && (
+                <div className="space-y-3">
+                  <Panel clip className="p-4 space-y-3">
+                    <div className="min-w-0 space-y-0.5">
+                      <Text size="sm" strong className="block">
+                        界面主题
+                      </Text>
+                      <Text tone="secondary" size="xs" className="block">
+                        当前使用{theme === 'paper' ? '纸白' : '黑曜石'}，选择后立即同步状态栏与工作台外观
+                      </Text>
+                    </div>
+                    <ThemeCardPicker
+                      layout="grid"
+                      value={theme}
+                      onChange={(next) => {
+                        if (next !== theme) onToggleTheme();
+                      }}
+                    />
+                  </Panel>
+                  <Panel clip className="p-4">
+                    <ToggleField
+                      label="后台回复与提问提醒"
+                      description="应用位于后台或浏览其他会话时，收到完成回复或提问请求后发送系统通知"
+                      control={
+                        <Switch
+                          checked={notificationsEnabled}
+                          onChange={() => onToggleNotifications()}
+                          label="后台回复与提问提醒"
+                        />
+                      }
+                    />
+                  </Panel>
+                </div>
+              )}
+
+              {section === 'about' && (
+                <div className="flex flex-col items-center justify-center gap-4 py-8 text-center">
+                  <span className="p-2 rounded-[16px] bg-surface shadow-lift hairline border-border inline-flex items-center justify-center">
+                    <AxonLogo size={44} />
+                  </span>
+                  <div className="space-y-1">
+                    <Text size="base" strong className="block">
+                      Axon Mobile
+                    </Text>
+                    <Text size="sm" className="block">
+                      {BRAND_SLOGAN}
+                    </Text>
+                    <Text tone="secondary" size="xs" className="block">
+                      客户端版本 {sysInfo?.app_version ?? '未知'}
+                      {sysInfo?.github ? ` · ${sysInfo.github.license}` : ''}
+                    </Text>
+                    {snapshot?.activeLabel && (
+                      <Text tone="tertiary" size="micro" className="block">
+                        当前远端宿主机：{snapshot.activeLabel}
+                      </Text>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {PREFIX_SETTINGS_SECTIONS.has(section) &&
+                (fields.length === 0 ? (
+                  <EmptyState
+                    title="该分区下没有可配置项"
+                    description="配置文件里没有与这个分区匹配的键"
+                  />
+                ) : (
+                  <HairlineStack>
+                    {fields.map((item) => (
+                      <ConfigFieldRow
+                        key={item.key}
+                        spec={item}
+                        value={toEditableConfigString(config?.flat_values[item.key])}
+                        modelNames={modelNames}
+                        embeddingModelNames={embeddingModelNames}
+                        busy={busyKey !== null}
+                        onChange={(next) => void applyValue(item.key, next)}
+                      />
+                    ))}
+                  </HairlineStack>
+                ))}
+            </>
+          )}
+        </SettingsHeaderProvider>
+      </div>
+    </div>
+  );
+};

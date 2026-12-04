@@ -22,7 +22,8 @@ Authorization: Bearer <token>
 ```
 
 - token 环境变量固定为 `AXON_GATEWAY_API_TOKEN`；Daemon 先读进程环境，再读配置相邻的 env 文件（`axon config env-path`）。
-- **未配置 token 时除 `POST /gateway/v1/pair/redeem` 凭一次性配对令牌兑换外，Gateway 路由一律返回 401**（fail-closed）；发送方与 Daemon 必须使用同一套凭据。
+- **两档凭据独立启用**：没配 `AXON_GATEWAY_API_TOKEN` 时，只要 `data/gateway/auth-keys.json` 里有可用 Key，鉴权器照样成立（此时超管身份不可获得，管理面只回 401/403）；两者都没有才按「无凭据」处理，除 `POST /gateway/v1/pair/redeem` 凭一次性配对令牌兑换外，Gateway 路由一律返回 401（fail-closed）。
+- 普通 Key 与超管 token 走同一条 Bearer 校验入口。CLI（`axon gateway key create` / `revoke`）在另一个进程里改写同一个存储文件，Daemon 在下一次请求前比对文件指纹（修改时间 + 长度）后就地重载，签发与吊销都无需重启。
 - 查询串通道不做百分号解码：token 必须由 URL 安全字符构成，否则视为未提供。
 - `axon serve` 用 `--auth-token-file <path>` 指定 token 文件，文件内容为 token 原文，长度 16 到 4096 字节；绑定非 loopback 地址时必须提供该文件；`GET /v1/health` 免鉴权。
 - 只读取认证状态，不打印、不记录 token 原文。

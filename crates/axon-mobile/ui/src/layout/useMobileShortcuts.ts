@@ -6,7 +6,9 @@ export type MobileShortcutAction =
   | 'section-chat'
   | 'section-goals'
   | 'section-memory'
-  | 'section-usage';
+  | 'section-usage'
+  | 'section-automation'
+  | 'section-settings';
 
 export interface ShortcutKeyInput {
   key: string;
@@ -44,6 +46,10 @@ export function matchMobileShortcut(input: ShortcutKeyInput): MobileShortcutActi
       return 'section-memory';
     case '4':
       return 'section-usage';
+    case '5':
+      return 'section-automation';
+    case ',':
+      return 'section-settings';
     default:
       return null;
   }

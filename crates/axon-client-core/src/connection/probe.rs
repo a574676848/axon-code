@@ -47,7 +47,7 @@ impl Deadline {
 
 /// 预算耗尽时的统一失败结论。
 pub(crate) fn budget_exhausted() -> ProbeFailure {
-    ProbeFailure::Unreachable("探活预算已用尽，请求未能在上限内发出".to_owned())
+    ProbeFailure::Unreachable("连接超时，请确认主机在线后重试".to_owned())
 }
 
 /// `/api/v1/meta` 的载荷。
@@ -392,7 +392,9 @@ pub(crate) fn classify_transport_failure(error: &ureq::Error) -> ProbeFailure {
                 ProbeFailure::Unreachable(text)
             }
         }
-        ureq::Error::Timeout(_) => ProbeFailure::Unreachable("请求未能在探活预算内完成".to_owned()),
+        ureq::Error::Timeout(_) => ProbeFailure::Unreachable(
+            "连接超时，主机未响应；请确认主机在线、处于同一网络或已开启外网穿透".to_owned(),
+        ),
         ureq::Error::HostNotFound => ProbeFailure::Unreachable("域名解析失败".to_owned()),
         ureq::Error::ConnectionFailed => ProbeFailure::Unreachable("连接被拒绝".to_owned()),
         other => ProbeFailure::Unreachable(other.to_string()),
@@ -520,7 +522,9 @@ fn probe_websocket_within(
     deadline: Deadline,
 ) -> WsProbeOutcome {
     let Some(timeout) = deadline.remaining() else {
-        return WsProbeOutcome::Unreachable("探活预算已用尽，事件流端口没有探测".to_owned());
+        return WsProbeOutcome::Unreachable(
+            "连接超时，实时通道未能及时响应，请稍后重试".to_owned(),
+        );
     };
     if ws_base.starts_with(endpoint::TUNNEL_SCHEME_PREFIX) {
         return match crate::transport::probe_active_tunnel_websocket(WS_PATH, token, timeout) {

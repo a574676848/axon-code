@@ -1,9 +1,9 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { AlertCircleIcon, CheckIcon, TrashIcon } from '@axon/ui-core/icons';
-import * as ipc from '@axon/ui-core/ipc';
-import { Input } from '@axon/ui-core/components/ui/controls';
-import { Dialog } from '@axon/ui-core/components/ui/overlays';
-import { Banner, Chip, FormField, Text } from '@axon/ui-core/components/ui/surfaces';
+import { AlertCircleIcon, CheckIcon, TrashIcon } from '../../icons';
+import * as ipc from '../../ipc';
+import { Input } from '../ui/controls';
+import { Dialog } from '../ui/overlays';
+import { Banner, Chip, FormField, Text } from '../ui/surfaces';
 
 /*
  * 密钥配置弹窗：把密钥写进配置相邻的 .env。

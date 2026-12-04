@@ -4,7 +4,7 @@ import {
   formatRemainingSeconds,
   formatTunnelSummary,
   tunnelStateLabel,
-} from '../src/components/settings/tunnelFormat.ts';
+} from '../../../../packages/axon-ui-core/src/components/settings/tunnelFormat.ts';
 
 test('tunnelStateLabel maps all four tunnel connection states cleanly', () => {
   assert.equal(tunnelStateLabel('disabled'), '未启用');

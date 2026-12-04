@@ -1,17 +1,17 @@
 import React, { useState } from 'react';
-import type { ConfigKeySpec } from '@axon/ui-core/types';
-import { Button, Input, NumberInput, Switch, Textarea } from '@axon/ui-core/components/ui/controls';
-import { Select } from '@axon/ui-core/components/ui/overlays';
-import { Text } from '@axon/ui-core/components/ui/surfaces';
-import { KeyIcon } from '@axon/ui-core/icons';
-import { SecretDialog } from './settings/SecretDialog';
+import type { ConfigKeySpec } from '../../types';
+import { Button, Input, NumberInput, Switch, Textarea } from '../ui/controls';
+import { Select } from '../ui/overlays';
+import { Text } from '../ui/surfaces';
+import { KeyIcon } from '../../icons';
+import { SecretDialog } from './SecretDialog';
 import {
   configDetail,
   configLabel,
   configMultilineSpec,
   configOptionLabel,
   configSecretAction,
-} from '@axon/ui-core/configCopy';
+} from '../../configCopy';
 
 /*
  * 单条配置项：左侧只留一行中文友好名称与一行说明，改动即时生效。

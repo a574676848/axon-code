@@ -1,15 +1,15 @@
 import React, { useState } from 'react';
-import { AlertCircleIcon, PlusIcon, TrashIcon } from '@axon/ui-core/icons';
-import type { DiscoveredModel, DiscoverModelsResult, ModelInput } from '@axon/ui-core/types';
-import * as ipc from '@axon/ui-core/ipc';
-import { EMPTY_MODEL, mergeDiscoveredModels } from '@axon/ui-core/modelCatalog';
+import { AlertCircleIcon, PlusIcon, TrashIcon } from '../../icons';
+import type { DiscoveredModel, DiscoverModelsResult, ModelInput } from '../../types';
+import * as ipc from '../../ipc';
+import { EMPTY_MODEL, mergeDiscoveredModels } from '../../modelCatalog';
 import {
   THINKING_OFF_WIRE_OPTIONS,
   normalizeThinkingOffWire,
-} from '@axon/ui-core/thinkingOffWire';
-import { Button, Input, NumberInput, Switch } from '@axon/ui-core/components/ui/controls';
-import { Select } from '@axon/ui-core/components/ui/overlays';
-import { Banner, EmptyState, FormField, Panel, SectionHeading, Text, ToggleField } from '@axon/ui-core/components/ui/surfaces';
+} from '../../thinkingOffWire';
+import { Button, Input, NumberInput, Switch } from '../ui/controls';
+import { Select } from '../ui/overlays';
+import { Banner, EmptyState, FormField, Panel, SectionHeading, Text, ToggleField } from '../ui/surfaces';
 import { DiscoverModelsModal } from './DiscoverModelsModal';
 
 /*

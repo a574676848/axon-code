@@ -130,23 +130,7 @@ fn get(path: &str, pairs: &[(&str, &str)]) -> Result<(u16, String), String> {
         Some(query) => format!("{path}?{query}"),
         None => path.to_string(),
     };
-    let url = crate::gateway::endpoint_at(&target)?;
-    let agent = endpoint::http_agent(endpoint::REQUEST_TIMEOUT);
-    let mut request = agent.get(&url).header("accept", "application/json");
-    if let Some(token) = crate::gateway::api_token() {
-        request = request.header("authorization", &format!("Bearer {token}"));
-    }
-    match request.call() {
-        Ok(response) => {
-            let status = response.status().as_u16();
-            let body = response
-                .into_body()
-                .read_to_string()
-                .map_err(|error| format!("读取网关响应失败：{error}"))?;
-            Ok((status, body))
-        }
-        Err(error) => Err(transport_failure(&error)),
-    }
+    crate::gateway::get_raw_at(&target)
 }
 
 /// 传输层失败的中文结论。

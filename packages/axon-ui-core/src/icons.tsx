@@ -15,66 +15,7 @@ export interface IconProps extends React.SVGProps<SVGSVGElement> {
   className?: string;
 }
 
-/*
- * 取色一律走设计令牌，图标文件里不出现颜色字面量。
- * 用内联 style 而不是 SVG 的呈现属性：呈现属性上的 var() 在部分引擎不生效，
- * 内联样式则是标准 CSS 声明，任何支持自定义属性的引擎都能解析。
- */
-const brandFill = (name: string): React.CSSProperties => ({ fill: `var(${name})` });
-const brandStroke = (name: string): React.CSSProperties => ({ stopColor: `var(${name})` });
-
-/** 品牌标识：项目真实标识的矢量还原。 */
-export const AxonLogo: React.FC<IconProps> = ({ size = 20, className = '', ...props }) => {
-  // 渐变需要唯一 id，避免同页多份标识互相覆盖。
-  const gradientId = `axon-logo-${React.useId().replaceAll(':', '')}`;
-  return (
-    <svg
-      width={size}
-      height={size}
-      viewBox="0 0 200 200"
-      role="img"
-      aria-label="Axon"
-      className={className}
-      {...props}
-    >
-      <defs>
-        <linearGradient id={gradientId} x1="0%" y1="0%" x2="100%" y2="100%">
-          <stop offset="0%" style={brandStroke('--color-brand-middle')} />
-          <stop offset="55%" style={brandStroke('--color-brand-start')} />
-          <stop offset="100%" style={brandStroke('--color-brand-end')} />
-        </linearGradient>
-      </defs>
-      <rect x="10" y="10" width="180" height="180" rx="38" style={brandFill('--color-brand-plate')} />
-      <rect
-        x="14"
-        y="14"
-        width="172"
-        height="172"
-        rx="34"
-        fill="none"
-        stroke={`url(#${gradientId})`}
-        strokeWidth="2.5"
-        opacity="0.28"
-      />
-      {/* 神经元轴突：树突分支、轴突交叉与突触节点 */}
-      <g transform="translate(100, 100)" stroke={`url(#${gradientId})`} strokeLinecap="round" fill="none">
-        <path d="M -44 0 L -26 -24 M -44 0 L -26 24" strokeWidth="5" />
-        <path
-          d="M -16 -24 L 0 0 L -16 24 M -16 -24 L 0 0 L 16 -24 M -16 24 L 0 0 M 0 0 L 16 24"
-          strokeWidth="5.5"
-        />
-        <path d="M 26 -24 L 44 0 M 26 24 L 44 0" strokeWidth="5" />
-        <circle cx="-44" cy="0" r="4.5" style={brandFill('--color-brand-middle')} stroke="none" />
-        <circle cx="-26" cy="-24" r="3.8" style={brandFill('--color-brand-start')} stroke="none" />
-        <circle cx="-26" cy="24" r="3.8" style={brandFill('--color-brand-start')} stroke="none" />
-        <circle cx="0" cy="0" r="5.5" style={brandFill('--color-brand-middle')} stroke="none" />
-        <circle cx="26" cy="-24" r="3.8" style={brandFill('--color-brand-start')} stroke="none" />
-        <circle cx="26" cy="24" r="3.8" style={brandFill('--color-brand-start')} stroke="none" />
-        <circle cx="44" cy="0" r="4.5" style={brandFill('--color-brand-end')} stroke="none" />
-      </g>
-    </svg>
-  );
-};
+export { AxonLogo } from './brandLogo';
 
 // 新会话：对话气泡加号
 export const IconNewChat: React.FC<IconProps> = ({ size = 16, className = '', ...props }) => (

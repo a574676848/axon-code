@@ -13,6 +13,7 @@ import { effectiveSessionModelHint, resolveConfig, resolveEffectiveModel, type R
 import type { SessionRuntimeFacts } from '@axon/ui-core/conversation/runtimeFacts';
 import {
   CAPABILITY_PENDING_PLACEHOLDER,
+  goalSessionSelection,
   READ_ONLY_PLACEHOLDER,
   UNREGISTERED_SESSION_PLACEHOLDER,
   sessionWriteGate,
@@ -34,12 +35,14 @@ import { useOpeningStage } from '@axon/ui-core/components/conversation/useOpenin
 import { useReflectionNotice } from '@axon/ui-core/components/conversation/useReflectionNotice';
 import { useRuntimeFactsReport } from '@axon/ui-core/components/conversation/useRuntimeFactsReport';
 import { useSessionBootstrap } from '@axon/ui-core/components/conversation/useSessionBootstrap';
+import { useSessionGoals } from '@axon/ui-core/components/conversation/useSessionGoals';
 import { useSettledValue } from '@axon/ui-core/components/conversation/conversationViewUtils';
 import { useExpiringNotice } from '@axon/ui-core/components/conversation/composerNotice';
 import { Button } from '@axon/ui-core/components/ui/controls';
 import { Banner, Chip, Panel, Text } from '@axon/ui-core/components/ui/surfaces';
 import { AlertCircleIcon, CloseIcon } from '@axon/ui-core/icons';
 import { triggerHaptic } from '../layout/nativeBridge';
+import { MobileGoalsSheet } from './MobileGoalsSheet';
 import { MobileSubagentsSheet } from './MobileSubagentsSheet';
 
 const CRON_DESTINATION_PREFIX = 'cron-';
@@ -51,6 +54,10 @@ export interface MobileConversationMeta {
   modelLabel: string;
   /** 本会话是否正在生成或运行中。 */
   working: boolean;
+  /** 是否已进入具体会话详情（首屏或空白草稿为 false）。 */
+  inSessionDetail: boolean;
+  /** 本会话产生的目标数量。 */
+  goalCount: number;
   /** 已派生的子代理数量。 */
   subagentCount: number;
 }
@@ -60,12 +67,18 @@ export interface MobileConversationViewProps {
   selection: SessionSelection | null;
   /** 当前所属工作区。 */
   workspace: WorkspaceItem | null;
+  /** 主机连接标识，连接切换或重连时刷新远端配置。 */
+  connectionKey: string;
   /** 配置变更序号，变化时重读模型目录。 */
   configRevision: number;
   /** 切换会话回调。 */
   onSelectSession: (selection: SessionSelection) => void;
   /** 上报当前会话运行态事实。 */
   onRuntimeFacts?: (facts: SessionRuntimeFacts) => void;
+  /** 顶部应用栏控制的目标表单开关。 */
+  goalsOpen: boolean;
+  /** 关闭目标表单回调。 */
+  onCloseGoals: () => void;
   /** 顶部应用栏控制的子代理表单开关。 */
   subagentsOpen: boolean;
   /** 关闭子代理表单回调。 */
@@ -98,9 +111,12 @@ const fileToBase64 = (file: File): Promise<string> =>
 export const MobileConversationView: React.FC<MobileConversationViewProps> = ({
   selection,
   workspace,
+  connectionKey,
   configRevision,
   onSelectSession,
   onRuntimeFacts,
+  goalsOpen,
+  onCloseGoals,
   subagentsOpen,
   onCloseSubagents,
   onMetaChange,
@@ -198,7 +214,7 @@ export const MobileConversationView: React.FC<MobileConversationViewProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [configRevision, fixedModel]);
+  }, [connectionKey, configRevision, fixedModel]);
 
   useEffect(() => {
     let cancelled = false;
@@ -349,15 +365,27 @@ export const MobileConversationView: React.FC<MobileConversationViewProps> = ({
     ],
   );
 
+  const inSessionDetail = selection !== null && !heroVisible;
+  const sessionGoals = useSessionGoals(inSessionDetail ? selection.sessionId : null);
   const subagentCount = conversation.state.subagents.length;
 
   useEffect(() => {
     onMetaChange?.({
-      modelLabel: effectiveModel.label,
+      modelLabel: effectiveModel.label || config?.models[0] || '',
       working: conversation.working,
+      inSessionDetail,
+      goalCount: sessionGoals.length,
       subagentCount,
     });
-  }, [onMetaChange, effectiveModel.label, conversation.working, subagentCount]);
+  }, [
+    onMetaChange,
+    effectiveModel.label,
+    config,
+    conversation.working,
+    inSessionDetail,
+    sessionGoals.length,
+    subagentCount,
+  ]);
 
   const dismissKeyboardOnBlankTap = useCallback((event: React.MouseEvent<HTMLDivElement>) => {
     const target = event.target as HTMLElement | null;
@@ -520,7 +548,7 @@ export const MobileConversationView: React.FC<MobileConversationViewProps> = ({
               }
               busy={conversation.submitting || creating}
               hintVisible={false}
-              model={effectiveModel.label}
+              model={effectiveModel.label || config?.models[0] || ''}
               models={config?.models ?? []}
               configLocked={
                 selection?.channel === 'cron' ||
@@ -551,6 +579,28 @@ export const MobileConversationView: React.FC<MobileConversationViewProps> = ({
           </div>
         </div>
       </div>
+
+      <MobileGoalsSheet
+        open={goalsOpen}
+        goals={sessionGoals}
+        onClose={onCloseGoals}
+        onOpenGoal={(goal) => {
+          onCloseGoals();
+          const goalSessionId = goal.latestExecution?.sessionId ?? null;
+          if (goalSessionId === null || goalSessionId.length === 0) return;
+          onSelectSession(
+            goalSessionSelection(
+              {
+                workspaceId: goal.workspaceId ?? selection?.workspaceId ?? workspace?.id ?? '',
+                workspacePath: goal.workspacePath ?? selection?.workspacePath ?? workspace?.path ?? '',
+                sessionId: goalSessionId,
+                title: goal.title,
+              },
+              selection,
+            ),
+          );
+        }}
+      />
 
       <MobileSubagentsSheet
         open={subagentsOpen}

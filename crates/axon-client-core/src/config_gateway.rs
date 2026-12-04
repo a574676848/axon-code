@@ -23,8 +23,6 @@ use std::collections::BTreeMap;
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value, json};
 
-use crate::connection::endpoint;
-
 /// 配置读取与写入路由。
 pub(crate) const CONFIG_PATH: &str = "/api/v1/config";
 /// 密钥状态路由；变量名以 `name` 查询参数给出。
@@ -128,28 +126,9 @@ pub(crate) fn bool_field(receipt: &Value, key: &str) -> Result<bool, String> {
 
 /// 带正文的请求：组装、发送、按状态码归类。
 fn send_json(method: BodyMethod, path: &str, payload: &Value) -> Result<Value, String> {
-    let url = crate::gateway::endpoint_at(path)?;
-    let agent = endpoint::http_agent(endpoint::REQUEST_TIMEOUT);
-    let request = match method {
-        BodyMethod::Post => agent.post(&url),
-        BodyMethod::Put => agent.put(&url),
-    };
-    let mut request = request
-        .header("accept", "application/json")
-        .header("content-type", "application/json");
-    if let Some(token) = crate::gateway::api_token() {
-        request = request.header("authorization", &format!("Bearer {token}"));
-    }
-    let (status, body) = match request.send(payload.to_string()) {
-        Ok(response) => {
-            let status = response.status().as_u16();
-            let body = response
-                .into_body()
-                .read_to_string()
-                .map_err(|error| format!("读取网关响应失败：{error}"))?;
-            (status, body)
-        }
-        Err(error) => return Err(transport_failure(&error)),
+    let (status, body) = match method {
+        BodyMethod::Post => crate::gateway::post_raw_at(path, payload)?,
+        BodyMethod::Put => crate::gateway::put_raw_at(path, payload)?,
     };
     parse_reply(status, &body)
 }
@@ -210,32 +189,6 @@ fn join_reason(base: &str, reason: &str) -> String {
     } else {
         format!("{base}：{reason}")
     }
-}
-
-/// 传输层失败的结论：与探活同一套口径，界面读到的是同一类中文原因。
-fn transport_failure(error: &ureq::Error) -> String {
-    match error {
-        ureq::Error::Tls(reason) => format!("证书有问题：{reason}"),
-        ureq::Error::TlsRequired => "证书有问题：该地址要求 TLS，但地址写的是明文 http".to_string(),
-        ureq::Error::Timeout(_) | ureq::Error::BodyStalled => {
-            "连不上：网关没有在预算内应答，后台服务可能正忙".to_string()
-        }
-        ureq::Error::HostNotFound => "连不上：域名解析失败".to_string(),
-        ureq::Error::ConnectionFailed => "连不上：连接被拒绝".to_string(),
-        ureq::Error::Io(reason) if looks_like_certificate_failure(&reason.to_string()) => {
-            format!("证书有问题：{reason}")
-        }
-        other => format!("连不上：{other}"),
-    }
-}
-
-/// 判断一段错误文本是不是证书校验失败。
-///
-/// rustls 的握手错误会经由 `io::Error` 上抛，`ureq::Error::Tls` 只覆盖一部分情形；
-/// 这里只兜住最常见的一类，完整分类仍归探活层。
-fn looks_like_certificate_failure(text: &str) -> bool {
-    let lowered = text.to_ascii_lowercase();
-    lowered.contains("certificate") || lowered.contains("tls")
 }
 
 /// `PUT /api/v1/config` 的联合模式。

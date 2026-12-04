@@ -1,7 +1,7 @@
 import React, { useRef, useState } from 'react';
 import type { ProfileView } from '@axon/ui-core/connectionTypes';
 import * as ipc from '@axon/ui-core/ipc';
-import type { SessionItem, ThemeId, WorkspaceItem } from '@axon/ui-core/types';
+import type { SessionItem, WorkspaceItem } from '@axon/ui-core/types';
 import { Button, IconButton, Input } from '@axon/ui-core/components/ui/controls';
 import { Banner, Chip, ListRow, StateDot, Text } from '@axon/ui-core/components/ui/surfaces';
 import { MobileBottomSheet } from './MobileBottomSheet';
@@ -12,6 +12,7 @@ import {
   AxonLogo,
   ChartIcon,
   ChecklistIcon,
+  ClockIcon,
   CloseIcon,
   DatabaseIcon,
   EditIcon,
@@ -21,9 +22,10 @@ import {
   PinIcon,
   PinFillIcon,
   PlusIcon,
+  SettingsIcon,
 } from '@axon/ui-core/icons';
 
-export type MobileNavSection = 'chat' | 'goals' | 'memory' | 'usage';
+export type MobileNavSection = 'chat' | 'automation' | 'goals' | 'memory' | 'usage' | 'settings';
 
 export interface MobileNavDrawerProps {
   profiles: ProfileView[];
@@ -37,15 +39,12 @@ export interface MobileNavDrawerProps {
   selectedSessionId: string | null;
   onSelectSession: (workspace: WorkspaceItem, session: SessionItem) => void;
   onWorkspacesUpdated: (workspaces: WorkspaceItem[]) => void;
-  theme: ThemeId;
-  onToggleTheme: () => void;
-  notificationsEnabled: boolean;
-  onToggleNotifications: () => void;
   onCloseDrawer?: () => void;
 }
 
 const SECTION_ITEMS: Array<{ id: MobileNavSection; label: string; icon: React.ReactNode }> = [
   { id: 'chat', label: '对话', icon: <IconNewChat size={15} /> },
+  { id: 'automation', label: '自动化任务', icon: <ClockIcon size={15} /> },
   { id: 'goals', label: '目标', icon: <ChecklistIcon size={15} /> },
   { id: 'memory', label: '记忆', icon: <DatabaseIcon size={15} /> },
   { id: 'usage', label: '用量', icon: <ChartIcon size={15} /> },
@@ -63,10 +62,6 @@ export const MobileNavDrawer: React.FC<MobileNavDrawerProps> = ({
   selectedSessionId,
   onSelectSession,
   onWorkspacesUpdated,
-  theme,
-  onToggleTheme,
-  notificationsEnabled,
-  onToggleNotifications,
   onCloseDrawer,
 }) => {
   const [actionTarget, setActionTarget] = useState<{ ws: WorkspaceItem; session: SessionItem } | null>(null);
@@ -291,17 +286,19 @@ export const MobileNavDrawer: React.FC<MobileNavDrawerProps> = ({
         })}
       </div>
 
-      <div className="p-2.5 hairline-t border-border-hairline flex items-center gap-2">
-        <Button variant="outline" size="sm" className="flex-1 min-h-[44px]" onClick={onToggleTheme}>
-          {theme === 'paper' ? '切至黑曜石' : '切至纸白'}
-        </Button>
+      <div className="p-2.5 hairline-t border-border-hairline">
         <Button
-          variant={notificationsEnabled ? 'primary' : 'outline'}
+          variant={section === 'settings' ? 'primary' : 'outline'}
           size="sm"
-          className="flex-1 min-h-[44px]"
-          onClick={onToggleNotifications}
+          className="w-full min-h-[44px] mobile-pressable"
+          onClick={() => {
+            triggerHaptic('selection');
+            onSelectSection('settings');
+            onCloseDrawer?.();
+          }}
         >
-          {notificationsEnabled ? '提醒已开启' : '提醒已静音'}
+          <SettingsIcon size={15} />
+          设置
         </Button>
       </div>
 

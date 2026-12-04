@@ -58,7 +58,7 @@ function relativeTime(ms: number, now: number): string {
 }
 
 /** 目标一行：状态点 + 标题 + 状态与下一步。 */
-const GoalLine: React.FC<{ goal: GoalCardView; now: number; onOpen: () => void }> = ({
+export const GoalLine: React.FC<{ goal: GoalCardView; now: number; onOpen: () => void }> = ({
   goal,
   now,
   onOpen,

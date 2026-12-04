@@ -433,3 +433,54 @@ fn a_first_rename_reports_that_the_gateway_keeps_the_new_title() {
     assert!(message.contains("以网关为准"), "{message}");
     assert!(message.contains("新名字"), "{message}");
 }
+
+struct RemoteWorkspaceStub {
+    workspace_id: String,
+    ensured_roots: std::sync::Mutex<Vec<String>>,
+}
+
+impl SessionSource for RemoteWorkspaceStub {
+    fn workspaces(&self) -> Result<Vec<RegistryWorkspace>, String> {
+        Ok(Vec::new())
+    }
+
+    fn sessions(&self) -> Result<Vec<SessionEntry>, String> {
+        Ok(Vec::new())
+    }
+
+    fn create_session(&self, _workspace_id: &str, _cwd: Option<&str>) -> Result<String, String> {
+        Err("unused".to_string())
+    }
+
+    fn ensure_workspace(&self, root: &str) -> Result<RegistryWorkspace, String> {
+        self.ensured_roots
+            .lock()
+            .expect("lock ensured_roots")
+            .push(root.to_string());
+        Ok(record(&self.workspace_id, Path::new(root)))
+    }
+}
+
+#[test]
+fn remote_workspace_add_skips_local_is_dir_and_delegates_to_gateway() {
+    let remote_host_path = r"C:\Remote\Nonexistent\On\Android\demo-ws";
+    let stub = RemoteWorkspaceStub {
+        workspace_id: "ws-remote-1".to_string(),
+        ensured_roots: std::sync::Mutex::new(Vec::new()),
+    };
+    let local_err = super::mutation::resolve_workspace_add_root(&stub, remote_host_path, false)
+        .expect_err("本机模式应拦截不存在的本地目录");
+    assert!(local_err.contains("目录不存在或不是文件夹"), "{local_err}");
+
+    let resolved = super::mutation::resolve_workspace_add_root(&stub, remote_host_path, true)
+        .expect("远端模式不得被本地 is_dir 拦截");
+    assert_eq!(resolved, remote_host_path);
+    assert_eq!(directory_label(&resolved), "demo-ws");
+    assert_eq!(
+        stub.ensured_roots
+            .lock()
+            .expect("lock ensured_roots")
+            .as_slice(),
+        [remote_host_path]
+    );
+}

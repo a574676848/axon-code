@@ -1,41 +1,30 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import {
-  AlertCircleIcon,
-  BrainIcon,
-  ChartIcon,
-  ChecklistIcon,
-  CloseIcon,
-  DatabaseIcon,
-  GaugeIcon,
-  GlobeIcon,
-  PriceTagIcon,
-  PulseIcon,
-  SettingsIcon,
-  SkillIcon,
-  SlidersIcon,
-  ToolIcon,
-  UserIcon,
-} from '@axon/ui-core/icons';
+import { AlertCircleIcon, CloseIcon } from '@axon/ui-core/icons';
 import type { ConfigReadResult, SettingsSection } from '@axon/ui-core/types';
 import { selectableChatModels, selectableEmbeddingModels } from '@axon/ui-core/modelCatalog';
 import * as ipc from '@axon/ui-core/ipc';
 import { Modal } from '@axon/ui-core/components/ui/overlays';
 import { Button, IconButton } from '@axon/ui-core/components/ui/controls';
 import { Banner, EmptyState, HairlineStack, LoadingState, Text } from '@axon/ui-core/components/ui/surfaces';
-import { ConfigFieldRow } from './ConfigFieldRow';
-import { ModelsSettings } from './settings/ProviderProfileCard';
+import { ConfigFieldRow } from '@axon/ui-core/components/settings/ConfigFieldRow';
+import { ModelsSettings } from '@axon/ui-core/components/settings/ProviderProfileCard';
 import { ConnectionSettings } from './settings/ConnectionSettings';
-import { McpSettings } from './settings/McpSettings';
-import { SkillsSettings } from './settings/SkillsSettings';
-import { PersonaStatusPanel } from './settings/PersonaStatusPanel';
-import { DocumentEditor } from './settings/DocumentEditor';
+import { McpSettings } from '@axon/ui-core/components/settings/McpSettings';
+import { SkillsSettings } from '@axon/ui-core/components/settings/SkillsSettings';
+import { PersonaStatusPanel } from '@axon/ui-core/components/settings/PersonaStatusPanel';
+import { DocumentEditor } from '@axon/ui-core/components/settings/DocumentEditor';
 import { SystemInfoSettings } from './settings/SystemInfoSettings';
 import { SystemSettings } from './settings/SystemSettings';
 import { UsageStatistics } from './settings/UsageStatistics';
-import { PricingSettings } from './settings/PricingSettings';
+import { PricingSettings } from '@axon/ui-core/components/settings/PricingSettings';
 import { HeaderDocumentAction } from './settings/HeaderDocumentAction';
-import { SettingsHeaderProvider } from './settings/SettingsHeaderSlot';
-import { VoiceSettings } from './settings/VoiceSettings';
+import { SettingsHeaderProvider } from '@axon/ui-core/components/settings/SettingsHeaderSlot';
+import {
+  PREFIX_SETTINGS_SECTIONS,
+  SETTINGS_SECTIONS,
+  toEditableConfigString,
+} from '@axon/ui-core/components/settings/settingsSections';
+import { VoiceSettings } from '@axon/ui-core/components/settings/VoiceSettings';
 
 /*
  * 设置弹窗：左侧二级分区，右侧正文。
@@ -45,157 +34,6 @@ import { VoiceSettings } from './settings/VoiceSettings';
  * 所有分区共用一套面板尺寸与一条底部状态行：
  * 切换分区时窗口不跳动，短分区的空区也有明确的下沿。
  */
-
-interface SectionSpec {
-  id: SettingsSection;
-  label: string;
-  /** 分区说明：一句话讲清这一屏管什么。 */
-  description: string;
-  /** 分区底部的状态行文案。 */
-  footer: string;
-  icon: React.FC<{ size?: number; className?: string }>;
-  prefixes: string[];
-}
-
-const SECTIONS: SectionSpec[] = [
-  // 连接排在最前：它决定「此刻连的是谁」，其余分区都按这个前提才有意义。
-  // 它不写 config.toml（档案由客户端自己的状态文件承载），因此 prefixes 为空，
-  // 且**不得**加入 PREFIX_SECTIONS：拦住宿主读盘的正是那个集合，而不是空 prefixes。
-  {
-    id: 'connection',
-    label: '连接',
-    description: '连接档案与后台服务',
-    footer: '',
-    icon: GlobeIcon,
-    prefixes: [],
-  },
-  {
-    id: 'general',
-    label: '通用设置',
-    description: '对话模型、推理强度与子代理并发等运行偏好',
-    footer: '每一项改动即时写入 config.toml',
-    icon: SlidersIcon,
-    prefixes: ['agent.'],
-  },
-  {
-    id: 'voice',
-    label: '语音',
-    description: '输入设备、前台模型与语音供应商',
-    footer: '每一项改动即时写入 config.toml',
-    icon: PulseIcon,
-    prefixes: [],
-  },
-  {
-    id: 'models',
-    label: '模型',
-    description: '供应商连接参数与它名下的模型清单',
-    footer: '每一项改动即时写入 config.toml',
-    icon: DatabaseIcon,
-    prefixes: [],
-  },
-  // 定价紧跟模型：价格的单位就是「每个模型每百万 Token 多少钱」。
-  {
-    id: 'pricing',
-    label: '模型定价',
-    description: '按模型匹配式配置单价，用量看板据此计算成本',
-    footer: '',
-    icon: PriceTagIcon,
-    prefixes: [],
-  },
-  {
-    id: 'balancer',
-    label: '负载均衡',
-    description: '通道熔断与亲和时长',
-    footer: '每一项改动即时写入 config.toml',
-    icon: GaugeIcon,
-    prefixes: ['channel_balancer.'],
-  },
-  {
-    id: 'remote',
-    label: '远控',
-    description: '服务监听、外网穿透与移动端推送',
-    footer: '每一项改动即时写入 config.toml',
-    icon: PulseIcon,
-    prefixes: ['remote.'],
-  },
-  {
-    id: 'memory',
-    label: '记忆',
-    description: '长期记忆的向量检索与嵌入模型',
-    footer: '每一项改动即时写入 config.toml',
-    icon: BrainIcon,
-    prefixes: ['memory.', 'skills.'],
-  },
-  {
-    id: 'mcp',
-    label: 'MCP',
-    description: '本地进程与远端端点两类服务器',
-    footer: '每一项改动即时写入 .mcp.json',
-    icon: ToolIcon,
-    prefixes: [],
-  },
-  {
-    id: 'skills',
-    label: '技能',
-    description: '技能目录中的只读清单',
-    footer: '',
-    icon: SkillIcon,
-    prefixes: [],
-  },
-  {
-    id: 'soul',
-    label: '人设',
-    description: '长期人设与价值观，作用于所有会话',
-    footer: '',
-    icon: UserIcon,
-    prefixes: [],
-  },
-  {
-    id: 'agents',
-    label: '行为',
-    description: '全局行为约束，作用于所有会话',
-    footer: '',
-    icon: ChecklistIcon,
-    prefixes: [],
-  },
-  {
-    id: 'usage',
-    label: '用量统计',
-    description: '请求、Token、延迟与成本的观测',
-    footer: '',
-    icon: ChartIcon,
-    prefixes: [],
-  },
-  {
-    id: 'system',
-    label: '系统设置',
-    description: '桌面外壳偏好',
-    footer: '',
-    icon: SettingsIcon,
-    prefixes: [],
-  },
-  // 关于排在系统设置之后：它只读、几乎不常改，放在配置类分区的末尾。
-  {
-    id: 'about',
-    label: '关于',
-    description: '产品身份、版本与发布渠道',
-    footer: '',
-    icon: GlobeIcon,
-    prefixes: [],
-  },
-];
-
-/** 把任意配置值转成界面可编辑的字符串。 */
-function toEditableString(value: unknown): string {
-  if (value === null || value === undefined) return '';
-  if (typeof value === 'string') return value;
-  if (typeof value === 'number' || typeof value === 'boolean') return String(value);
-  if (Array.isArray(value)) return value.map((item) => String(item)).join(',');
-  return JSON.stringify(value);
-}
-
-/** 逐项配置的分区：这些分区的正文来自 config.specs。 */
-const PREFIX_SECTIONS = new Set<SettingsSection>(['general', 'balancer', 'remote', 'memory']);
 
 interface BasicSettingsPanelProps {
   /** 是否打开。 */
@@ -216,7 +54,7 @@ interface BasicSettingsPanelProps {
 
 /** 设置分区目录（只含标识与文案）：命令面板直接读这一份，不再维护第二份分区名册。 */
 export const SETTINGS_SECTION_LABELS: readonly { id: SettingsSection; label: string }[] =
-  SECTIONS.map((spec) => ({ id: spec.id, label: spec.label }));
+  SETTINGS_SECTIONS.map((spec) => ({ id: spec.id, label: spec.label }));
 
 export const BasicSettingsPanel: React.FC<BasicSettingsPanelProps> = ({
   open,
@@ -259,7 +97,7 @@ export const BasicSettingsPanel: React.FC<BasicSettingsPanelProps> = ({
     scrollRef.current?.scrollTo({ top: 0 });
   }, [section]);
 
-  const spec = SECTIONS.find((item) => item.id === section) ?? SECTIONS[0];
+  const spec = SETTINGS_SECTIONS.find((item) => item.id === section) ?? SETTINGS_SECTIONS[0];
 
   /** 当前分区对应的配置键。 */
   const fields = useMemo(() => {
@@ -321,7 +159,7 @@ export const BasicSettingsPanel: React.FC<BasicSettingsPanelProps> = ({
     section === 'about' ||
     section === 'soul' ||
     section === 'agents';
-  const needsConfig = PREFIX_SECTIONS.has(section) || section === 'models';
+  const needsConfig = PREFIX_SETTINGS_SECTIONS.has(section) || section === 'models';
 
   const configBody = needsConfig && config === null;
 
@@ -331,7 +169,7 @@ export const BasicSettingsPanel: React.FC<BasicSettingsPanelProps> = ({
         <ConfigFieldRow
           key={item.key}
           spec={item}
-          value={toEditableString(config?.flat_values[item.key])}
+          value={toEditableConfigString(config?.flat_values[item.key])}
           modelNames={modelNames}
           embeddingModelNames={embeddingModelNames}
           busy={busyKey !== null}
@@ -354,7 +192,7 @@ export const BasicSettingsPanel: React.FC<BasicSettingsPanelProps> = ({
         aria-label="设置分区"
         className="w-[184px] shrink-0 p-2 space-y-0.5 bg-surface-sunken overflow-y-auto scroll-visible hairline-r border-border-hairline"
       >
-        {SECTIONS.map((item) => {
+        {SETTINGS_SECTIONS.map((item) => {
           const Icon = item.icon;
           const active = item.id === section;
           return (
@@ -490,7 +328,7 @@ export const BasicSettingsPanel: React.FC<BasicSettingsPanelProps> = ({
 
                     {section === 'about' && <SystemInfoSettings />}
 
-                    {PREFIX_SECTIONS.has(section) && (
+                    {PREFIX_SETTINGS_SECTIONS.has(section) && (
                       <>
                         {fields.length === 0 ? (
                           <EmptyState

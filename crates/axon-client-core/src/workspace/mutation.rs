@@ -13,7 +13,10 @@ use crate::state::{
     DesktopState, PendingSession, RegisteredWorkspace, directory_label, load_state, save_state,
 };
 
-use super::model::{WorkspaceDto, draft_id, generate_uuid, is_draft_id, normalize, now_millis};
+use super::model::{
+    WorkspaceDto, draft_id, generate_uuid, is_draft_id, normalize, now_millis,
+    strip_extended_prefix,
+};
 use super::projection::build_workspaces;
 
 /// 待激活会话的有效期：超过这个时长服务端还看不见，就按废弃记录处理。
@@ -102,19 +105,46 @@ pub fn execute_workspace_add(
     source: &dyn SessionSource,
     path: &str,
 ) -> Result<Vec<WorkspaceDto>, String> {
-    let trimmed = path.trim();
-    if trimmed.is_empty() {
-        return Err("工作区路径不能为空".to_string());
+    execute_workspace_add_with_mode(source, path, crate::connection::active_is_cloud())
+}
+
+pub(crate) fn resolve_workspace_add_root(
+    source: &dyn SessionSource,
+    trimmed: &str,
+    remote: bool,
+) -> Result<String, String> {
+    if remote {
+        // 远端/穿透主机目录在宿主机器上，客户端本地不得以 `is_dir()` 拦截，
+        // 直接交由网关 `/api/v1/workspaces` 校验并返回规范根路径。
+        let registered = source.ensure_workspace(trimmed)?;
+        let root = if registered.workspace_root.trim().is_empty() {
+            trimmed
+        } else {
+            registered.workspace_root.trim()
+        };
+        return Ok(strip_extended_prefix(root));
     }
     let candidate = PathBuf::from(trimmed);
     if !candidate.is_dir() {
         return Err(format!("目录不存在或不是文件夹：{trimmed}"));
     }
-    let canonical = normalize(&candidate);
-
+    let local = normalize(&candidate);
     // 先完成服务端注册；网关不可用或目录身份解析失败时不写入本地状态，
     // 避免留下后续刷新必然失败的无效登记项。
-    source.ensure_workspace(&canonical)?;
+    source.ensure_workspace(&local)?;
+    Ok(local)
+}
+
+pub(crate) fn execute_workspace_add_with_mode(
+    source: &dyn SessionSource,
+    path: &str,
+    remote: bool,
+) -> Result<Vec<WorkspaceDto>, String> {
+    let trimmed = path.trim();
+    if trimmed.is_empty() {
+        return Err("工作区路径不能为空".to_string());
+    }
+    let canonical = resolve_workspace_add_root(source, trimmed, remote)?;
 
     let mut desktop = load_state();
     if !desktop

@@ -457,16 +457,34 @@ pub fn detect_pairing_endpoints(http_bind: &str, explicit_endpoints: &[String]) 
     result
 }
 
+/// 判断 IPv4 地址是否为真正可供局域网手机连接的主机网卡地址（排除代理虚拟网卡与链路本地段）。
+#[must_use]
+pub fn is_usable_lan_ipv4(ip: Ipv4Addr) -> bool {
+    let octets = ip.octets();
+    let is_benchmark_or_tun = octets[0] == 198 && (octets[1] == 18 || octets[1] == 19);
+    !ip.is_loopback()
+        && !ip.is_unspecified()
+        && !ip.is_multicast()
+        && !ip.is_link_local()
+        && !is_benchmark_or_tun
+}
+
 /// 探测本机主出接口的局域网非回环 IPv4（通过 UDP `connect` 获取系统选路结果，不发真实网络包）。
 #[must_use]
 pub fn detect_primary_lan_ipv4() -> Option<Ipv4Addr> {
     let socket = UdpSocket::bind("0.0.0.0:0").ok()?;
-    for target in ["192.0.2.1:80", "10.255.255.254:80"] {
+    for target in [
+        "192.168.1.1:80",
+        "192.168.0.1:80",
+        "10.255.255.254:80",
+        "172.16.0.1:80",
+        "192.0.2.1:80",
+    ] {
         if socket.connect(target).is_ok()
             && let Ok(SocketAddr::V4(local)) = socket.local_addr()
         {
             let ip = *local.ip();
-            if !ip.is_loopback() && !ip.is_unspecified() && !ip.is_multicast() {
+            if is_usable_lan_ipv4(ip) {
                 return Some(ip);
             }
         }

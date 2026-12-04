@@ -3,6 +3,7 @@ import { IconButton } from '@axon/ui-core/components/ui/controls';
 import { StateDot, Text, type StateDotState } from '@axon/ui-core/components/ui/surfaces';
 import {
   AgentIcon,
+  ChecklistIcon,
   ChevronLeftIcon,
   IconNewChat,
   IconPanelLeft,
@@ -17,13 +18,15 @@ export interface MobileTopBarProps {
   onBack: () => void;
   onToggleNav: () => void;
   title: string;
-  subtitle: string;
   statusDot: StateDotState;
   onOpenHostSheet: () => void;
   showChatActions: boolean;
+  inSessionDetail: boolean;
+  goalCount: number;
   subagentCount: number;
   refreshBusy: boolean;
   onCreateDraft: () => void;
+  onOpenGoals: () => void;
   onOpenSubagents: () => void;
   onRefresh: () => void;
 }
@@ -35,13 +38,15 @@ export const MobileTopBar: React.FC<MobileTopBarProps> = ({
   onBack,
   onToggleNav,
   title,
-  subtitle,
   statusDot,
   onOpenHostSheet,
   showChatActions,
+  inSessionDetail,
+  goalCount,
   subagentCount,
   refreshBusy,
   onCreateDraft,
+  onOpenGoals,
   onOpenSubagents,
   onRefresh,
 }) => (
@@ -82,14 +87,9 @@ export const MobileTopBar: React.FC<MobileTopBarProps> = ({
         }}
       >
         <StateDot state={statusDot} />
-        <div className="min-w-0 flex-1">
-          <Text size="sm" strong className="block truncate">
-            {title}
-          </Text>
-          <Text tone="tertiary" size="micro" className="block truncate tabular-nums">
-            {subtitle}
-          </Text>
-        </div>
+        <Text size="sm" strong className="min-w-0 flex-1 truncate">
+          {title}
+        </Text>
       </button>
     </div>
 
@@ -103,21 +103,36 @@ export const MobileTopBar: React.FC<MobileTopBarProps> = ({
           >
             <IconNewChat size={18} />
           </IconButton>
-          <IconButton
-            label="子代理"
-            className="relative min-w-[44px] min-h-[44px] mobile-pressable"
-            onClick={() => {
-              triggerHaptic('selection');
-              onOpenSubagents();
-            }}
-          >
-            <AgentIcon size={18} />
-            {subagentCount > 0 && (
+          {inSessionDetail && goalCount > 0 && (
+            <IconButton
+              label="目标"
+              className="relative min-w-[44px] min-h-[44px] mobile-pressable"
+              onClick={() => {
+                triggerHaptic('selection');
+                onOpenGoals();
+              }}
+            >
+              <ChecklistIcon size={18} />
+              <span className="absolute top-1.5 right-1.5 min-w-[16px] h-4 px-1 rounded-full bg-primary text-white text-[10px] leading-4 text-center tabular-nums">
+                {goalCount}
+              </span>
+            </IconButton>
+          )}
+          {inSessionDetail && subagentCount > 0 && (
+            <IconButton
+              label="子代理"
+              className="relative min-w-[44px] min-h-[44px] mobile-pressable"
+              onClick={() => {
+                triggerHaptic('selection');
+                onOpenSubagents();
+              }}
+            >
+              <AgentIcon size={18} />
               <span className="absolute top-1.5 right-1.5 min-w-[16px] h-4 px-1 rounded-full bg-primary text-white text-[10px] leading-4 text-center tabular-nums">
                 {subagentCount}
               </span>
-            )}
-          </IconButton>
+            </IconButton>
+          )}
         </>
       ) : (
         <IconButton

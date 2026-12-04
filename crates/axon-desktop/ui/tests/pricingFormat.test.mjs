@@ -11,7 +11,7 @@ import {
     parseMultiplier,
     parsePriceInput,
     pricingStyleLabel,
-} from '../src/components/settings/pricingFormat.ts';
+} from '../../../../packages/axon-ui-core/src/components/settings/pricingFormat.ts';
 
 const rule = (modelPattern, overrides = {}) => ({
     id: `pr_${modelPattern}`,

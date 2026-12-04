@@ -19,7 +19,7 @@ import {
 } from '@axon/ui-core/connectionState';
 import type { SegmentedOption } from '@axon/ui-core/components/ui/controls';
 import { Button, Input, SegmentedControl } from '@axon/ui-core/components/ui/controls';
-import { Banner, Chip, FormField, Panel, Text } from '@axon/ui-core/components/ui/surfaces';
+import { Banner, FormField, Panel, Text } from '@axon/ui-core/components/ui/surfaces';
 
 type ConnectTab = 'direct' | 'pair';
 
@@ -165,7 +165,6 @@ export const MobileConnectPanel: React.FC<MobileConnectPanelProps> = ({
                 <span className="text-body font-semibold text-text-primary">连接 Axon 后端</span>
               </span>
             )}
-            <Chip tone="accent">移动端</Chip>
           </div>
 
           <Text tone="secondary" size="meta" className="block">

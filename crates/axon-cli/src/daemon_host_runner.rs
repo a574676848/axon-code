@@ -153,14 +153,14 @@ fn try_run_daemon_host(
         );
     // 多 Key 存储与鉴权层、管理面适配器共享同一个句柄：签发与吊销因此对下一次鉴权立即生效。
     let key_store = open_gateway_key_store(&axon_root);
-    let gateway_auth = axon_config::provider_credential(axon_config::DEFAULT_GATEWAY_API_TOKEN_ENV)
-        .or_else(|| std::env::var(axon_config::DEFAULT_GATEWAY_API_TOKEN_ENV).ok())
-        .and_then(|token| GatewayAuth::from_token(&token).ok())
-        .map(|auth| match key_store.as_ref() {
-            Some(store) => auth.with_key_store(Arc::clone(store)),
-            None => auth,
-        })
-        .map(Arc::new);
+    // 两档凭据各自独立启用：没配全局 token 时仍要凭 Key 通道启动鉴权，否则普通 Key 一律 401。
+    let gateway_auth = GatewayAuth::from_sources(
+        axon_config::provider_credential(axon_config::DEFAULT_GATEWAY_API_TOKEN_ENV)
+            .or_else(|| std::env::var(axon_config::DEFAULT_GATEWAY_API_TOKEN_ENV).ok())
+            .as_deref(),
+        key_store.clone(),
+    )
+    .map(Arc::new);
     ensure_system_crons(command)?;
     let runtime_root = daemon_runtime_root(command);
     // 上一轮停止可能留下请求文件；必须先清掉，否则新进程会被立刻要求退出。
@@ -261,9 +261,14 @@ fn try_run_daemon_host(
         voice_question_store,
         questions.service.clone(),
     );
-    let pairing_store = gateway_adapters::open_gateway_pairing_store(&axon_root);
-    let tunnel_config = loaded_config.config.remote.tunnel.clone();
-    let tunnel_status = gateway_adapters::create_tunnel_status_handle(&axon_root, &tunnel_config);
+    let tunnel_resources = gateway_adapters::prepare_tunnel_resources(
+        &axon_root,
+        &command.config_path,
+        &gateway_config.http_bind,
+        &loaded_config.config.remote.tunnel,
+        voice_wiring.on_voice_changed,
+    );
+    // 推送适配器与穿透资源之间没有共享状态，各自装配，避免一个函数同时长出两张参数清单。
     let mobile_push = gateway_adapters::create_mobile_push_wiring(
         &axon_root,
         &loaded_config.config.remote.push,
@@ -279,22 +284,20 @@ fn try_run_daemon_host(
             startup_snapshots: startup_snapshots.clone(),
             workbench,
             key_store,
-            pairing_store: pairing_store.clone(),
-            tunnel_status: tunnel_status.clone(),
+            pairing_store: tunnel_resources.pairing_store.clone(),
+            tunnel_status: tunnel_resources.tunnel_status,
             mobile_push,
             http_bind: &gateway_config.http_bind,
-            on_voice_changed: voice_wiring.on_voice_changed,
+            on_voice_changed: tunnel_resources.on_config_saved,
         });
     gateway_adapters::register_and_start_gateways(
         &gateway_kernel,
         gateway_adapters::GatewayAdapterWiring {
-            axon_root: axon_root.clone(),
             gateway_config,
-            tunnel_config,
-            tunnel_status,
+            tunnel_adapter: tunnel_resources.tunnel_adapter,
             event_providers,
             route_handler,
-            pairing_store,
+            pairing_store: tunnel_resources.pairing_store,
             voice_runtime_handle,
             voice_front_brain: voice_wiring.front_brain,
             voice_session_control: voice_wiring.session_control,

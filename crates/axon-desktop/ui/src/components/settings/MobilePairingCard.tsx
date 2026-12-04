@@ -21,7 +21,7 @@ import {
   formatRemainingSeconds,
   formatTunnelSummary,
   tunnelStateLabel,
-} from './tunnelFormat';
+} from '@axon/ui-core/components/settings/tunnelFormat';
 
 const errorText = (failure: unknown, fallback: string): string =>
   failure instanceof Error ? failure.message : fallback;

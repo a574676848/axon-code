@@ -11,6 +11,11 @@
 //!    取舍：进程在两次落盘之间被杀会丢掉最后若干次使用时间，换来鉴权路径不被磁盘 IO
 //!    拖慢。`created_at` 与 `revoked_at` 属于安全语义，一律立即落盘。
 //!
+//! 4. 存储文件是**跨进程**共享的：`axon gateway key create` 在 CLI 进程里直接改写同一份
+//!    文件。因此每次鉴权、列表与写入之前都先比对一次文件指纹（修改时间 + 长度），发现别的
+//!    进程改过就重载。否则守护进程会把启动时的快照一直用到退出：新签发的 Key 永远查不到
+//!    （一律 401），吊销也要等到重启才生效。写入前同样先比对，避免旧快照覆盖掉别进程的记录。
+//!
 //! 文件权限：Unix 上创建即 0600，读盘时再兜底收紧一次。Windows 没有 `std` 层的等价位
 //! （ACL 不在 `std` 能力面内），该平台的差异在注释与交付说明里如实登记，不做假装。
 
@@ -22,6 +27,7 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, RwLock, RwLockReadGuard, RwLockWriteGuard};
+use std::time::UNIX_EPOCH;
 
 use gateway_keys_primitives::{
     base64_decode, base64_encode, base64_encode_url, enforce_private_permissions, fingerprint,
@@ -53,6 +59,8 @@ const PLAINTEXT_PREFIX: &str = "axon_key_";
 const FINGERPRINT_CHARS: usize = 6;
 /// `last_used_at` 批量落盘的最小间隔（毫秒）。
 const LAST_USED_FLUSH_INTERVAL_MS: u64 = 60_000;
+/// 读盘失败后的重试间隔（毫秒）：一个读不动的文件不能把每个请求都拖进读盘。
+const RELOAD_RETRY_INTERVAL_MS: u64 = 1_000;
 /// 审计日志里 CLI 场景的来源名。
 const AUDIT_SOURCE_CLI: &str = "cli";
 /// 审计日志里超管的身份名。
@@ -194,6 +202,31 @@ struct KeyStoreFile {
     keys: Vec<KeyRecord>,
 }
 
+/// 存储文件的版本指纹。
+///
+/// 修改时间（纳秒）与字节长度任一不同即认为文件被改写过。两个字段一起用，是为了在文件系统
+/// 时间粒度较粗时仍能靠长度变化发现追加与吊销；文件不存在时整体为 `None`，等价于「空库」。
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct FileStamp {
+    /// 修改时间（自 Unix 纪元起的纳秒数）；平台拿不到时记 0。
+    modified_nanos: u128,
+    /// 文件字节长度。
+    len: u64,
+}
+
+/// 取磁盘文件的版本指纹；文件不存在或元数据不可读时返回 `None`。
+fn file_stamp(path: &Path) -> Option<FileStamp> {
+    let metadata = fs::metadata(path).ok()?;
+    Some(FileStamp {
+        modified_nanos: metadata
+            .modified()
+            .ok()
+            .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+            .map_or(0, |elapsed| elapsed.as_nanos()),
+        len: metadata.len(),
+    })
+}
+
 /// 内存中的 Key 表。
 struct KeyStore {
     records: Vec<KeyRecord>,
@@ -226,14 +259,19 @@ impl KeyStore {
 
 /// 多 Key 存储句柄：热更新、可跨线程共享。
 ///
-/// 内部 `Arc<RwLock<KeyStore>>` 之外只有两个原子量：脏标记与上次落盘时间。两者合起来就是
-/// 「有界地批量写 `last_used_at`」的全部状态，读鉴权路径不需要任何额外锁。
+/// 内部 `Arc<RwLock<KeyStore>>` 之外的字段都是元数据：脏标记、上次落盘时间、磁盘指纹与读盘
+/// 失败时刻。它们合起来就是「有界地批量写 `last_used_at`」与「发现别的进程改写」的全部状态，
+/// 两条路径都不需要额外串行化。
 pub struct GatewayKeyStore {
     path: PathBuf,
     audit_path: PathBuf,
     inner: RwLock<KeyStore>,
+    /// 内存快照对应的磁盘指纹；与磁盘不一致就说明文件被别的进程改过。
+    stamp: RwLock<Option<FileStamp>>,
     last_used_dirty: AtomicBool,
     last_flush_ms: AtomicU64,
+    /// 上次读盘失败的毫秒时刻；`0` 表示没有待恢复的失败。
+    last_failed_reload_ms: AtomicU64,
 }
 
 impl GatewayKeyStore {
@@ -245,11 +283,17 @@ impl GatewayKeyStore {
             path: runtime_root.join(DEFAULT_KEY_STORE_RELATIVE_PATH),
             audit_path: runtime_root.join(AUDIT_LOG_RELATIVE_PATH),
             inner: RwLock::new(KeyStore::empty()),
+            stamp: RwLock::new(None),
             last_used_dirty: AtomicBool::new(false),
             last_flush_ms: AtomicU64::new(now_ms()),
+            last_failed_reload_ms: AtomicU64::new(0),
         };
+        // 先取指纹再读内容：读盘期间若又被改写，下一次请求会因指纹不符再重载一次；
+        // 反过来先读后取指纹，会把上一轮内容错当成最新。
+        let stamp = file_stamp(&store.path);
         let loaded = store.read_store_file()?;
         *store.write_store() = loaded;
+        store.set_stamp(stamp);
         Ok(Arc::new(store))
     }
 
@@ -264,10 +308,58 @@ impl GatewayKeyStore {
     /// 供进程外改动（运维直接替换文件、另一进程写入）后同步；进程内的 `create`/`revoke`
     /// 直接改内存并立即落盘，不需要重新载入，因此热更新不依赖重启。
     pub fn reload(&self) -> Result<(), GatewayKeyError> {
+        let stamp = file_stamp(&self.path);
         let loaded = self.read_store_file()?;
         *self.write_store() = loaded;
         self.last_used_dirty.store(false, Ordering::Release);
+        self.set_stamp(stamp);
         Ok(())
+    }
+
+    /// 磁盘指纹与内存快照不同源时重新载入；返回本次是否执行了重载。
+    ///
+    /// 失败语义：解析失败时**保留**上一份可用快照（一个坏文件不该把所有 Key 一起判死），
+    /// 也不更新指纹；两次失败重试之间至少间隔 [`RELOAD_RETRY_INTERVAL_MS`]，避免把每个请求
+    /// 都拖进读盘。
+    fn reload_if_changed(&self) -> bool {
+        let current = file_stamp(&self.path);
+        if self.stamp() == current {
+            return false;
+        }
+        let failed_at = self.last_failed_reload_ms.load(Ordering::Acquire);
+        if failed_at != 0 && now_ms().saturating_sub(failed_at) < RELOAD_RETRY_INTERVAL_MS {
+            return false;
+        }
+        match self.read_store_file() {
+            Ok(loaded) => {
+                *self.write_store() = loaded;
+                self.last_used_dirty.store(false, Ordering::Release);
+                self.set_stamp(current);
+                self.last_failed_reload_ms.store(0, Ordering::Release);
+                true
+            }
+            Err(_error) => {
+                self.last_failed_reload_ms
+                    .store(now_ms(), Ordering::Release);
+                false
+            }
+        }
+    }
+
+    /// 当前内存快照对应的文件指纹。
+    fn stamp(&self) -> Option<FileStamp> {
+        *self
+            .stamp
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// 记录本进程刚读入或刚写出的文件指纹。
+    fn set_stamp(&self, stamp: Option<FileStamp>) {
+        *self
+            .stamp
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = stamp;
     }
 
     /// 签发一把 Key；明文只在返回值里出现一次。
@@ -283,6 +375,8 @@ impl GatewayKeyStore {
         if label.is_empty() {
             return Err(GatewayKeyError::EmptyLabel);
         }
+        // 存储文件跨进程共享：先与磁盘对齐，否则本次落盘会用旧快照覆盖别进程刚追加的记录。
+        self.reload_if_changed();
         let id = uuid::Uuid::new_v4().to_string();
         let salt = axon_crypto::random_bytes::<SALT_BYTES>()
             .map_err(|_error| GatewayKeyError::Derivation)?;
@@ -324,6 +418,7 @@ impl GatewayKeyStore {
     /// 吊销一把 Key，并把来源与发起方写进审计。
     pub fn revoke_as(&self, id: &str, origin: &KeyOrigin) -> Result<(), GatewayKeyError> {
         let id = id.trim();
+        self.reload_if_changed();
         let label = {
             let store = self.read_store();
             let record = store
@@ -352,6 +447,7 @@ impl GatewayKeyStore {
     /// 列出未吊销的 Key；已吊销记录只保留在文件里，供审计追溯。
     #[must_use]
     pub fn list(&self) -> Vec<KeySummary> {
+        self.reload_if_changed();
         let store = self.read_store();
         store
             .records
@@ -374,6 +470,8 @@ impl GatewayKeyStore {
     pub fn verify(&self, plaintext: &str) -> Option<KeyIdentity> {
         let plaintext = plaintext.trim();
         let (id, encoded_secret) = plaintext.strip_prefix(PLAINTEXT_PREFIX)?.split_once('_')?;
+        // CLI 在另一个进程里签发/吊销：先与磁盘对齐，否则新 Key 查不到（401）、吊销也要等重启。
+        self.reload_if_changed();
         let (record, salt, hash) = {
             let store = self.read_store();
             let record = store.active_record(id)?;
@@ -406,7 +504,11 @@ impl GatewayKeyStore {
     #[must_use]
     pub fn is_key_active(&self, id: &str) -> bool {
         let id = id.trim();
-        !id.is_empty() && self.read_store().active_record(id).is_some()
+        if id.is_empty() {
+            return false;
+        }
+        self.reload_if_changed();
+        self.read_store().active_record(id).is_some()
     }
 
     /// 命中后只改内存并置脏标记；有界地批量落盘。
@@ -434,6 +536,10 @@ impl GatewayKeyStore {
         if now.saturating_sub(self.last_flush_ms.load(Ordering::Acquire))
             < LAST_USED_FLUSH_INTERVAL_MS
         {
+            return;
+        }
+        // 磁盘可能已被别的进程改写：先对齐再写，绝不用旧快照覆盖刚被追加的记录。
+        if self.reload_if_changed() {
             return;
         }
         let Ok(store) = self.inner.try_read() else {
@@ -468,6 +574,8 @@ impl GatewayKeyStore {
             GatewayKeyError::Storage(format!("{}：{error}", self.path.display()))
         })?;
         enforce_private_permissions(&self.path);
+        // 本进程刚写出的文件就是最新版本：指纹跟着更新，下一次请求不必白读一遍。
+        self.set_stamp(file_stamp(&self.path));
         Ok(())
     }
 

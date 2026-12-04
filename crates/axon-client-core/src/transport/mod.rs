@@ -75,6 +75,19 @@ pub trait GatewayTransport: Send + Sync {
         timeout: Duration,
     ) -> Result<(u16, String), TransportError>;
 
+    /// 发起一次带 Bearer 鉴权的 JSON PUT 请求。
+    ///
+    /// # Errors
+    ///
+    /// 传输不可达、超时或读体失败时返回 [`TransportError`]。
+    fn put_json(
+        &self,
+        url: &str,
+        token: Option<&str>,
+        body: &str,
+        timeout: Duration,
+    ) -> Result<(u16, String), TransportError>;
+
     /// 发起一次带 Bearer 鉴权的 JSON PATCH 请求。
     ///
     /// # Errors
@@ -209,6 +222,23 @@ impl GatewayTransport for DirectHttpWsTransport {
         Self::read_response(request.send(body), true)
     }
 
+    fn put_json(
+        &self,
+        url: &str,
+        token: Option<&str>,
+        body: &str,
+        timeout: Duration,
+    ) -> Result<(u16, String), TransportError> {
+        let mut request = endpoint::http_agent(timeout)
+            .put(url)
+            .header("accept", "application/json")
+            .header("content-type", "application/json");
+        if let Some(token) = token {
+            request = request.header("authorization", &format!("Bearer {token}"));
+        }
+        Self::read_response(request.send(body), true)
+    }
+
     fn patch_json(
         &self,
         url: &str,
@@ -276,6 +306,20 @@ impl GatewayTransport for RoutingGatewayTransport {
             return client.post_json(url, token, body, timeout);
         }
         DirectHttpWsTransport.post_json(url, token, body, timeout)
+    }
+
+    fn put_json(
+        &self,
+        url: &str,
+        token: Option<&str>,
+        body: &str,
+        timeout: Duration,
+    ) -> Result<(u16, String), TransportError> {
+        if url.starts_with(endpoint::TUNNEL_SCHEME_PREFIX) {
+            let client = active_or_create_tunnel_client()?;
+            return client.put_json(url, token, body, timeout);
+        }
+        DirectHttpWsTransport.put_json(url, token, body, timeout)
     }
 
     fn patch_json(

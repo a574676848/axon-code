@@ -89,3 +89,13 @@ fn qr_uri_encodes_version_endpoints_and_token() {
     assert_eq!(json["expiresAtMs"], 123456);
     assert_eq!(json["endpoints"][0], "http://192.168.1.10:3143");
 }
+
+#[test]
+fn lan_ipv4_filter_skips_clash_tun_and_link_local() {
+    assert!(!is_usable_lan_ipv4(Ipv4Addr::new(198, 18, 0, 1)));
+    assert!(!is_usable_lan_ipv4(Ipv4Addr::new(198, 19, 255, 254)));
+    assert!(!is_usable_lan_ipv4(Ipv4Addr::new(169, 254, 12, 34)));
+    assert!(!is_usable_lan_ipv4(Ipv4Addr::LOCALHOST));
+    assert!(is_usable_lan_ipv4(Ipv4Addr::new(192, 168, 1, 10)));
+    assert!(is_usable_lan_ipv4(Ipv4Addr::new(10, 0, 0, 5)));
+}

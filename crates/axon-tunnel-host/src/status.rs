@@ -95,6 +95,26 @@ impl TunnelHostStatusHandle {
         guard.short_fingerprint = Some(keypair.short_fingerprint());
     }
 
+    /// 更新开关与中继配置；禁用或清空列表时立即回归 `Disabled` 并清零会话读数。
+    pub fn set_config(&self, enabled: bool, relay_urls: Vec<String>) {
+        let mut guard = self
+            .inner
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard.enabled = enabled;
+        guard.relay_urls = relay_urls.clone();
+        if !enabled || relay_urls.is_empty() {
+            guard.state = TunnelConnectionState::Disabled;
+            guard.active_relay_url = None;
+            guard.last_error = None;
+            guard.active_sessions = 0;
+            guard.p2p_sessions = 0;
+        } else if matches!(guard.state, TunnelConnectionState::Disabled) {
+            guard.state = TunnelConnectionState::Connecting;
+            guard.last_error = None;
+        }
+    }
+
     /// 更新连接阶段与错误说明。
     pub fn set_connection(
         &self,

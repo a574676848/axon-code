@@ -46,7 +46,7 @@ pub struct TunnelHostConfig {
 
 /// 接入 `GatewayKernel` 的零配置内网穿透适配器。
 pub struct TunnelHostAdapter {
-    config: TunnelHostConfig,
+    config: Mutex<TunnelHostConfig>,
     status: TunnelHostStatusHandle,
     stop: Arc<AtomicBool>,
     shutdown_tx: Mutex<Option<watch::Sender<bool>>>,
@@ -75,7 +75,7 @@ impl TunnelHostAdapter {
     #[must_use]
     pub fn with_status(config: TunnelHostConfig, status: TunnelHostStatusHandle) -> Self {
         Self {
-            config,
+            config: Mutex::new(config),
             status,
             stop: Arc::new(AtomicBool::new(false)),
             shutdown_tx: Mutex::new(None),
@@ -93,6 +93,89 @@ impl TunnelHostAdapter {
     #[must_use]
     pub fn parse_relays(raw: &str) -> Vec<String> {
         parse_relay_urls(raw)
+    }
+
+    /// 配置热重载：保存 `remote.tunnel.*` 后无需重启 Daemon 即刻启停或重连中继。
+    ///
+    /// # Errors
+    ///
+    /// 读写身份密钥或启动后台隧道线程失败时返回中文错误。
+    pub fn reconfigure(&self, enabled: bool, relay_urls: Vec<String>) -> Result<(), String> {
+        let wants_worker = enabled && !relay_urls.is_empty();
+        let config_snapshot = {
+            let mut cfg = self
+                .config
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let has_worker = self
+                .worker
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .is_some();
+            let snap = self.status.snapshot();
+            if cfg.relay_urls == relay_urls && has_worker == wants_worker && snap.enabled == enabled
+            {
+                return Ok(());
+            }
+            cfg.relay_urls = relay_urls.clone();
+            cfg.clone()
+        };
+        self.stop_worker();
+        self.status.set_config(enabled, relay_urls);
+        if !wants_worker {
+            return Ok(());
+        }
+        let keypair = load_or_create_tunnel_identity(&config_snapshot.axon_root)?;
+        self.status.set_identity(&keypair);
+        self.status
+            .set_connection(TunnelConnectionState::Connecting, None, None);
+        self.spawn_worker(config_snapshot, keypair)
+    }
+
+    fn spawn_worker(&self, config: TunnelHostConfig, keypair: StaticKeypair) -> Result<(), String> {
+        let local_http_addr = resolve_local_loopback(&config.http_bind);
+        let mut guard = self
+            .worker
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if guard.is_some() {
+            return Ok(());
+        }
+
+        self.stop.store(false, Ordering::Release);
+        let (tx, rx) = watch::channel(false);
+        *self
+            .shutdown_tx
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(tx);
+
+        let status = self.status.clone();
+        let stop = Arc::clone(&self.stop);
+
+        let handle = thread::Builder::new()
+            .name("axon-tunnel-host".to_owned())
+            .spawn(move || {
+                run_tunnel_worker(config, keypair, local_http_addr, status, stop, rx);
+            })
+            .map_err(|error| format!("启动隧道宿主机线程失败：{error}"))?;
+        *guard = Some(handle);
+        Ok(())
+    }
+
+    fn stop_worker(&self) {
+        self.signal_stop();
+        if let Some(handle) = self
+            .worker
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
+        {
+            let _ = handle.join();
+        }
+        *self
+            .shutdown_tx
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
     }
 
     fn signal_stop(&self) {
@@ -114,43 +197,19 @@ impl GatewayAdapter for TunnelHostAdapter {
     }
 
     fn start(&self, _context: GatewayContext) -> Result<(), String> {
-        let keypair = load_or_create_tunnel_identity(&self.config.axon_root)?;
-        self.status.set_identity(&keypair);
-
-        if self.config.relay_urls.is_empty() {
+        let config = self
+            .config
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        if !self.status.snapshot().enabled || config.relay_urls.is_empty() {
             self.status
                 .set_connection(TunnelConnectionState::Disabled, None, None);
             return Ok(());
         }
-
-        let local_http_addr = resolve_local_loopback(&self.config.http_bind);
-        let mut guard = self
-            .worker
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if guard.is_some() {
-            return Ok(());
-        }
-
-        self.stop.store(false, Ordering::Release);
-        let (tx, rx) = watch::channel(false);
-        *self
-            .shutdown_tx
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(tx);
-
-        let config = self.config.clone();
-        let status = self.status.clone();
-        let stop = Arc::clone(&self.stop);
-
-        let handle = thread::Builder::new()
-            .name("axon-tunnel-host".to_owned())
-            .spawn(move || {
-                run_tunnel_worker(config, keypair, local_http_addr, status, stop, rx);
-            })
-            .map_err(|error| format!("启动隧道宿主机线程失败：{error}"))?;
-        *guard = Some(handle);
-        Ok(())
+        let keypair = load_or_create_tunnel_identity(&config.axon_root)?;
+        self.status.set_identity(&keypair);
+        self.spawn_worker(config, keypair)
     }
 
     fn drain(&self) {
@@ -158,15 +217,7 @@ impl GatewayAdapter for TunnelHostAdapter {
     }
 
     fn stop(&self) {
-        self.signal_stop();
-        if let Some(handle) = self
-            .worker
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take()
-        {
-            let _ = handle.join();
-        }
+        self.stop_worker();
     }
 }
 
@@ -476,4 +527,49 @@ fn resolve_local_loopback(http_bind: &str) -> SocketAddr {
         .and_then(|(_, p)| p.parse::<u16>().ok())
         .unwrap_or(3143);
     SocketAddr::from((Ipv4Addr::LOCALHOST, port))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reconfigure_transitions_between_disabled_and_connecting() {
+        let root =
+            std::env::temp_dir().join(format!("axon-tunnel-reconfig-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).expect("create temp dir");
+        let status = TunnelHostStatusHandle::new(TunnelHostStatusSnapshot::default());
+        let adapter = TunnelHostAdapter::with_status(
+            TunnelHostConfig {
+                axon_root: root.clone(),
+                http_bind: "127.0.0.1:3143".to_owned(),
+                relay_urls: Vec::new(),
+                p2p_enabled: true,
+                udp_reflect_addr: None,
+            },
+            status.clone(),
+        );
+        assert_eq!(status.snapshot().state, TunnelConnectionState::Disabled);
+
+        adapter
+            .reconfigure(true, vec!["ws://127.0.0.1:19999/relay/v1/ws".to_owned()])
+            .expect("enable tunnel");
+        let enabled_snap = status.snapshot();
+        assert!(enabled_snap.enabled);
+        assert_ne!(enabled_snap.state, TunnelConnectionState::Disabled);
+        assert_eq!(
+            enabled_snap.relay_urls,
+            vec!["ws://127.0.0.1:19999/relay/v1/ws".to_owned()]
+        );
+
+        adapter
+            .reconfigure(false, Vec::new())
+            .expect("disable tunnel");
+        let disabled_snap = status.snapshot();
+        assert!(!disabled_snap.enabled);
+        assert_eq!(disabled_snap.state, TunnelConnectionState::Disabled);
+        assert!(disabled_snap.relay_urls.is_empty());
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

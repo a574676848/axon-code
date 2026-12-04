@@ -79,7 +79,7 @@ export function useRuntimeFactsReport({
   const liveJobIds = useLiveJobIds(selectedSessionId);
   const activeJobs = activeJobCount(conversation.jobs, liveJobIds);
   /** 本会话创建的目标清单；点其中的一行进入它的执行会话。 */
-  const sessionGoals = useSessionGoals(selectedSessionId, selection?.workspaceId ?? null);
+  const sessionGoals = useSessionGoals(selectedSessionId);
 
   React.useEffect(() => {
     onRuntimeFacts?.({

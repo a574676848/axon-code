@@ -230,10 +230,29 @@ pub fn get_json_at_with_timeout(
 /// 需要按状态码分档的调用方走这一层：403 与 401 的修复动作不同，只拿到一句话就没法分开
 /// 告诉用户「换个超管凭据」还是「凭据失效了」。只关心成败的调用方继续用 [`post_json`]。
 pub fn post_raw(path: &str, payload: &serde_json::Value) -> Result<(u16, String), String> {
-    let url = endpoint(path)?;
+    post_raw_at(&format!("{API_PREFIX}{path}"), payload)
+}
+
+/// POST 一个**完整路径**的网关接口（自带 `/api/v1` 前缀），返回状态码与响应体。
+pub fn post_raw_at(full_path: &str, payload: &serde_json::Value) -> Result<(u16, String), String> {
+    let url = endpoint_at(full_path)?;
     let token = api_token();
     active_transport()
         .post_json(
+            &url,
+            token.as_deref(),
+            &payload.to_string(),
+            REQUEST_TIMEOUT,
+        )
+        .map_err(transport_error_message)
+}
+
+/// PUT 一个**完整路径**的网关接口（自带 `/api/v1` 前缀），返回状态码与响应体。
+pub fn put_raw_at(full_path: &str, payload: &serde_json::Value) -> Result<(u16, String), String> {
+    let url = endpoint_at(full_path)?;
+    let token = api_token();
+    active_transport()
+        .put_json(
             &url,
             token.as_deref(),
             &payload.to_string(),

@@ -31,6 +31,14 @@ test('Cmd/Ctrl 组合快捷键在非组词态准确匹配对应动作', () => {
     matchMobileShortcut({ key: '4', metaKey: true, ctrlKey: false, altKey: false, shiftKey: false }),
     'section-usage',
   );
+  assert.equal(
+    matchMobileShortcut({ key: '5', metaKey: true, ctrlKey: false, altKey: false, shiftKey: false }),
+    'section-automation',
+  );
+  assert.equal(
+    matchMobileShortcut({ key: ',', metaKey: true, ctrlKey: false, altKey: false, shiftKey: false }),
+    'section-settings',
+  );
 });
 
 test('IME 组词态、Alt/Shift 组合与无修饰键不劫持输入', () => {

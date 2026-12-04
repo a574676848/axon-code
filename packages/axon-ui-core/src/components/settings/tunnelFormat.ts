@@ -1,4 +1,4 @@
-import type { TunnelConnectionState, TunnelStatusView } from '@axon/ui-core/connectionTypes';
+import type { TunnelConnectionState, TunnelStatusView } from '../../connectionTypes';
 
 /** 把穿透连接阶段映射为简洁的中文状态标签。 */
 export function tunnelStateLabel(state: TunnelConnectionState): string {

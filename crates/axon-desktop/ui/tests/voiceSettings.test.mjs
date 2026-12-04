@@ -16,7 +16,7 @@ import {
   voiceRoleBadge,
   voiceRoleOptions,
   voiceSpeakerPlaceholder,
-} from '../src/components/settings/voiceOptions.ts';
+} from '../../../../packages/axon-ui-core/src/components/settings/voiceOptions.ts';
 
 /*
  * 语音设置页纯逻辑契约：供应商选项与默认值联动、仅 ASR / TTS 角色约束、

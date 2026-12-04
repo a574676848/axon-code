@@ -57,6 +57,87 @@ pub(super) fn create_tunnel_status_handle(
     TunnelHostStatusHandle::new(initial)
 }
 
+/// 构造唯一共享的零配置内网穿透适配器（供配置热重载与网关内核启停共用）。
+pub(super) fn create_tunnel_adapter(
+    axon_root: &Path,
+    http_bind: &str,
+    tunnel_config: &RemoteTunnelConfig,
+    tunnel_status: TunnelHostStatusHandle,
+) -> Arc<TunnelHostAdapter> {
+    let relay_urls = if tunnel_config.enabled {
+        parse_relay_urls(&tunnel_config.relay_urls)
+    } else {
+        Vec::new()
+    };
+    Arc::new(TunnelHostAdapter::with_status(
+        TunnelHostConfig {
+            axon_root: axon_root.to_path_buf(),
+            http_bind: http_bind.to_owned(),
+            relay_urls,
+            p2p_enabled: true,
+            udp_reflect_addr: None,
+        },
+        tunnel_status,
+    ))
+}
+
+/// 穿透侧装配结果：配对存储、穿透句柄与「保存后热刷新」回调共享同一次装配。
+pub(super) struct PreparedTunnelResources {
+    pub pairing_store: Option<Arc<GatewayPairingStore>>,
+    pub tunnel_status: TunnelHostStatusHandle,
+    pub tunnel_adapter: Arc<TunnelHostAdapter>,
+    pub on_config_saved: Arc<dyn Fn() + Send + Sync>,
+}
+
+/// 装配配对存储与内网穿透适配器，并组合配置热重载回调。
+///
+/// 推送适配器由调用方直接走 [`create_mobile_push_wiring`]：它与穿透资源之间没有共享状态，
+/// 并进同一个装配函数只会让双方都长出一张与自己无关的参数清单。
+pub(super) fn prepare_tunnel_resources(
+    axon_root: &Path,
+    config_path: &Path,
+    http_bind: &str,
+    tunnel_config: &RemoteTunnelConfig,
+    on_voice_changed: Arc<dyn Fn() + Send + Sync>,
+) -> PreparedTunnelResources {
+    let pairing_store = open_gateway_pairing_store(axon_root);
+    let tunnel_status = create_tunnel_status_handle(axon_root, tunnel_config);
+    let tunnel_adapter =
+        create_tunnel_adapter(axon_root, http_bind, tunnel_config, tunnel_status.clone());
+    let on_config_saved =
+        combine_config_reload_hook(config_path, on_voice_changed, Arc::clone(&tunnel_adapter));
+    PreparedTunnelResources {
+        pairing_store,
+        tunnel_status,
+        tunnel_adapter,
+        on_config_saved,
+    }
+}
+
+/// 组合「配置/密钥保存后热刷新」回调：同步刷新语音运行态与内网穿透适配器。
+pub(super) fn combine_config_reload_hook(
+    config_path: &Path,
+    on_voice_changed: Arc<dyn Fn() + Send + Sync>,
+    tunnel_adapter: Arc<TunnelHostAdapter>,
+) -> Arc<dyn Fn() + Send + Sync> {
+    let config_path = config_path.to_path_buf();
+    Arc::new(move || {
+        on_voice_changed();
+        match axon_config::ConfigLoader::load_from_path(&config_path) {
+            Ok(loaded) => {
+                let tunnel = &loaded.config.remote.tunnel;
+                let relays = parse_relay_urls(&tunnel.relay_urls);
+                if let Err(error) = tunnel_adapter.reconfigure(tunnel.enabled, relays) {
+                    axon_logger::warning(&format!("内网穿透配置热重载失败：{error}"));
+                }
+            }
+            Err(error) => {
+                axon_logger::warning(&format!("重载配置文件失败，跳过穿透热更新：{error:?}"));
+            }
+        }
+    })
+}
+
 /// 打开共享移动端推送设备存储，初始化分发器，并挂载到 `EventStreamBridge`。
 pub(super) fn create_mobile_push_wiring(
     axon_root: &Path,
@@ -103,10 +184,8 @@ pub(super) fn create_mobile_push_wiring(
 }
 
 pub(super) struct GatewayAdapterWiring {
-    pub axon_root: std::path::PathBuf,
     pub gateway_config: RemoteGatewayConfig,
-    pub tunnel_config: RemoteTunnelConfig,
-    pub tunnel_status: TunnelHostStatusHandle,
+    pub tunnel_adapter: Arc<TunnelHostAdapter>,
     pub event_providers: Arc<EventProviderRegistry>,
     pub route_handler: Arc<dyn GatewayHttpRouteHandler>,
     pub pairing_store: Option<Arc<GatewayPairingStore>>,
@@ -120,10 +199,8 @@ pub(super) fn register_and_start_gateways(
     wiring: GatewayAdapterWiring,
 ) -> Result<(), String> {
     let GatewayAdapterWiring {
-        axon_root,
         gateway_config,
-        tunnel_config,
-        tunnel_status,
+        tunnel_adapter,
         event_providers,
         route_handler,
         pairing_store,
@@ -153,21 +230,8 @@ pub(super) fn register_and_start_gateways(
     ))) {
         axon_logger::warning(&format!("注册 mDNS Gateway Adapter 失败，已忽略: {error}"));
     }
-    let relay_urls = parse_relay_urls(&tunnel_config.relay_urls);
-    if tunnel_config.enabled && !relay_urls.is_empty() {
-        let tunnel_adapter = TunnelHostAdapter::with_status(
-            TunnelHostConfig {
-                axon_root,
-                http_bind: gateway_config.http_bind,
-                relay_urls,
-                p2p_enabled: true,
-                udp_reflect_addr: None,
-            },
-            tunnel_status,
-        );
-        if let Err(error) = gateway_kernel.register_adapter(Arc::new(tunnel_adapter)) {
-            axon_logger::warning(&format!("注册 TunnelHostAdapter 失败，已忽略: {error}"));
-        }
+    if let Err(error) = gateway_kernel.register_adapter(tunnel_adapter) {
+        axon_logger::warning(&format!("注册 TunnelHostAdapter 失败，已忽略: {error}"));
     }
     gateway_kernel
         .start()

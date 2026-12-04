@@ -557,3 +557,76 @@ fn management_surface_rejects_query_string_token_but_accepts_header() {
     assert_eq!(status, 200, "业务路由的查询串通道必须仍然可用：{body}");
     assert!(body.contains("superAdmin"), "{body}");
 }
+
+// ---------------------------------------------------------------------------
+// 8. 跨进程同步：CLI 是另一个进程，签发/吊销必须对运行中的存储立即可见
+// ---------------------------------------------------------------------------
+
+/// 同一运行时根上再开一份句柄：模拟 `axon gateway key create` 所在的 CLI 进程。
+fn second_handle(root: &Path) -> Arc<GatewayKeyStore> {
+    GatewayKeyStore::open(root).expect("打开第二份存储句柄")
+}
+
+#[test]
+fn key_issued_by_another_process_is_accepted_without_restart() {
+    let root = tempfile::tempdir().expect("临时运行时根");
+    // 守护进程侧：启动时打开存储，此刻库里还没有任何 Key。
+    let daemon = GatewayKeyStore::open(root.path()).expect("打开存储");
+    let auth = GatewayAuth::from_token(TEST_GLOBAL_TOKEN)
+        .expect("测试 token")
+        .with_key_store(Arc::clone(&daemon));
+    assert!(daemon.list().is_empty(), "启动时应当是空库");
+
+    // CLI 侧：另一个句柄签发；守护进程不重启，也不重新构造鉴权器。
+    let issued = second_handle(root.path()).create("手机直连").expect("签发");
+    let header = format!("Bearer {}", issued.plaintext);
+    assert_eq!(
+        auth.identify_request(Some(&header), None),
+        Some(GatewayIdentity::Key {
+            id: issued.id.clone(),
+            label: issued.label.clone(),
+        }),
+        "别进程签发的 Key 必须在同一进程内立即可用"
+    );
+    // 管理面列表同样要看到它，否则界面会显示「没有 Key」。
+    assert!(
+        daemon.list().iter().any(|key| key.id == issued.id),
+        "列表必须与磁盘同源"
+    );
+}
+
+#[test]
+fn revoke_from_another_process_takes_effect_without_restart() {
+    let root = tempfile::tempdir().expect("临时运行时根");
+    let daemon = GatewayKeyStore::open(root.path()).expect("打开存储");
+    let issued = second_handle(root.path()).create("轮换").expect("签发");
+    assert!(daemon.verify(&issued.plaintext).is_some(), "签发后应先命中");
+
+    second_handle(root.path()).revoke(&issued.id).expect("吊销");
+    assert_eq!(
+        daemon.verify(&issued.plaintext),
+        None,
+        "别进程吊销后不得再通过"
+    );
+}
+
+#[test]
+fn create_never_overwrites_keys_added_by_another_process() {
+    let root = tempfile::tempdir().expect("临时运行时根");
+    let daemon = GatewayKeyStore::open(root.path()).expect("打开存储");
+    let from_cli = second_handle(root.path()).create("CLI 签发").expect("签发");
+
+    // 守护进程此后自己再签发一把：落盘前必须先对齐，不能拿启动快照覆盖掉 CLI 那条。
+    let from_daemon = daemon.create("守护进程签发").expect("签发");
+
+    let ids: Vec<String> = second_handle(root.path())
+        .list()
+        .into_iter()
+        .map(|key| key.id)
+        .collect();
+    assert!(
+        ids.contains(&from_cli.id),
+        "CLI 签发的记录不能被覆盖：{ids:?}"
+    );
+    assert!(ids.contains(&from_daemon.id), "新记录必须落盘：{ids:?}");
+}

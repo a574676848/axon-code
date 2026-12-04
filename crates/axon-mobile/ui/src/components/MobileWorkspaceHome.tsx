@@ -2,10 +2,8 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import {
-  latencyText,
   loadConnectionState,
   retryProbe,
-  setSessionSecret,
   switchProfile,
   type ConnectionFact,
 } from '@axon/ui-core/connectionState';
@@ -15,19 +13,19 @@ import { useWorkspacesFeed } from '@axon/ui-core/useWorkspacesFeed';
 import { goalSessionSelection } from '@axon/ui-core/sessionOpening';
 import * as ipc from '@axon/ui-core/ipc';
 import { applyTheme, currentTheme } from '@axon/ui-core/theme';
-import type { SessionItem, ThemeId, WorkspaceItem } from '@axon/ui-core/types';
+import type { CronJob, SessionItem, ThemeId, WorkspaceItem } from '@axon/ui-core/types';
+import { AutomationPage } from '@axon/ui-core/components/AutomationPage';
 import { GoalsPage, type GoalSessionTarget } from '@axon/ui-core/components/goals/GoalsPage';
 import { MemoryPage } from '@axon/ui-core/components/MemoryPage';
 import { UsageStatistics } from '@axon/ui-core/components/usage/UsageStatistics';
-import { Button, IconButton, Input } from '@axon/ui-core/components/ui/controls';
-import { Banner, Chip, Panel, StateDot, Text } from '@axon/ui-core/components/ui/surfaces';
+import { Button, IconButton } from '@axon/ui-core/components/ui/controls';
+import { Banner, Text } from '@axon/ui-core/components/ui/surfaces';
 import {
   AlertCircleIcon,
-  GlobeIcon,
+  ClockIcon,
   IconPanelLeft,
-  KeyIcon,
   PlusIcon,
-  RefreshIcon,
+  SettingsIcon,
 } from '@axon/ui-core/icons';
 import {
   registerBackHandler,
@@ -38,10 +36,11 @@ import {
 import type { MobileWindowClass } from '../layout/windowClass';
 import { useViewportInsets } from '../layout/useViewportInsets';
 import { useMobileShortcuts } from '../layout/useMobileShortcuts';
-import { MobileBottomTabs } from './MobileBottomTabs';
 import { MobileHostSheet } from './MobileHostSheet';
 import { MobileConversationView, type MobileConversationMeta } from './MobileConversationView';
 import { MobileNavDrawer, type MobileNavSection } from './MobileNavDrawer';
+import { MobileOfflinePanel } from './MobileOfflinePanel';
+import { MobileSettingsView } from './MobileSettingsView';
 import { MobileTopBar } from './MobileTopBar';
 
 export interface MobileWorkspaceHomeProps {
@@ -71,9 +70,11 @@ interface LocalNoticePayload {
 }
 
 const SECTION_TITLE: Record<Exclude<MobileNavSection, 'chat'>, string> = {
+  automation: '自动化任务',
   goals: '目标看板',
   memory: '长期记忆',
   usage: '用量统计',
+  settings: '设置',
 };
 
 const selectionOf = (ws: WorkspaceItem, session: SessionItem): SessionSelection => ({
@@ -107,8 +108,9 @@ export const MobileWorkspaceHome: React.FC<MobileWorkspaceHomeProps> = ({
   const [section, setSection] = useState<MobileNavSection>('chat');
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [hostSheetOpen, setHostSheetOpen] = useState(false);
+  const [goalsOpen, setGoalsOpen] = useState(false);
   const [subagentsOpen, setSubagentsOpen] = useState(false);
-  const [railExpanded, setRailExpanded] = useState(windowClass === 'expanded');
+  const [railExpanded, setRailExpanded] = useState(false);
   const [selection, setSelection] = useState<SessionSelection | null>(null);
   const [pendingDeepLinkSession, setPendingDeepLinkSession] = useState<string | null>(null);
   const [incomingShareText, setIncomingShareText] = useState<string | null>(null);
@@ -116,12 +118,13 @@ export const MobileWorkspaceHome: React.FC<MobileWorkspaceHomeProps> = ({
   const [localNotice, setLocalNotice] = useState<LocalNoticePayload | null>(null);
   const [theme, setTheme] = useState<ThemeId>(() => currentTheme());
   const [notificationsEnabled, setNotificationsEnabled] = useState(true);
-  const [sessionSecretInput, setSessionSecretInput] = useState('');
   const [switchingId, setSwitchingId] = useState<string | null>(null);
   const [configRevision, setConfigRevision] = useState(0);
   const [chatMeta, setChatMeta] = useState<MobileConversationMeta>({
     modelLabel: '',
     working: false,
+    inSessionDetail: false,
+    goalCount: 0,
     subagentCount: 0,
   });
   const swipeStartRef = useRef<{ x: number; y: number } | null>(null);
@@ -129,10 +132,8 @@ export const MobileWorkspaceHome: React.FC<MobileWorkspaceHomeProps> = ({
   const snapshot = fact.snapshot;
   const health = snapshot?.health;
   const isConnected = snapshot !== null && health?.dot === 'done';
-  const needsSessionSecret =
-    health !== undefined && health.dot === 'warning' && health.label.includes('凭据');
 
-  const { keyboardInset, imeComposing } = useViewportInsets();
+  const { imeComposing } = useViewportInsets();
   const { workspaces, setWorkspaces, retry: retryWorkspaces } = useWorkspacesFeed({
     connected: () => isConnected,
     refreshOn: selection?.sessionId ?? snapshot?.activeId ?? '',
@@ -140,7 +141,6 @@ export const MobileWorkspaceHome: React.FC<MobileWorkspaceHomeProps> = ({
   });
 
   useEffect(() => {
-    setRailExpanded(windowClass === 'expanded');
     if (windowClass === 'expanded') setDrawerOpen(false);
   }, [windowClass]);
 
@@ -339,13 +339,6 @@ export const MobileWorkspaceHome: React.FC<MobileWorkspaceHomeProps> = ({
     }
   };
 
-  const handleSubmitSecret = async (): Promise<void> => {
-    if (snapshot?.activeId == null || sessionSecretInput.trim().length === 0) return;
-    await setSessionSecret(sessionSecretInput);
-    setSessionSecretInput('');
-    await retryProbe();
-  };
-
   const handleCreateDraft = useCallback(async () => {
     const targetWs = activeWorkspace ?? workspaces[0];
     if (targetWs === undefined) return;
@@ -380,6 +373,12 @@ export const MobileWorkspaceHome: React.FC<MobileWorkspaceHomeProps> = ({
         break;
       case 'section-usage':
         setSection('usage');
+        break;
+      case 'section-automation':
+        setSection('automation');
+        break;
+      case 'section-settings':
+        setSection('settings');
         break;
     }
   });
@@ -426,24 +425,13 @@ export const MobileWorkspaceHome: React.FC<MobileWorkspaceHomeProps> = ({
     onSelectSession: (ws: WorkspaceItem, session: SessionItem) =>
       setSelection(selectionOf(ws, session)),
     onWorkspacesUpdated: setWorkspaces,
-    theme,
-    onToggleTheme: () => void toggleTheme(),
-    notificationsEnabled,
-    onToggleNotifications: () => void toggleNotifications(),
   };
 
-  const latency = latencyText(snapshot?.latencyMs ?? null);
-  const compactTabsVisible = windowClass === 'compact' && keyboardInset === 0;
+  const connectionKey = `${snapshot?.activeId ?? ''}:${isConnected ? '1' : '0'}:${configRevision}`;
   const headerTitle =
     section === 'chat'
       ? (selection?.title ?? activeWorkspace?.name ?? '新对话')
       : SECTION_TITLE[section];
-  const headerSubtitle =
-    section === 'chat' && isConnected && chatMeta.modelLabel.length > 0
-      ? `${snapshot?.activeLabel ?? 'Axon'} · ${chatMeta.modelLabel}`
-      : latency !== null
-        ? `${snapshot?.activeLabel ?? '未连接'} · ${latency}`
-        : `${snapshot?.activeLabel ?? '未连接'} · ${health?.label ?? '尚未探测'}`;
   const headerDot =
     fact.busy || (section === 'chat' && chatMeta.working) ? 'ongoing' : (health?.dot ?? 'idle');
 
@@ -484,6 +472,20 @@ export const MobileWorkspaceHome: React.FC<MobileWorkspaceHomeProps> = ({
           >
             <PlusIcon size={18} />
           </IconButton>
+          <IconButton
+            label="自动化任务"
+            className="min-w-[44px] min-h-[44px] mobile-pressable"
+            onClick={() => setSection('automation')}
+          >
+            <ClockIcon size={18} />
+          </IconButton>
+          <IconButton
+            label="设置"
+            className="min-w-[44px] min-h-[44px] mobile-pressable mt-auto"
+            onClick={() => setSection('settings')}
+          >
+            <SettingsIcon size={18} />
+          </IconButton>
         </aside>
       )}
 
@@ -497,13 +499,15 @@ export const MobileWorkspaceHome: React.FC<MobileWorkspaceHomeProps> = ({
             else setDrawerOpen(true);
           }}
           title={headerTitle}
-          subtitle={headerSubtitle}
           statusDot={headerDot}
           onOpenHostSheet={() => setHostSheetOpen(true)}
           showChatActions={section === 'chat' && isConnected}
+          inSessionDetail={chatMeta.inSessionDetail}
+          goalCount={chatMeta.goalCount}
           subagentCount={chatMeta.subagentCount}
           refreshBusy={fact.busy}
           onCreateDraft={() => void handleCreateDraft()}
+          onOpenGoals={() => setGoalsOpen(true)}
           onOpenSubagents={() => setSubagentsOpen(true)}
           onRefresh={() => {
             void retryProbe();
@@ -547,74 +551,20 @@ export const MobileWorkspaceHome: React.FC<MobileWorkspaceHomeProps> = ({
           </div>
         )}
 
-        {!isConnected && snapshot !== null && health !== undefined && (
-          <div className="flex-1 min-h-0 overflow-y-auto px-3.5 py-4">
-            <Panel clip className="mx-auto max-w-xl p-4 space-y-3">
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-2 min-w-0">
-                  <StateDot state={fact.busy ? 'ongoing' : health.dot} />
-                  <Text size="sm" strong>
-                    {health.label}
-                  </Text>
-                </div>
-                <Chip>{snapshot.mode}</Chip>
-              </div>
-              <Text tone="secondary" size="xs" className="block">
-                {health.detail}
-              </Text>
-              {needsSessionSecret && (
-                <div className="space-y-2 pt-1">
-                  <Input
-                    type="password"
-                    icon={<KeyIcon size={14} />}
-                    value={sessionSecretInput}
-                    onChange={(event) => setSessionSecretInput(event.target.value)}
-                    placeholder="重新输入本次会话有效密钥"
-                    className="min-h-[48px]"
-                  />
-                  <Button
-                    variant="primary"
-                    size="md"
-                    className="min-h-[48px] w-full mobile-pressable"
-                    disabled={sessionSecretInput.trim().length === 0}
-                    onClick={() => void handleSubmitSecret()}
-                  >
-                    写入会话密钥并重连
-                  </Button>
-                </div>
-              )}
-              <div className="flex flex-wrap gap-2">
-                <Button
-                  variant="outline"
-                  size="md"
-                  className="min-h-[48px] flex-1 mobile-pressable"
-                  disabled={fact.busy}
-                  onClick={() => void retryProbe()}
-                >
-                  <RefreshIcon size={14} />
-                  重新探测
-                </Button>
-                <Button
-                  variant="primary"
-                  size="md"
-                  className="min-h-[48px] flex-1 mobile-pressable"
-                  onClick={onOpenConnect}
-                >
-                  <GlobeIcon size={14} />
-                  配置或更换主机
-                </Button>
-              </div>
-            </Panel>
-          </div>
+        {!isConnected && section !== 'settings' && snapshot !== null && health !== undefined && (
+          <MobileOfflinePanel snapshot={snapshot} busy={fact.busy} onOpenConnect={onOpenConnect} />
         )}
 
-        {isConnected && (
+        {(isConnected || section === 'settings') && (
           <div className="flex-1 min-h-0 flex flex-col">
-            {section === 'chat' && (
+            {isConnected && section === 'chat' && (
               <MobileConversationView
                 selection={selection}
                 workspace={activeWorkspace}
+                connectionKey={connectionKey}
                 configRevision={configRevision}
+                goalsOpen={goalsOpen}
+                onCloseGoals={() => setGoalsOpen(false)}
                 subagentsOpen={subagentsOpen}
                 onCloseSubagents={() => setSubagentsOpen(false)}
                 onMetaChange={setChatMeta}
@@ -628,8 +578,26 @@ export const MobileWorkspaceHome: React.FC<MobileWorkspaceHomeProps> = ({
                 }}
               />
             )}
-            {section === 'goals' && (
-              <div className="mobile-board-host flex-1 min-h-0 overflow-y-auto">
+            {isConnected && section === 'automation' && (
+              <div className="mobile-board-host flex-1 min-h-0 flex flex-col">
+                <AutomationPage
+                  onOpenSession={(job: CronJob) => {
+                    if (!job.workspaceId || !job.sessionId) return;
+                    setSelection({
+                      workspaceId: job.workspaceId,
+                      workspacePath: job.workspacePath ?? '',
+                      sessionId: job.sessionId,
+                      destination: job.destination ?? '',
+                      title: job.name,
+                      channel: 'cron',
+                    });
+                    setSection('chat');
+                  }}
+                />
+              </div>
+            )}
+            {isConnected && section === 'goals' && (
+              <div className="mobile-board-host flex-1 min-h-0 flex flex-col">
                 <GoalsPage
                   onOpenSession={(target: GoalSessionTarget) => {
                     setSelection(goalSessionSelection(target, selection));
@@ -638,21 +606,29 @@ export const MobileWorkspaceHome: React.FC<MobileWorkspaceHomeProps> = ({
                 />
               </div>
             )}
-            {section === 'memory' && (
-              <div className="mobile-board-host flex-1 min-h-0 overflow-y-auto">
+            {isConnected && section === 'memory' && (
+              <div className="mobile-board-host flex-1 min-h-0 flex flex-col">
                 <MemoryPage connected={isConnected} />
               </div>
             )}
-            {section === 'usage' && (
-              <div className="mobile-board-host flex-1 min-h-0 overflow-y-auto">
+            {isConnected && section === 'usage' && (
+              <div className="flex-1 min-h-0 overflow-y-auto px-3.5 py-3">
                 <UsageStatistics />
               </div>
             )}
+            {section === 'settings' && (
+              <MobileSettingsView
+                onConfigChanged={() => setConfigRevision((value) => value + 1)}
+                snapshot={snapshot}
+                onOpenHostSheet={() => setHostSheetOpen(true)}
+                onOpenConnect={onOpenConnect}
+                theme={theme}
+                onToggleTheme={() => void toggleTheme()}
+                notificationsEnabled={notificationsEnabled}
+                onToggleNotifications={() => void toggleNotifications()}
+              />
+            )}
           </div>
-        )}
-
-        {compactTabsVisible && (
-          <MobileBottomTabs section={section} onSelectSection={setSection} />
         )}
       </main>
 
@@ -669,6 +645,10 @@ export const MobileWorkspaceHome: React.FC<MobileWorkspaceHomeProps> = ({
             aria-hidden="true"
           />
           <aside
+            style={{
+              paddingTop: 'var(--safe-top)',
+              paddingBottom: 'var(--safe-bottom)',
+            }}
             className={`mobile-drawer-panel relative z-10 w-[290px] max-w-[85vw] h-full bg-sidebar shadow-panel ${
               drawerOpen ? 'translate-x-0' : '-translate-x-full'
             }`}

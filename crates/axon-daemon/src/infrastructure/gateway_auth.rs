@@ -6,6 +6,9 @@
 //!   可访问全部业务路由与管理面；
 //! - 由超管签发的 Key：身份是 [`GatewayIdentity::Key`]，可访问全部业务路由，管理面一律 403。
 //!
+//! 两条通道彼此独立：只配了 Key 存储时鉴权器照样成立（超管身份因而不可获得），不能因为
+//! 没配全局 token 就把普通 Key 一起关死，那会把「换一种凭据」误判成「一律 401」。
+//!
 //! 判定结果必须是身份而不是布尔值：路由层据此分级（`/api/v1/keys` 只接受超管）。多 Key
 //! 存储在内存里，`create`/`revoke` 之后下一次鉴权立即按新状态判定，不要求重启 daemon。
 
@@ -118,6 +121,23 @@ impl GatewayAuth {
         Ok(Self {
             token: token.into(),
             keys: None,
+        })
+    }
+
+    /// 从「可选全局 token + 可选多 Key 存储」构造鉴权器。
+    ///
+    /// 两档凭据各自独立启用：两者都没有时返回 `None`（网关没有可接受的凭据，调用方按
+    /// 不开鉴权处理）；只给了 Key 存储时仍然构造，超管身份不可获得，普通 Key 通道可用。
+    #[must_use]
+    pub fn from_sources(token: Option<&str>, keys: Option<Arc<GatewayKeyStore>>) -> Option<Self> {
+        let token = token.map(str::trim).filter(|value| !value.is_empty());
+        if token.is_none() && keys.is_none() {
+            return None;
+        }
+        Some(Self {
+            // 空 token 永远匹配不上：`identify_bearer` 对空凭据直接返回 `None`。
+            token: token.unwrap_or_default().into(),
+            keys,
         })
     }
 
@@ -285,6 +305,45 @@ mod tests {
         assert_eq!(
             query_token("/gateway/v1/events/jira/raw?api_token=a&api_token=b"),
             Some("a")
+        );
+    }
+
+    #[test]
+    fn from_sources_enables_each_credential_channel_independently() {
+        assert!(
+            GatewayAuth::from_sources(None, None).is_none(),
+            "两档都没有时不应构造鉴权器"
+        );
+
+        // 只有 Key 存储：鉴权器照样成立，但超管身份不可获得。
+        let root = tempfile::tempdir().expect("临时运行时根");
+        let store = GatewayKeyStore::open(root.path()).expect("打开存储");
+        let issued = store.create("仅 Key").expect("签发");
+        let keys_only =
+            GatewayAuth::from_sources(None, Some(Arc::clone(&store))).expect("仅 Key 可用");
+        assert_eq!(
+            keys_only.identify_bearer(&issued.plaintext),
+            Some(GatewayIdentity::Key {
+                id: issued.id.clone(),
+                label: issued.label.clone(),
+            })
+        );
+        assert_eq!(keys_only.identify_bearer(""), None);
+        assert_eq!(keys_only.identify_request(Some("Bearer   "), None), None);
+        assert!(!keys_only.authorize_bearer("随便一串"));
+
+        // 两档同时存在：超管身份只来自全局 token。
+        let both = GatewayAuth::from_sources(Some("secret-token"), Some(store)).expect("两档");
+        assert_eq!(
+            both.identify_bearer("secret-token"),
+            Some(GatewayIdentity::SuperAdmin)
+        );
+        assert_eq!(
+            both.identify_bearer(&issued.plaintext),
+            Some(GatewayIdentity::Key {
+                id: issued.id,
+                label: issued.label,
+            })
         );
     }
 }

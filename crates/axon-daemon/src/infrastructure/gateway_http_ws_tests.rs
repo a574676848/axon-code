@@ -7,7 +7,7 @@ use super::test_support::{
     RecordingIngress, ScriptedEgress, TEST_AUTH_TOKEN, TEST_CONNECTION_LIMIT, post,
 };
 use super::*;
-use crate::infrastructure::gateway_auth::GatewayAuth;
+use crate::infrastructure::gateway_auth::{GatewayAuth, GatewayKeyStore};
 use crate::infrastructure::gateway_kernel::{GatewayEvent, GatewayKernel};
 use futures_util::{SinkExt, StreamExt};
 use std::io::{Read as _, Write as _};
@@ -201,6 +201,67 @@ fn single_port_http_router_serves_events_ws_and_voice_coexistently() {
         assert_eq!(ready["type"], "ready");
         let _ = voice_ws.close(None).await;
     });
+
+    adapter.stop();
+}
+
+#[test]
+fn ws_handshake_accepts_key_issued_by_another_process() {
+    let rt = runtime();
+    let root = axon_test_support::test_temp_path("gateway-ws-foreign-key");
+    // 守护进程侧：启动时打开存储，此刻库里还没有任何 Key。
+    let daemon_store = GatewayKeyStore::open(&root).expect("打开 Key 存储");
+    let kernel = GatewayKernel::new_with_auth(
+        RecordingIngress::idle(),
+        ScriptedEgress::new(),
+        TEST_CONNECTION_LIMIT,
+        Some(Arc::new(
+            GatewayAuth::from_token(TEST_AUTH_TOKEN)
+                .expect("测试 token")
+                .with_key_store(Arc::clone(&daemon_store)),
+        )),
+    );
+    kernel.start().expect("启动内核");
+    let adapter = HttpGatewayAdapter::new(
+        "127.0.0.1:0",
+        Arc::new(EventProviderRegistry::new(root.join("events"))),
+    );
+    adapter
+        .start(kernel.context().expect("运行态上下文"))
+        .expect("启动单端口 HTTP Gateway");
+    let address = adapter.local_addr().expect("监听地址");
+
+    // CLI 侧：另一个句柄签发；守护进程不重启，也不重新构造鉴权器。
+    let issued = GatewayKeyStore::open(&root)
+        .expect("第二份存储句柄")
+        .create("手机直连")
+        .expect("签发");
+
+    // 1. 错误凭据仍然 401。
+    let err = rt
+        .block_on(connect_ws(address, "/gateway/v1/ws", Some("错误的凭据")))
+        .expect_err("错误凭据不得建立 WS 连接");
+    assert!(err.contains("401"), "错误凭据必须 401：{err}");
+
+    // 2. 别进程签发的普通 Key 必须能完成 `/gateway/v1/ws` 握手并收到响应。
+    rt.block_on(async {
+        let mut ws = connect_ws(address, "/gateway/v1/ws", Some(&issued.plaintext))
+            .await
+            .expect("普通 Key 应能完成 WS 握手");
+        ws.send(Message::Text(r#"{"type":"ping"}"#.into()))
+            .await
+            .expect("发送 ping");
+        let pong = recv_json(&mut ws).await;
+        assert_eq!(pong["type"], "pong");
+        let _ = ws.close(None).await;
+    });
+
+    // 3. 同一把 Key 打管理面仍是 403：普通 Key 只拿到业务面。
+    assert_eq!(
+        plain_get_status(address, "/api/v1/keys", Some(&issued.plaintext)),
+        403,
+        "普通 Key 访问管理面必须 403"
+    );
 
     adapter.stop();
 }

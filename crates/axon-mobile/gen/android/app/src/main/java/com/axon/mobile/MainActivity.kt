@@ -18,6 +18,8 @@ import androidx.activity.OnBackPressedCallback
 import androidx.activity.enableEdgeToEdge
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 
 class MainActivity : TauriActivity() {
   private var mainWebView: WebView? = null
@@ -30,6 +32,15 @@ class MainActivity : TauriActivity() {
   override fun onCreate(savedInstanceState: Bundle?) {
     enableEdgeToEdge()
     super.onCreate(savedInstanceState)
+    findViewById<View>(android.R.id.content)?.let { root ->
+      ViewCompat.setOnApplyWindowInsetsListener(root) { view, insets ->
+        val bars = insets.getInsets(
+          WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout(),
+        )
+        view.setPadding(bars.left, bars.top, bars.right, bars.bottom)
+        insets
+      }
+    }
     AxonDeepLinkBridge.record(intent?.dataString)
     AxonShareBridge.record(this, intent)
 

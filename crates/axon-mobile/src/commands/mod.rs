@@ -1,5 +1,7 @@
 //! Axon 移动端 IPC 命令模块。
 
+/// 自动化任务（Cron）网关转发命令。
+pub mod automation;
 /// 连接档案、探活、二维码配对与移动端运行态信息命令。
 pub mod connection;
 /// 会话提交、流式订阅、历史翻页与交互式问答命令。
@@ -10,6 +12,8 @@ pub mod gateway_extra;
 pub mod preferences;
 /// 目标看板、记忆与用量统计只读命令。
 pub mod readonly;
+/// 对齐桌面端设置的网关配置、模型、语音与文档命令。
+pub mod settings;
 /// 移动端连续语音双脑对话命令。
 pub mod voice;
 /// 工作区与会话目录命令。

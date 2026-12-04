@@ -539,8 +539,21 @@ mod install_root_tests {
 mod probe_hysteresis_tests {
     use super::{GatewayHealthDto, UNAVAILABLE_CONFIRM_ROUNDS, record_probe};
 
+    /// 迟滞状态是进程级单槽（`HYSTERESIS`），同模块用例必须串行访问。
+    ///
+    /// 默认并行执行时，另一个用例切到别的档案会把本用例的档案判成「切换」而清零计数，
+    /// 断言就会随机失败：单跑与串行都通过，说明是实现之外的调用顺序问题。
+    static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    fn serial() -> std::sync::MutexGuard<'static, ()> {
+        SERIAL
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
     #[test]
     fn single_failed_round_stays_available_but_cold_start_does_not() {
+        let _serial = serial();
         // 冷启动从未连通过：服务确实没起来，界面不该空等一轮。
         let (available, failures) = record_probe(false, Some("local"));
         assert!(!available, "冷启动首轮失败必须立刻判为不可用");
@@ -568,6 +581,7 @@ mod probe_hysteresis_tests {
 
     #[test]
     fn switching_profile_resets_the_hysteresis() {
+        let _serial = serial();
         // 档案 A 连通后掉线一轮，界面仍显示可用。
         assert_eq!(record_probe(true, Some("a")), (true, 0));
         let (available, failures) = record_probe(false, Some("a"));
@@ -589,6 +603,7 @@ mod probe_hysteresis_tests {
     /// 前端会静默拿到 undefined 并永远停在已连接形态，因此把这条线钉在回执形状上。
     #[test]
     fn health_dto_serializes_the_keys_the_workbench_gates_on() {
+        let _serial = serial();
         let dto = GatewayHealthDto {
             connected: false,
             available: true,

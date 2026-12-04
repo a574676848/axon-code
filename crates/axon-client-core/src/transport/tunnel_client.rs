@@ -326,6 +326,16 @@ impl GatewayTransport for TunnelTransport {
         self.blocking_http("POST", url, token, Some(body), timeout)
     }
 
+    fn put_json(
+        &self,
+        url: &str,
+        token: Option<&str>,
+        body: &str,
+        timeout: Duration,
+    ) -> Result<(u16, String), TransportError> {
+        self.blocking_http("PUT", url, token, Some(body), timeout)
+    }
+
     fn patch_json(
         &self,
         url: &str,

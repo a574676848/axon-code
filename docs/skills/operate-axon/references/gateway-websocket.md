@@ -21,7 +21,7 @@ ws://<remote.gateway.http_bind>/gateway/v1/ws
 | 鉴权通过 | `101` 升级成功，服务端不发送任何欢迎帧，直接等待客户端帧 |
 
 - WS 面**只接受握手头**携带 token；HTTP 面的 `?api_token=` 查询串通道在这里不适用。
-- token 名与取值来源与 HTTP 面一致：固定读取环境变量 `AXON_GATEWAY_API_TOKEN` 或配置相邻 env 文件中的同名键。
+- 凭据取值与 HTTP 面一致：超管 token（`AXON_GATEWAY_API_TOKEN`）或任意一把普通 Key，都以 `Authorization: Bearer` 放在握手头里；普通 Key 在 WS 面上与 HTTP 业务面同权限，不能调管理面。
 - 并发连接数达到 Gateway 上限（默认 256）时，握手仍会升级成功，随后立即回 `{"type":"error","error":"gateway_busy"}` 并关闭连接。
 
 ## 报文上限

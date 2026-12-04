@@ -65,8 +65,17 @@ body {
   transform: scale(0.985);
 }
 
-/* 复用桌面看板页时隐藏重复顶栏，让全应用共用唯一原生顶部应用栏。 */
-.mobile-board-host > main > header {
+/* 复用桌面看板页时折叠无操作按钮的重复顶栏，并隐藏重复标题，同时保留页内操作按钮。 */
+.mobile-board-host > main > header:has(> div > :only-child) {
+  display: none;
+}
+
+.mobile-board-host > main > header > div {
+  padding-left: 14px;
+  padding-right: 14px;
+}
+
+.mobile-board-host > main > header > div > :first-child:not(:only-child) {
   display: none;
 }
 
