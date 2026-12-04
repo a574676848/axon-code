@@ -7,9 +7,9 @@ use std::time::Instant;
 use axon_session::Thread;
 use axon_session::{
     AppendTurnCommand, AppendTurnItemsCommand, CompactThreadCommand, FailTurnCommand,
-    InterruptTurnCommand, JsonlThreadEventStore, ReopenTurnCommand, RepairOpenTurnsCommand,
-    StartEmptyThreadCommand, StartThreadCommand, StartTurnCommand, ThreadCompaction, ThreadDetail,
-    ThreadService, ThreadSettings, ThreadSource, Turn, TurnRepairOutcome, TurnStatus,
+    InterruptTurnCommand, JsonlThreadEventStore, RepairOpenTurnsCommand, StartEmptyThreadCommand,
+    StartThreadCommand, StartTurnCommand, ThreadCompaction, ThreadDetail, ThreadService,
+    ThreadSettings, ThreadSource, Turn, TurnRepairOutcome, TurnStatus,
 };
 
 use super::{
@@ -308,20 +308,11 @@ pub(super) fn mirror_session_started(
 
     let activation = service.read_thread_activation(&root, &record.thread_id)?;
     if activation.exists {
-        // 崩溃重启续跑：同一交互的 turn 已存在就复用（启动收敛可能已把它收口，active 为空）。
+        // 崩溃重启续跑：同一 turn 已存在就复用，并先把它改回 Active（否则完成写不进终态）。
         let reused = activation.active_turn_id.as_deref() == Some(turn_id.as_str())
             || activation.last_turn_id.as_deref() == Some(turn_id.as_str());
         if reused {
-            // 收口过的轮次要先改回 Active，续跑完成时才能覆盖旧终态，
-            // 否则界面上永远显示「已中断」，与实际执行结果不符。
-            service.reopen_turn(
-                &root,
-                ReopenTurnCommand {
-                    thread_id: record.thread_id.clone(),
-                    turn_id: turn_id.clone(),
-                    recorded_at_ms: record.created_at_ms,
-                },
-            )?;
+            service.reopen_turn(&root, &record.thread_id, &turn_id, record.created_at_ms)?;
             return Ok(());
         }
         // 崩溃恢复：上一进程若在 turn 中途被强杀，Thread 会遗留永不收口的 active turn。

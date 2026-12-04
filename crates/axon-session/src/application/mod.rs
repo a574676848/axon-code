@@ -34,9 +34,8 @@ pub use thread_maintenance::AnnotateChildOriginCommand;
 pub use thread_repair::{RepairOpenTurnsCommand, TurnRepairOutcome};
 pub use thread_service::{
     AppendTurnCommand, AppendTurnItemsCommand, CompactThreadCommand, FailTurnCommand,
-    ForkThreadCommand, InterruptTurnCommand, NameThreadCommand, ReopenTurnCommand,
-    ResumeThreadCommand, StartEmptyThreadCommand, StartThreadCommand, StartTurnCommand,
-    ThreadService,
+    ForkThreadCommand, InterruptTurnCommand, NameThreadCommand, ResumeThreadCommand,
+    StartEmptyThreadCommand, StartThreadCommand, StartTurnCommand, ThreadService,
 };
 pub use workspace_resolver::{
     WorkspaceGitSnapshot, WorkspaceIdentity, WorkspaceResolver, WorkspaceResolverError,

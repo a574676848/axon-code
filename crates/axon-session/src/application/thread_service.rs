@@ -338,16 +338,18 @@ where
 
     /// 重新打开一个已收口轮次：把 `Interrupted` / `Failed` 改回 `Active`。
     ///
-    /// 崩溃续跑会在同一个 turn 上继续执行，完成时必须能覆盖旧终态，
+    /// 崩溃续跑在同一个 turn 上继续执行，完成时必须能覆盖旧终态，
     /// 否则界面上永远显示「已中断」，与实际执行结果不符。
-    pub fn reopen_turn(&self, root: &Path, command: ReopenTurnCommand) -> Result<(), String> {
-        let mut detail = self.read_thread(root, &command.thread_id)?;
-        let Some(turn) = detail
-            .turns
-            .iter_mut()
-            .find(|turn| turn.turn_id == command.turn_id)
-        else {
-            return Err(format!("轮次不存在：{}", command.turn_id));
+    pub fn reopen_turn(
+        &self,
+        root: &Path,
+        thread_id: &ThreadId,
+        turn_id: &str,
+        recorded_at_ms: u64,
+    ) -> Result<(), String> {
+        let mut detail = self.read_thread(root, thread_id)?;
+        let Some(turn) = detail.turns.iter_mut().find(|turn| turn.turn_id == turn_id) else {
+            return Err(format!("轮次不存在：{turn_id}"));
         };
         if turn.status == crate::domain::TurnStatus::Active {
             return Ok(());
@@ -358,8 +360,8 @@ where
         let turn = turn.clone();
         self.append_simple(
             root,
-            &command.thread_id,
-            command.recorded_at_ms,
+            thread_id,
+            recorded_at_ms,
             ThreadEvent::TurnStarted { turn },
         )
     }
@@ -658,15 +660,6 @@ pub struct FailTurnCommand {
 /// Turn 中断命令。
 #[derive(Debug, Clone)]
 pub struct InterruptTurnCommand {
-    /// Thread ID。
-    pub thread_id: ThreadId,
-    /// Turn ID。
-    pub turn_id: String,
-    /// 记录时间。
-    pub recorded_at_ms: u64,
-}
-/// 重新打开一个已收口轮次的命令（崩溃续跑用）。
-pub struct ReopenTurnCommand {
     /// Thread ID。
     pub thread_id: ThreadId,
     /// Turn ID。
