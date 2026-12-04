@@ -1,5 +1,6 @@
 //! 普通 coding `RunRequest` 的唯一最终装配入口。
 
+use uuid::Uuid;
 use std::{
     collections::HashMap,
     path::PathBuf,
@@ -15,7 +16,6 @@ use axon_client_identity::ClientChannel;
 use axon_config::{ChannelBalancerConfig, ModelConfig, ProviderConfig};
 use axon_domain::{ModelProfileId, PermissionSnapshotId};
 use axon_session_runtime::TurnPerformanceRecorder;
-use uuid::Uuid;
 
 use super::{
     RunCancelToken, RunRequest, RunStartupSnapshot,
@@ -68,8 +68,21 @@ pub(super) fn assemble_run_request(input: RunRequestAssemblyInput) -> RunRequest
         config_path: input.config_path,
         session_id: input.session_id,
         run_session_id: input.run_session_id,
-        interaction_id: input.interaction_id,
-        invocation_id: Uuid::new_v4().to_string(),
+        interaction_id: input.interaction_id.clone(),
+        // 调用标识由交互标识派生，而不是每次装配都新取随机值。
+        //
+        // 它决定了 `assistant_part_id` 与 `{thread}-turn-{part}` 的 turn_id：如果每次
+        // 装配都换一个随机 id，daemon 重启后重投同一交互就会新建一个 turn，并把同一条
+        // 用户消息再写一遍（现场：同一 user_sha256 出现两个 turn）。派生之后重投命中
+        // 同一个 turn_id，`mirror_session_started` 的幂等判定直接返回，不再重复注入。
+        //
+        // 子代理执行不是入站事实，`interaction_id` 为空串：继续用随机值，否则所有子代理
+        // 会共用同一个调用标识。
+        invocation_id: if input.interaction_id.is_empty() {
+            Uuid::new_v4().to_string()
+        } else {
+            input.interaction_id.clone()
+        },
         resumed_from: input.resumed_from,
         parent_session_id: input.parent_session_id,
         parent_thread_id: input.parent_thread_id,
