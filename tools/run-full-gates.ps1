@@ -196,7 +196,8 @@ Invoke-Gate 'verify_ui_contract' {
 }
 
 # 11b) Provider 调用契约门禁：等待有界、溢出不重试、超时可归因、静态契约
-Invoke-Gate 'verify-provider-contract.ps1' { & pwsh -NoProfile -File ./tools/verify-provider-contract.ps1 }
+Invoke-Gate 'verify-provider-contract.ps1' { & pwsh -NoProfile -File ./tools/verify-provider-contract.ps1 }# 11c) 多会话并发性能门禁：会话清单延迟与重启后延迟回退（重启恢复时长在审计环节单独测）
+Invoke-Gate 'verify-multisession-perf.ps1' { & pwsh -NoProfile -File ./tools/verify-multisession-perf.ps1 -SkipRestart }
 
 # 12) 性能契约门禁：它自己会 cargo test 跑基准，必须隔离
 Invoke-Gate 'verify_performance.py --allow-incomplete' {
