@@ -195,6 +195,9 @@ Invoke-Gate 'verify_ui_contract' {
     else { Write-Host '未找到 UI 契约门禁实现'; $global:LASTEXITCODE = 1 }
 }
 
+# 11b) Provider 调用契约门禁：等待有界、溢出不重试、超时可归因、静态契约
+Invoke-Gate 'verify-provider-contract.ps1' { & pwsh -NoProfile -File ./tools/verify-provider-contract.ps1 }
+
 # 12) 性能契约门禁：它自己会 cargo test 跑基准，必须隔离
 Invoke-Gate 'verify_performance.py --allow-incomplete' {
     Invoke-Isolated {
