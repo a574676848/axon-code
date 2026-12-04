@@ -1,12 +1,12 @@
 //! 普通 coding `RunRequest` 的唯一最终装配入口。
 
-use uuid::Uuid;
 use std::{
     collections::HashMap,
     path::PathBuf,
     sync::{Arc, Mutex, RwLock},
     time::Duration,
 };
+use uuid::Uuid;
 
 use axon_agent_runtime::{
     AgentControlRuntime, AgentGraphStore, AgentPath, ProviderStructuredOutputContract,
@@ -78,11 +78,7 @@ pub(super) fn assemble_run_request(input: RunRequestAssemblyInput) -> RunRequest
         //
         // 子代理执行不是入站事实，`interaction_id` 为空串：继续用随机值，否则所有子代理
         // 会共用同一个调用标识。
-        invocation_id: if input.interaction_id.is_empty() {
-            Uuid::new_v4().to_string()
-        } else {
-            input.interaction_id.clone()
-        },
+        invocation_id: invocation_id_for(&input.interaction_id),
         resumed_from: input.resumed_from,
         parent_session_id: input.parent_session_id,
         parent_thread_id: input.parent_thread_id,
@@ -120,5 +116,44 @@ pub(super) fn assemble_run_request(input: RunRequestAssemblyInput) -> RunRequest
         user_question_port: None,
         auto_compaction_threshold: input.auto_compaction_threshold,
         performance: input.performance,
+    }
+}
+
+/// 调用标识：有交互时按交互派生，保证重投同一交互得到同一 turn。
+fn invocation_id_for(interaction_id: &str) -> String {
+    if interaction_id.is_empty() {
+        // 子代理不是入站事实：没有交互可派生，必须保持唯一。
+        return Uuid::new_v4().to_string();
+    }
+    interaction_id.to_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::invocation_id_for;
+
+    #[test]
+    fn invocation_id_is_stable_for_the_same_interaction() {
+        let first = invocation_id_for("interaction-abc");
+        let second = invocation_id_for("interaction-abc");
+        assert_eq!(first, second, "同一交互重复装配必须得到同一调用标识");
+        assert_eq!(first, "interaction-abc");
+    }
+
+    #[test]
+    fn invocation_id_differs_between_interactions() {
+        assert_ne!(
+            invocation_id_for("interaction-a"),
+            invocation_id_for("interaction-b")
+        );
+    }
+
+    #[test]
+    fn agentless_runs_still_get_unique_invocation_ids() {
+        // 子代理没有交互：必须每次不同，否则所有子代理会共用同一个 turn 标识。
+        let first = invocation_id_for("");
+        let second = invocation_id_for("");
+        assert!(!first.is_empty());
+        assert_ne!(first, second);
     }
 }
