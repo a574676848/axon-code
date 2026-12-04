@@ -177,34 +177,53 @@ impl ToolRegistry {
         let tool = self.find(namespace, name)?.clone();
         let byte_len = output.text.len();
         let sha256 = sha256_hex(output.text.as_bytes());
-        let truncated = tool.output_policy == ToolOutputPolicy::RefOnOverflow
+        let budget =
+            crate::content_archive::tool_result_inline_budget::ToolResultInlineBudget::ingest();
+        let byte_overflow = tool.output_policy == ToolOutputPolicy::RefOnOverflow
             && max_inline_bytes.is_some_and(|limit| byte_len > limit);
-        let summary = if truncated {
-            utf8_prefix(&output.text, max_inline_bytes.unwrap_or_default()).to_owned()
-        } else {
-            output.text.clone()
-        };
-        let output_ref =
-            if truncated {
-                let archive_root = archive_root.ok_or_else(|| {
-                    AxonError::tool_execution_failed("RefOnOverflow 缺少持久化 archive root")
-                })?;
-                let archived = crate::ContentArchiveRuntime::default()
-                    .archive_text_with_preview(
-                        archive_root,
-                        crate::CONTENT_ARCHIVE_RESULT_STREAM,
-                        &output.text,
-                        &crate::tool_output_source_trace(namespace, name),
-                        &summary,
-                        true,
-                    )
-                    .map_err(|_| AxonError::tool_execution_failed("工具输出归档失败"))?;
+        let inline_overflow = budget.exceeds(&output.text);
+        let mut summary = output.text.clone();
+        let mut output_ref = None;
+        if byte_overflow {
+            // 旧口径优先：RefOnOverflow 的字节预算更严格时按字节前缀裁剪，
+            // 且必须能落归档。前缀本身也受 inline 字符上界约束。
+            let archive_root = archive_root.ok_or_else(|| {
+                AxonError::tool_execution_failed("RefOnOverflow 缺少持久化 archive root")
+            })?;
+            let limit = max_inline_bytes.unwrap_or_default().min(
+                crate::content_archive::tool_result_inline_budget::TOOL_RESULT_MAX_INLINE_CHARS,
+            );
+            summary = utf8_prefix(&output.text, limit).to_owned();
+            let archived = crate::ContentArchiveRuntime::default()
+                .archive_text_with_preview(
+                    archive_root,
+                    crate::CONTENT_ARCHIVE_RESULT_STREAM,
+                    &output.text,
+                    &crate::tool_output_source_trace(namespace, name),
+                    &summary,
+                    true,
+                )
+                .map_err(|_| AxonError::tool_execution_failed("工具输出归档失败"))?;
+            output_ref =
                 Some(archived.output_ref.ok_or_else(|| {
                     AxonError::tool_execution_failed("工具输出归档未生成 OutputRef")
-                })?)
-            } else {
-                None
-            };
+                })?);
+        } else if inline_overflow {
+            // 入账即裁剪：单条工具结果的 inline 上界与会话年龄无关。全文落归档，
+            // 上下文只留头尾与归档定位；没有归档根时仍裁剪，但不给不存在的定位。
+            let cut =
+                crate::content_archive::tool_result_inline_budget::clip_tool_output_for_ingest(
+                    archive_root,
+                    crate::CONTENT_ARCHIVE_RESULT_STREAM,
+                    &crate::tool_output_source_trace(namespace, name),
+                    &output.text,
+                )
+                .map_err(|_| AxonError::tool_execution_failed("工具输出归档失败"))?;
+            if let Some(cut) = cut {
+                summary = cut.summary;
+                output_ref = cut.output_ref;
+            }
+        }
 
         Ok(ToolResult {
             title: qualified_tool_name(&tool),
@@ -212,7 +231,7 @@ impl ToolRegistry {
             inline_output: output_ref.is_none().then_some(summary),
             output_ref,
             metadata: ToolResultMetadata {
-                truncated,
+                truncated: byte_overflow || inline_overflow,
                 byte_len,
                 sha256,
             },

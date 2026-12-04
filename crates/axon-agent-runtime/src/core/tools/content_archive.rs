@@ -13,6 +13,9 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
+#[path = "tool_result_inline_budget.rs"]
+pub(crate) mod tool_result_inline_budget;
+
 /// 默认预览最大字符数。
 pub const CONTENT_ARCHIVE_DEFAULT_PREVIEW_CHARS: usize = 16_384;
 /// 默认内容归档目录名。

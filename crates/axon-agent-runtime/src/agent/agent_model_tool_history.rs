@@ -10,6 +10,7 @@ use crate::{
     agent_model_message::{
         AgentModelHistorySnapshot, TOOL_RESULT_SOURCE_REF_PREFIX, tool_result_source_ref,
     },
+    content_archive::tool_result_inline_budget as inline_budget,
 };
 
 const ABORTED_TOOL_OUTPUT: &str = "aborted";
@@ -19,6 +20,8 @@ const ROLE_USER: &str = "user";
 const ROLE_ASSISTANT: &str = "assistant";
 const ROLE_TOOL: &str = "tool";
 const ROLE_FUNCTION: &str = "function";
+const PROVIDER_HISTORY_REASON_TOOL_RESULT_INLINE_CLIPPED: &str =
+    "provider_history:tool_result_inline_clipped";
 
 #[path = "provider_history_reasons.rs"]
 mod provider_history_reasons;
@@ -227,6 +230,10 @@ fn normalize_provider_message(
             push_reason(reasons, PROVIDER_HISTORY_REASON_UNSUPPORTED_IMAGE_OMITTED);
         }
     }
+    // 历史归一化再兜一层：只裁剪进入上下文的副本，并落可重放的 shadow 原因码。
+    if inline_budget::clip_history_tool_result_inline(message) {
+        push_reason(reasons, PROVIDER_HISTORY_REASON_TOOL_RESULT_INLINE_CLIPPED);
+    }
 
     if let Some(metadata) = message.provider_metadata.as_mut() {
         if metadata.tool_calls.as_ref().is_some_and(Vec::is_empty) {
@@ -321,6 +328,7 @@ fn provider_message_requires_normalization(
             .provider_metadata
             .as_ref()
             .is_some_and(metadata_needs_normalization)
+        || inline_budget::history_tool_result_requires_clip(message)
 }
 
 fn tool_result_ledger_requires_normalization(message: &AgentModelMessage) -> bool {
