@@ -613,3 +613,55 @@ fn session_persistence_paths_share_data_directory() {
 mod thread_repair_tests;
 #[path = "thread_rollover_bound_tests.rs"]
 mod thread_rollover_bound_tests;
+
+#[test]
+fn reopen_turn_upgrades_interrupted_back_to_active_without_adding_a_turn() {
+    let root = root("reopen-turn");
+    let service = ThreadService::new(JsonlThreadEventStore);
+    service
+        .start_empty_thread(
+            &root,
+            StartEmptyThreadCommand {
+                thread_id: "thread-reopen".to_owned(),
+                session_root_id: "thread-reopen".to_owned(),
+                parent_thread_id: None,
+                forked_from_thread_id: None,
+                source: ThreadSource::CliRun,
+                ephemeral: false,
+                settings: settings(),
+                created_at_ms: 100,
+            },
+        )
+        .unwrap();
+    service
+        .start_turn(
+            &root,
+            StartTurnCommand {
+                thread_id: "thread-reopen".to_owned(),
+                recorded_at_ms: 110,
+                turn: turn("r1", 0, TurnStatus::Active),
+            },
+        )
+        .unwrap();
+    service
+        .interrupt_turn(
+            &root,
+            InterruptTurnCommand {
+                thread_id: "thread-reopen".to_owned(),
+                turn_id: "r1".to_owned(),
+                recorded_at_ms: 120,
+            },
+        )
+        .unwrap();
+    let interrupted = service.read_thread(&root, "thread-reopen").unwrap();
+    assert_eq!(interrupted.turns[0].status, TurnStatus::Interrupted);
+
+    // 崩溃续跑：重开同一个轮次，投影里必须仍然只有一轮，且回到 Active。
+    service
+        .reopen_turn(&root, &"thread-reopen".to_owned(), "r1", 190)
+        .unwrap();
+    let reopened = service.read_thread(&root, "thread-reopen").unwrap();
+    assert_eq!(reopened.turns.len(), 1, "重开不得新增轮次");
+    assert_eq!(reopened.turns[0].status, TurnStatus::Active);
+    assert!(reopened.turns[0].interrupted_at_ms.is_none());
+}
