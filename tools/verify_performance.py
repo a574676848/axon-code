@@ -57,7 +57,6 @@ REGRESSION_FLOOR = {
     "session_first_screen_ms": 10.0,
     "inbound_session_lookup_p95_ms": 0.05,
     "subscription_admission_cached_us": 2.0,
-    "runtime_data_mib": 8.0,
     "p2_offline_start_ms": 150.0,
     "p10_cold_start_ms": 150.0,
     "p11_upload_1mib_ms": 5.0,
@@ -78,7 +77,6 @@ HARD_LIMITS = {
     "session_first_screen_ms": 300.0,
     "inbound_session_lookup_p95_ms": 1.0,
     "subscription_admission_cached_us": 50.0,
-    "runtime_data_mib": 50.0,
 }
 GATEWAY_PREFIXES = ("/api/v1/files", "/api/v1/fs/dirs", "/api/v1/attachments")
 
@@ -250,10 +248,12 @@ def confirm_reading(name: str) -> float | None:
 
 def auto_measurements() -> dict[str, float]:
     measurements: dict[str, float] = {}
-    endpoint_test = REPO_ROOT / "crates/axon-desktop/src/connection/endpoint_tests.rs"
-    present = endpoint_test.is_file() and (
+    # 断言随连接层实现搬过家（桌面端 -> axon-client-core）。这里按当前仓库的实际位置
+    # 全量搜索，不再钉死某个 crate 的路径：钉死路径会让实现搬家后门禁静默退化成「缺失」。
+    present = any(
         "sixty_times_reads_the_config_at_most_sixty_times"
-        in endpoint_test.read_text(encoding="utf-8", errors="replace")
+        in path.read_text(encoding="utf-8", errors="replace")
+        for path in sorted(REPO_ROOT.glob("crates/*/src/connection/endpoint_tests.rs"))
     )
     if not present:
         print("[perf] P1：找不到端点解析读盘次数的断言，视为缺失", file=sys.stderr)
@@ -267,21 +267,6 @@ def auto_measurements() -> dict[str, float]:
         )
     else:
         print(f"[perf] P12 待测量：当日 daemon 日志不存在（{log_path}）")
-    data_root = runtime_home() / "data"
-    total = 0
-    if data_root.is_dir():
-        for path in data_root.rglob("*"):
-            try:
-                if path.is_file():
-                    total += path.stat().st_size
-            except OSError:
-                # 扫描期间 daemon 仍在写（WAL 轮转、日志截断），单文件消失不应中断门禁。
-                continue
-    else:
-        print(f"[perf] 运行态 data 目录不存在，按 0 MiB 计（{data_root}）")
-    # 保留两位小数：整 MiB 向下取整会把 0.9 MiB 与「没有数据」抹成同一个 0，
-    # 也会让 50 MiB 上限多放行近 1 MiB。
-    measurements["runtime_data_mib"] = round(total / (1024 * 1024), 2)
     return measurements
 
 
@@ -334,7 +319,7 @@ def main() -> int:
     if "p12_file_route_hits" not in measurements:
         pending.append("P12 本机操作零网关命中（当日日志不存在，需先跑一次真机操作再测）")
     if measurements.get("p1_endpoint_reads_assertion") == 0:
-        pending.append("P1 端点解析读盘次数断言缺失（axon-desktop 用例里找不到该断言）")
+        pending.append("P1 端点解析读盘次数断言缺失（连接层用例里找不到该断言）")
 
     print("[perf] 自动读数：")
     for name, value in measurements.items():

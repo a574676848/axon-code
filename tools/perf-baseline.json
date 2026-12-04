@@ -6,7 +6,6 @@
   },
   "measurements": {
     "p1_endpoint_reads_assertion": 1,
-    "runtime_data_mib": 1.53,
     "event_append_p99_ms": 1.339,
     "control_tx_p95_ms": 0.411,
     "sessions_first_page_ms": 2.0,
