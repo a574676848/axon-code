@@ -186,6 +186,13 @@ impl AgentTurnRuntime {
         let mut tool_loop_guard = ToolLoopGuard::default();
         let mut history_window_id: Option<String> = None;
         let mut window_changed = false;
+        // DSH 口径的溢出恢复（maxOverflowRetries = 1）：上游报上下文溢出时强制换窗，
+        // 并且只在窗口真的被替换之后重试一次；替换没发生就放弃重试，直接失败。
+        let mut force_rollover = false;
+        let mut overflow_retries_used = 0_u32;
+        // 溢出放弃重试时要把原始错误一并带出：只给一句「放弃重试」会丢掉上游给的
+        // 上下文上限读数（现场排查全靠它）。
+        let mut overflow_error_text: Option<String> = None;
         // 模型主动请求换窗（builtin.new_context）每个 turn 只兑现一次。
         // 请求以运行时提示的形式留在历史里，换窗后新窗口仍会看到它；不设上限时，
         // 模型每次迭代都会再次命中同一个请求，于是一轮 turn 内无限换窗（真机实测
@@ -232,15 +239,16 @@ impl AgentTurnRuntime {
                     request_input.supports_vision,
                 );
                 active.runtime.refresh_rollover_markers(&messages);
-                let explicit_rollover = !requested_rollover_honored
-                    && messages.iter().any(|message| {
-                        matches!(
-                            message.kind,
-                            AgentModelMessageKind::RuntimeNote(
-                                AgentRuntimeNoteKind::ContextRolloverRequest
+                let explicit_rollover = force_rollover
+                    || (!requested_rollover_honored
+                        && messages.iter().any(|message| {
+                            matches!(
+                                message.kind,
+                                AgentModelMessageKind::RuntimeNote(
+                                    AgentRuntimeNoteKind::ContextRolloverRequest
+                                )
                             )
-                        )
-                    });
+                        }));
                 /*
                  * 自动换窗以 Provider 实测为基准，只把「实测之后新增、还没被它覆盖」的那段
                  * 估算加回去；首迭代还没有实测时不做判断，先发一次请求拿读数。
@@ -272,6 +280,8 @@ impl AgentTurnRuntime {
                         request_input.server_conversation_state_ref = None;
                         window_changed = true;
                         window_replaced = true;
+                        // 窗口已真的被替换：本轮的溢出重试已经兑现。
+                        force_rollover = false;
                         if explicit_rollover {
                             requested_rollover_honored = true;
                         }
@@ -281,10 +291,21 @@ impl AgentTurnRuntime {
                     CompressionOutcome::Prompted => {}
                     CompressionOutcome::Idle => {}
                 }
+                // 溢出后必须换窗才算恢复成功：窗口没换就重发只会再撞一次同样的上限。
                 history_window_id = active.rollover.current_window_id();
                 if window_changed && !window_replaced {
                     publish_active_window_best_effort(active, &mut messages);
                 }
+            }
+            // 门禁放在压缩块之外：没有压缩运行时、或压缩没被兑现时同样拒绝重试。
+            if force_rollover {
+                let original = overflow_error_text.take().unwrap_or_default();
+                return Err(AxonError::provider_transport(
+                    format!(
+                        "{original}；上下文超出后未能替换窗口，放弃重试（maxOverflowRetries=1）"
+                    ),
+                    None,
+                ));
             }
             request_input.messages = messages
                 .clone()
@@ -312,13 +333,29 @@ impl AgentTurnRuntime {
                 .with_phase("provider"),
             );
 
+            let send_result = request_window::WindowRequest {
+                input: &request_input,
+            }
+            .send(&mut transport);
             let ProviderStreamingTransportResult {
                 report,
                 final_messages,
-            } = request_window::WindowRequest {
-                input: &request_input,
-            }
-            .send(&mut transport)?;
+            } = match send_result {
+                Ok(result) => result,
+                Err(error) => {
+                    // DSH 的溢出恢复：仅当本轮还没用过重试且失败被标记为上下文溢出时，
+                    // 强制换窗后重发一次；其余错误原样上抛。
+                    let overflow_marked = format!("{error:?}")
+                        .contains(crate::provider_stream_transport::PROVIDER_CONTEXT_OVERFLOW_MARKER);
+                    if overflow_marked && overflow_retries_used == 0 {
+                        overflow_retries_used = overflow_retries_used.saturating_add(1);
+                        overflow_error_text = Some(format!("{error:?}"));
+                        force_rollover = true;
+                        continue;
+                    }
+                    return Err(error);
+                }
+            };
 
             let turn_duration = now_ms().saturating_sub(turn_start_ms);
             append_provider_retry_events(

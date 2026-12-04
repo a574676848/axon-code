@@ -358,13 +358,28 @@ fn run_session_doctor(
             _ => None,
         })
         .collect::<BTreeSet<_>>();
+    // 事件扫描只覆盖当前仍在归档主链上的 shard：父 thread 的 ThreadStarted 可能已被
+    // 窗口轮转归档出去。因此判定「父缺失」必须再对照权威 thread 索引，否则扫描窗口
+    // 之外的正常子线程会被误报成孤儿。
+    let index_thread_ids: BTreeSet<String> = store
+        .read_thread_index(&root)
+        .ok()
+        .flatten()
+        .map(|snapshot| {
+            snapshot
+                .entries
+                .into_iter()
+                .map(|entry| entry.thread_id)
+                .collect()
+        })
+        .unwrap_or_default();
     let orphan_parent_count = records
         .iter()
         .filter(|record| match &record.event {
             ThreadEvent::ThreadStarted {
                 parent_thread_id: Some(parent),
                 ..
-            } => !started.contains(parent.as_str()),
+            } => !started.contains(parent.as_str()) && !index_thread_ids.contains(parent.as_str()),
             _ => false,
         })
         .count();
@@ -374,7 +389,7 @@ fn run_session_doctor(
             ThreadEvent::ThreadStarted {
                 forked_from_thread_id: Some(source),
                 ..
-            } => !started.contains(source.as_str()),
+            } => !started.contains(source.as_str()) && !index_thread_ids.contains(source.as_str()),
             _ => false,
         })
         .count();

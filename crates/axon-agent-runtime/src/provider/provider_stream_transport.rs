@@ -289,7 +289,7 @@ impl ProviderStreamingTransportRuntime {
                 }
                 ProviderStreamingRunnerDecision::Failed(error) => {
                     return Err(AxonError::provider_transport_with_attribution(
-                        error.message,
+                        overflow_marked_message(&error),
                         error.http_status,
                         error.provider_event_type,
                         error.request_id,
@@ -300,7 +300,7 @@ impl ProviderStreamingTransportRuntime {
 
         if let Some(error) = last_transport_error {
             return Err(AxonError::provider_transport_with_attribution(
-                error.message,
+                overflow_marked_message(&error),
                 error.http_status,
                 error.provider_event_type,
                 error.request_id,
@@ -312,8 +312,23 @@ impl ProviderStreamingTransportRuntime {
     }
 }
 
-fn validate_input(input: &ProviderStreamingTransportInput) -> AxonResult<()> {
-    if input.provider_name.trim().is_empty()
+/// 上下文溢出错误在消息里的稳定标记。
+///
+/// `AxonError` 只保留文本，溢出结论到这里会丢结构化码；上游恢复路径
+/// （`agent_turn_runtime` 的「缩窗后重试一次」）需要按码判定，因此在转换点把码
+/// 前缀进消息，供其识别。DSH 的对应机制是 `CONTEXT_WINDOW_EXCEEDED` 结构化码。
+pub(crate) const PROVIDER_CONTEXT_OVERFLOW_MARKER: &str = "provider_code=context_window_exceeded";
+
+/// 溢出错误加码前缀；其余错误保持原文。
+fn overflow_marked_message(error: &crate::ProviderStreamingTransportError) -> String {
+    if error.failure_kind == crate::ProviderStreamingTransportFailureKind::ContextOverflow {
+        format!("{PROVIDER_CONTEXT_OVERFLOW_MARKER}；{}", error.message)
+    } else {
+        error.message.clone()
+    }
+}
+
+fn validate_input(input: &ProviderStreamingTransportInput) -> AxonResult<()> {    if input.provider_name.trim().is_empty()
         || input.base_url.trim().is_empty()
         || input.model_id.trim().is_empty()
     {

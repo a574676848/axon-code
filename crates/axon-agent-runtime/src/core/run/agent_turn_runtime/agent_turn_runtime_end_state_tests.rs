@@ -104,3 +104,40 @@ fn write_model_tool() -> ModelToolDefinition {
         input_format: axon_domain::ToolInputFormat::JsonSchema,
     }
 }
+
+#[test]
+fn overflow_error_does_not_retry_without_a_replaced_window() {
+    // DSH 口径：溢出只允许「换窗成功后重试一次」。没有压缩运行时就不可能换窗，
+    // 因此这里必须直接失败，而不是把同一个请求再发一次。
+    let input = test_transport_input();
+    let call_count = std::cell::Cell::new(0_u8);
+
+    let error = AgentTurnRuntime
+        .run(
+            &input,
+            |_request| {
+                call_count.set(call_count.get() + 1);
+                crate::ProviderStreamingTransportOutcome::Error(
+                    crate::ProviderStreamingTransportError::new("上下文过长", None)
+                        .with_failure_kind(
+                            crate::ProviderStreamingTransportFailureKind::ContextOverflow,
+                        ),
+                )
+            },
+            |_transport_report,
+             _provider_history,
+             _turn_id|
+             -> AxonResult<AgentTurnToolDecision<String>> {
+                unreachable!("失败请求不应进入工具执行")
+            },
+            None,
+            None,
+        )
+        .unwrap_err();
+
+    assert_eq!(call_count.get(), 1, "未换窗时不得重发同一请求");
+    assert!(
+        format!("{error:?}").contains("放弃重试"),
+        "失败结论必须点明放弃重试：{error:?}"
+    );
+}

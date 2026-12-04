@@ -431,3 +431,20 @@ fn openai_stream(content: &str) -> String {
         "data: {{\"choices\":[{{\"delta\":{{\"content\":\"{content}\"}},\"finish_reason\":null}}]}}\n\ndata: [DONE]\n"
     )
 }
+
+#[test]
+fn overflow_failure_message_carries_the_stable_marker_for_recovery() {
+    // 溢出结论在 AxonError 里会退化成文本，恢复路径全靠这个标记判定。
+    let overflow = ProviderStreamingTransportError::new("上下文过长", None)
+        .with_failure_kind(crate::ProviderStreamingTransportFailureKind::ContextOverflow);
+    let marked = overflow_marked_message(&overflow);
+    assert!(
+        marked.contains(PROVIDER_CONTEXT_OVERFLOW_MARKER),
+        "溢出错误必须带稳定标记：{marked}"
+    );
+
+    // 其余失败保持原文，不得被误判成可恢复的溢出。
+    let timeout = ProviderStreamingTransportError::new("超时", None)
+        .with_failure_kind(crate::ProviderStreamingTransportFailureKind::Timeout);
+    assert_eq!(overflow_marked_message(&timeout), "超时");
+}
