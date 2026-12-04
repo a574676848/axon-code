@@ -1,7 +1,7 @@
 //! 工具结果内联预算回归测试。
 //!
-//! 覆盖三条硬契约：约 2 MB 的工具结果入账后 inline 体积不超过预算；裁剪后仍能
-//! 经既有归档通道逐字节读回原文；同一输入重复裁剪得到逐字节一致的结果。
+//! 覆盖三条硬契约：约 2 MB 的工具结果入账后 inline 体积不超过 DSH 阈值；裁剪后
+//! 仍能经既有归档通道逐字节读回原文；同一输入重复裁剪得到逐字节一致的结果。
 
 use std::path::PathBuf;
 
@@ -17,10 +17,7 @@ use crate::{
 
 use super::*;
 
-/// 约 2 MB 的 ASCII 多行工具输出：行数足够多，能同时覆盖头/中/尾三段。
-///
-/// 用 ASCII 而非中文是刻意的：既有入账预算按字节算（约 50 KB），中文会被
-/// 提前压到 3 万字符以内，测不到本批次新增的字符预算分支。
+/// 约 2 MB 的 ASCII 多行工具输出：字符阈值远超 DSH 的 8192。
 fn two_megabyte_output() -> String {
     let mut text = String::with_capacity(2 * 1024 * 1024 + 128);
     let mut index = 0_usize;
@@ -102,8 +99,32 @@ fn tool_output(messages: &[AgentModelMessage]) -> &str {
         .expect("历史里必须存在工具结果消息")
 }
 
+/// 断言正文按 DSH 口径保留头、固定标记与尾。
+fn assert_dsh_clipped(clipped: &str, original: &str) {
+    assert!(
+        clipped.starts_with(&take_chars(original, TOOL_RESULT_INLINE_HEAD_CHARS)),
+        "头部必须逐字保留前 {TOOL_RESULT_INLINE_HEAD_CHARS} 个字符"
+    );
+    assert!(
+        clipped.contains(TOOL_RESULT_INLINE_PRUNE_MARKER),
+        "中段必须替换为固定标记"
+    );
+    assert!(
+        clipped.contains(&take_chars_suffix(original, TOOL_RESULT_INLINE_TAIL_CHARS)),
+        "尾部必须逐字保留末尾 {TOOL_RESULT_INLINE_TAIL_CHARS} 个字符"
+    );
+}
+
 #[test]
 fn ingest_clips_two_megabyte_output_and_keeps_archive_readable() {
+    assert!(
+        TOOL_RESULT_INLINE_HEAD_CHARS
+            + TOOL_RESULT_INLINE_PRUNE_MARKER.len()
+            + TOOL_RESULT_INLINE_TAIL_CHARS
+            <= TOOL_RESULT_MAX_INLINE_CHARS,
+        "DSH 裁剪参数必须满足 headChars + marker + tailChars <= thresholdChars"
+    );
+
     let root = test_root("ingest");
     let text = two_megabyte_output();
     let mut registry = ToolRegistry::new();
@@ -121,22 +142,17 @@ fn ingest_clips_two_megabyte_output_and_keeps_archive_readable() {
         )
         .expect("超预算工具结果必须能归档");
 
-    assert!(result.metadata.truncated, "超预算结果必须标记截断");
+    assert!(result.metadata.truncated, "超阈值结果必须标记截断");
     assert!(
         result.summary.chars().count() <= TOOL_RESULT_MAX_INLINE_CHARS,
-        "入账后的 inline 体积必须不超过预算，实际 {} 字符",
+        "入账后的 inline 体积必须不超过阈值，实际 {} 字符",
         result.summary.chars().count()
     );
     assert!(
         result.inline_output.is_none(),
         "已归档结果不得再把全文塞回 inline_output"
     );
-    assert!(result.summary.contains("line 00000"), "头部必须保留");
-    let last_line = text.lines().last().expect("测试文本必须非空");
-    assert!(
-        result.summary.trim_end().ends_with(last_line),
-        "尾部最后一行必须保留"
-    );
+    assert_dsh_clipped(&result.summary, &text);
     assert!(
         result.summary.contains("归档定位") && result.summary.contains("axon sessions output"),
         "裁剪结果必须给出归档定位与读取提示：{}",
@@ -177,6 +193,7 @@ fn ingest_without_archive_root_still_bounds_inline_without_fake_locator() {
         result.summary.chars().count() <= TOOL_RESULT_MAX_INLINE_CHARS,
         "没有归档根时 inline 上界同样成立"
     );
+    assert!(result.summary.contains(TOOL_RESULT_INLINE_PRUNE_MARKER));
     assert!(
         !result.summary.contains("axon sessions output"),
         "没有归档时不得提示可读回全文：{}",
@@ -214,11 +231,20 @@ fn history_projection_clips_two_megabyte_result_and_keeps_archive_reference() {
 
     assert!(
         output.chars().count() <= TOOL_RESULT_MAX_INLINE_CHARS,
-        "历史投影后的 inline 体积必须不超过预算，实际 {} 字符",
+        "历史投影后的 inline 体积必须不超过阈值，实际 {} 字符",
         output.chars().count()
     );
     let payload: serde_json::Value =
         serde_json::from_str(output).expect("裁剪后的工具结果仍必须是合法 JSON");
+    let summary = payload["summary"]
+        .as_str()
+        .expect("裁剪后必须保留 summary 字段");
+    assert_dsh_clipped(summary, &text);
+    assert_eq!(
+        payload["inline_clip"]["summary_pruned"].as_bool(),
+        Some(true),
+        "必须标记 summary 已被裁剪"
+    );
     assert!(
         payload["inline_clip"]["omitted_chars"]
             .as_u64()

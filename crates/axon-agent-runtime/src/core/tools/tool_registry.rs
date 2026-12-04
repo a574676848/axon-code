@@ -178,7 +178,7 @@ impl ToolRegistry {
         let byte_len = output.text.len();
         let sha256 = sha256_hex(output.text.as_bytes());
         let budget =
-            crate::content_archive::tool_result_inline_budget::ToolResultInlineBudget::ingest();
+            crate::content_archive::tool_result_inline_budget::ToolResultInlineBudget::standard();
         let byte_overflow = tool.output_policy == ToolOutputPolicy::RefOnOverflow
             && max_inline_bytes.is_some_and(|limit| byte_len > limit);
         let inline_overflow = budget.exceeds(&output.text);
