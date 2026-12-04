@@ -77,6 +77,13 @@ mod provider_capabilities;
 
 pub use provider_capabilities::{ProviderCapabilities, ThinkingOffWire};
 
+#[path = "provider_defaults.rs"]
+mod provider_defaults;
+
+pub use provider_defaults::{
+    DEFAULT_CONTEXT_HEADROOM_TOKENS, DEFAULT_MAX_INLINE_CHARS, ProviderCallDefaults,
+};
+
 /// Provider 默认 HTTP/SSE 传输。
 pub const PROVIDER_WIRE_TRANSPORT_HTTP: &str = "http";
 /// Provider WebSocket 传输。
