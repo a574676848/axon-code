@@ -226,8 +226,14 @@ fn history_projection_clips_two_megabyte_result_and_keeps_archive_reference() {
         .expect("超限原文必须产生归档引用");
 
     let messages = history_messages(&text, &output_ref);
+    let original_output = tool_output(&messages).to_owned();
     let normalized = normalize_provider_history(&messages, true);
     let output = tool_output(normalized.messages.as_ref());
+    assert_eq!(
+        tool_output(&messages),
+        original_output,
+        "裁剪只能作用于进入上下文的副本，历史里的归档原文不得改动"
+    );
 
     assert!(
         output.chars().count() <= TOOL_RESULT_MAX_INLINE_CHARS,
