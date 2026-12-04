@@ -311,6 +311,15 @@ pub(super) fn mirror_session_started(
         if activation.active_turn_id.as_deref() == Some(turn_id.as_str()) {
             return Ok(());
         }
+        // 崩溃重启续跑：同一交互的 turn 已经存在（启动收敛可能已把它收口成终态，
+        // 因此 active 为空），此时必须复用而不是新建，否则同一条用户消息会被写第二遍。
+        if activation.last_turn_id.as_deref() == Some(turn_id.as_str()) {
+            axon_logger::warning(&format!(
+                "Thread {} 轮次 {turn_id} 已存在，按崩溃续跑复用，不再新建轮次",
+                record.thread_id
+            ));
+            return Ok(());
+        }
         // 崩溃恢复：上一进程若在 turn 中途被强杀，Thread 会遗留永不收口的 active turn。
         // 该 turn 已不可能再完成，必须先收口，否则同一会话的新 turn 会被永久拒绝。
         //

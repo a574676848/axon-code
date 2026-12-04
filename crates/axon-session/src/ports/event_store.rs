@@ -13,6 +13,12 @@ pub struct ThreadActivationSnapshot {
     pub next_sequence: u64,
     /// 当前 active turn；正常聚合最多存在一个。
     pub active_turn_id: Option<String>,
+    /// 最近一次启动的 turn 标识（含已收口的）。
+    ///
+    /// 崩溃恢复要在「同一个 turn 是否已经存在」上做幂等判断：只看 active 不够，
+    /// 因为启动收敛会先把上一进程遗留的 active 收口成终态，此时 active 已空，
+    /// 单靠 active 判定就会把同一条用户消息再写一遍。
+    pub last_turn_id: Option<String>,
 }
 
 impl ThreadActivationSnapshot {
@@ -20,18 +26,24 @@ impl ThreadActivationSnapshot {
     pub fn from_records(records: &[ThreadEventRecord]) -> Self {
         let latest_sequence = records.iter().map(|record| record.sequence).max();
         let mut active_turn_ids = Vec::new();
+        let mut last_turn_id = None;
         for record in records {
-            apply_activation_event(&mut active_turn_ids, record);
+            apply_activation_event(&mut active_turn_ids, &mut last_turn_id, record);
         }
         Self {
             exists: latest_sequence.is_some(),
             next_sequence: latest_sequence.map_or(0, |sequence| sequence + 1),
             active_turn_id: active_turn_ids.last().cloned(),
+            last_turn_id,
         }
     }
 }
 
-fn apply_activation_event(active_turn_ids: &mut Vec<String>, record: &ThreadEventRecord) {
+fn apply_activation_event(
+    active_turn_ids: &mut Vec<String>,
+    last_turn_id: &mut Option<String>,
+    record: &ThreadEventRecord,
+) {
     use crate::domain::{ThreadEvent, TurnStatus};
 
     if record.thread_id.is_empty() {
@@ -42,6 +54,9 @@ fn apply_activation_event(active_turn_ids: &mut Vec<String>, record: &ThreadEven
             active_turn_ids.clear();
         }
         ThreadEvent::ThreadCheckpoint { detail } => {
+            if let Some(turn) = detail.turns.last() {
+                *last_turn_id = Some(turn.turn_id.clone());
+            }
             *active_turn_ids = detail
                 .turns
                 .iter()
@@ -50,6 +65,7 @@ fn apply_activation_event(active_turn_ids: &mut Vec<String>, record: &ThreadEven
                 .collect();
         }
         ThreadEvent::TurnStarted { turn } => {
+            *last_turn_id = Some(turn.turn_id.clone());
             active_turn_ids.retain(|active| active != &turn.turn_id);
             active_turn_ids.push(turn.turn_id.clone());
         }
