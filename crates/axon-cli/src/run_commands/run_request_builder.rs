@@ -63,7 +63,8 @@ pub(super) struct RunRequestAssemblyInput {
 
 pub(super) fn assemble_run_request(input: RunRequestAssemblyInput) -> RunRequest {
     // 先算出调用标识：它借用 interaction / session / prompt，不能等到字段搬运之后。
-    let invocation_id = invocation_id_for(&input.interaction_id, &input.session_id, &input.prompt);
+    let invocation_id =
+        invocation_id_for(&input.interaction_id, &input.run_session_id, &input.prompt);
     RunRequest {
         client_channel: input.client_channel,
         config_path: input.config_path,
@@ -125,14 +126,14 @@ pub(super) fn assemble_run_request(input: RunRequestAssemblyInput) -> RunRequest
 /// 两条路径都必须满足同一条性质：同一件工作重试或崩溃重投时得到同一个标识，
 /// 不同工作之间互不相同。子代理没有 `interaction_id`，改用会话标识加提示词哈希，
 /// 同一子任务的重复派发稳定命中，同一会话里的不同子任务仍然互异。
-fn invocation_id_for(interaction_id: &str, session_id: &str, prompt: &str) -> String {
+fn invocation_id_for(interaction_id: &str, run_session_id: &str, prompt: &str) -> String {
     if !interaction_id.is_empty() {
         return interaction_id.to_owned();
     }
     use std::hash::{Hash as _, Hasher as _};
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     prompt.hash(&mut hasher);
-    format!("{session_id}-{:016x}", hasher.finish())
+    format!("{run_session_id}-{:016x}", hasher.finish())
 }
 
 #[cfg(test)]

@@ -171,6 +171,7 @@ fn activation_snapshot_matches_projection_and_supports_fast_recovery() {
             exists: true,
             next_sequence: 3,
             active_turn_id: None,
+            last_turn_id: None,
         }
     );
     assert_eq!(
