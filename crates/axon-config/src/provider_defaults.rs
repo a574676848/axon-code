@@ -55,4 +55,3 @@ pub const DEFAULT_TOOL_RESULT_PRUNE_TAIL_CHARS: usize = 1_024;
 ///
 /// 对齐 DSH `compaction-tool-result-pruner` 的 `PRUNE_MARKER`。
 pub const TOOL_RESULT_PRUNE_MARKER: &str = "\n\n[... tool result middle pruned ...]\n\n";
-
