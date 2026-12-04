@@ -2,9 +2,9 @@
 
 use super::{
     PROVIDER_STREAMING_REASON_PROVIDER_ERROR, PROVIDER_STREAMING_REASON_TRANSIENT_RETRY_PLANNED,
-    ProviderStreamingAttemptPlan, ProviderStreamingRunnerContext, ProviderStreamingRunnerDecision,
-    ProviderStreamingTransportError, ProviderStreamingTransportFailureKind,
-    is_provider_context_overflow_message, provider_streaming_retry_policy,
+    ProviderFailureCode, ProviderStreamingAttemptPlan, ProviderStreamingRunnerContext,
+    ProviderStreamingRunnerDecision, ProviderStreamingTransportError,
+    provider_streaming_retry_policy,
 };
 
 /// 流内终态失败在同渠道允许消耗的重试次数。
@@ -18,12 +18,12 @@ pub(super) fn handle_transport_error(
     plan: ProviderStreamingAttemptPlan,
     error: ProviderStreamingTransportError,
 ) -> ProviderStreamingRunnerDecision {
-    if error.failure_kind == ProviderStreamingTransportFailureKind::ContextOverflow
-        || is_provider_context_overflow_message(&error.message)
-    {
+    // 上下文窗口溢出只认稳定错误码：本次批次保持「不重试、直接失败」，
+    // 反应式压缩恢复由后续批次接手。
+    if error.failure.code == ProviderFailureCode::ContextWindowExceeded {
         return failed_with_reason(error);
     }
-    if error.failure_kind.is_retryable() {
+    if error.failure.is_retryable() {
         if stream_terminal_retry_budget_exhausted(&plan, &error) {
             return failed_with_reason(error);
         }
@@ -52,9 +52,6 @@ fn retry_transient_error(
     mut plan: ProviderStreamingAttemptPlan,
     error: ProviderStreamingTransportError,
 ) -> ProviderStreamingRunnerDecision {
-    if is_provider_empty_output(&error.message) {
-        return failed_with_reason(error);
-    }
     if plan.transient_retry_budget_remaining == 0 {
         return failed_with_reason(ProviderStreamingTransportError {
             message: format!(
@@ -70,16 +67,12 @@ fn retry_transient_error(
     ProviderStreamingRunnerDecision::Retry(Box::new(plan))
 }
 
-fn is_provider_empty_output(message: &str) -> bool {
-    let normalized = message.to_ascii_lowercase();
-    normalized.contains("emptyinput") || normalized.contains("empty input")
-}
-
 fn failed_with_reason(error: ProviderStreamingTransportError) -> ProviderStreamingRunnerDecision {
     ProviderStreamingRunnerDecision::Failed(ProviderStreamingTransportError {
         message: format!(
-            "{}；reason={PROVIDER_STREAMING_REASON_PROVIDER_ERROR}",
-            error.message
+            "{}；reason={PROVIDER_STREAMING_REASON_PROVIDER_ERROR}；code={}",
+            error.message,
+            error.failure.code_label()
         ),
         ..error
     })

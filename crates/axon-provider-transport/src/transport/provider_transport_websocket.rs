@@ -31,6 +31,9 @@ use axon_agent_runtime::{
     ProviderStreamingCredentialPlan, ProviderStreamingTransportFailureKind, RunCancelToken,
 };
 
+use super::provider_call_watchdog::{
+    ProviderCallBudgets, ProviderCallPhase, ProviderCallWatchdog, ProviderWait,
+};
 use super::{
     PROVIDER_WEBSOCKET_TRANSPORT_OK_STATUS, ProviderWebSocketTransportInput,
     observe_websocket_rate_limit, transport_error, wait_for_rate_token,
@@ -239,7 +242,7 @@ where
         state.chain.as_ref(),
         input.request_plan.server_conversation_state_allowed,
     );
-    let result = dispatch_request(
+    let result = match dispatch_request(
         &mut state,
         &input.request_plan,
         &prepared,
@@ -248,7 +251,14 @@ where
         on_frame,
         on_progress,
     )
-    .await?;
+    .await
+    {
+        Ok(result) => result,
+        Err(WebSocketDispatchFailure::Transport(error)) => return Err(error),
+        Err(WebSocketDispatchFailure::PhaseTimeout(error)) => {
+            return Ok(ProviderStreamingTransportOutcome::Error(error));
+        }
+    };
     if result.closed_before_first_response_frame {
         let close_detail = result
             .close_detail
@@ -368,6 +378,15 @@ pub(super) fn websocket_connection_telemetry(
     }
 }
 
+/// WebSocket 派发阶段的失败。
+///
+/// 传输错误沿用既有 `AxonError` 上抛口径；阶段 deadline 到期则收口成带稳定码的
+/// transport 错误，避免退化成通用的「请求发送失败」。
+enum WebSocketDispatchFailure {
+    Transport(AxonError),
+    PhaseTimeout(ProviderStreamingTransportError),
+}
+
 async fn dispatch_request<F, G>(
     state: &mut WebSocketSessionState,
     request_plan: &ProviderStreamingHttpRequestPlan,
@@ -376,30 +395,56 @@ async fn dispatch_request<F, G>(
     cancel_token: &RunCancelToken,
     on_frame: &mut F,
     on_progress: &mut G,
-) -> AxonResult<WebSocketReadResult>
+) -> Result<WebSocketReadResult, WebSocketDispatchFailure>
 where
     F: FnMut(&str),
     G: FnMut(),
 {
-    let send_result = match state.socket.as_mut() {
+    // 写帧就是上传阶段：请求体交给传输层的时间必须有独立上界。
+    let mut watchdog = ProviderCallWatchdog::start(ProviderCallBudgets::for_call(
+        u64::try_from(timeout.as_millis()).unwrap_or(u64::MAX),
+    ));
+    watchdog.enter(ProviderCallPhase::Upload);
+    let send_wait = match state.socket.as_mut() {
         Some(socket) => {
-            socket
-                .send(Message::Text(prepared.wire_text.clone().into()))
+            watchdog
+                .guard(
+                    socket.send(Message::Text(prepared.wire_text.clone().into())),
+                    cancel_token,
+                )
                 .await
         }
-        None => Err(tokio_tungstenite::tungstenite::Error::ConnectionClosed),
+        None => ProviderWait::Ready(Err(tokio_tungstenite::tungstenite::Error::ConnectionClosed)),
     };
-    if send_result.is_err() {
+    let send_failed = match send_wait {
+        ProviderWait::Ready(result) => result.is_err(),
+        ProviderWait::Deadline { phase, budget } => {
+            reset_session_state(state);
+            return Err(WebSocketDispatchFailure::PhaseTimeout(
+                ProviderCallWatchdog::timeout_error(phase, budget, None),
+            ));
+        }
+        ProviderWait::Cancelled => {
+            reset_session_state(state);
+            return Err(WebSocketDispatchFailure::Transport(
+                AxonError::provider_transport("provider websocket streaming 已取消", None),
+            ));
+        }
+    };
+    if send_failed {
         reset_session_state(state);
-        return Err(AxonError::provider_transport(
-            "provider websocket 请求发送失败，当前 attempt 已终止",
-            None,
+        return Err(WebSocketDispatchFailure::Transport(
+            AxonError::provider_transport(
+                "provider websocket 请求发送失败，当前 attempt 已终止",
+                None,
+            ),
         ));
     }
-    let socket = state
-        .socket
-        .as_mut()
-        .ok_or_else(|| AxonError::provider_failure("provider websocket 会话不可用"))?;
+    let socket = state.socket.as_mut().ok_or_else(|| {
+        WebSocketDispatchFailure::Transport(AxonError::provider_failure(
+            "provider websocket 会话不可用",
+        ))
+    })?;
     match read_websocket_stream(
         socket,
         request_plan,
@@ -413,7 +458,7 @@ where
         Ok(result) => Ok(result),
         Err(error) => {
             reset_session_state(state);
-            Err(error)
+            Err(WebSocketDispatchFailure::Transport(error))
         }
     }
 }
@@ -619,59 +664,5 @@ fn websocket_url(url: &str) -> Result<Url, url::ParseError> {
 }
 
 #[cfg(test)]
-mod connection_lifetime_tests {
-    use super::*;
-
-    #[test]
-    fn websocket_connection_reconnects_before_upstream_connection_limit() {
-        let now = Instant::now();
-        let state = WebSocketSessionState {
-            socket: None,
-            chain: None,
-            connected_at: Some(
-                now.checked_sub(Duration::from_millis(
-                    PROVIDER_WEBSOCKET_CONNECTION_MAX_AGE_MS,
-                ))
-                .unwrap_or(now),
-            ),
-        };
-
-        assert!(websocket_connection_expired(&state, now));
-    }
-
-    #[test]
-    fn websocket_session_cache_evicts_oldest_inactive_session_at_capacity() {
-        let now = Instant::now();
-        let oldest_key = WebSocketSessionKey {
-            logical_session: Some("oldest".to_owned()),
-            url: "wss://provider.example/v1/responses".to_owned(),
-            headers: Vec::new(),
-        };
-        let recent = now.checked_sub(Duration::from_secs(1)).unwrap_or(now);
-        let oldest = now.checked_sub(Duration::from_secs(2)).unwrap_or(now);
-        let mut sessions = HashMap::new();
-        sessions.insert(oldest_key.clone(), cached_session(oldest));
-        for index in 1..PROVIDER_WEBSOCKET_MAX_CACHED_SESSIONS {
-            sessions.insert(
-                WebSocketSessionKey {
-                    logical_session: Some(format!("session-{index}")),
-                    url: "wss://provider.example/v1/responses".to_owned(),
-                    headers: Vec::new(),
-                },
-                cached_session(recent),
-            );
-        }
-
-        prune_websocket_sessions(&mut sessions, now);
-
-        assert_eq!(sessions.len(), PROVIDER_WEBSOCKET_MAX_CACHED_SESSIONS - 1);
-        assert!(!sessions.contains_key(&oldest_key));
-    }
-
-    fn cached_session(last_used_at: Instant) -> Arc<WebSocketSession> {
-        Arc::new(WebSocketSession {
-            state: Mutex::new(WebSocketSessionState::default()),
-            last_used_at: StdMutex::new(last_used_at),
-        })
-    }
-}
+#[path = "provider_transport_websocket_connection_tests.rs"]
+mod connection_lifetime_tests;

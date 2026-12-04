@@ -1,6 +1,5 @@
 use axon_agent_runtime::RunCancelToken;
 use axon_domain::{AxonError, AxonResult};
-use std::time::Duration;
 
 use reqwest::Response;
 
@@ -10,6 +9,8 @@ use crate::{
     ProviderStreamingTransportOutcome,
 };
 
+#[path = "provider_call_watchdog.rs"]
+mod provider_call_watchdog;
 #[path = "provider_response_failure.rs"]
 mod provider_response_failure;
 #[path = "provider_transport_auth.rs"]
@@ -27,6 +28,9 @@ mod provider_transport_stream_response;
 #[path = "provider_transport_websocket.rs"]
 mod provider_transport_websocket;
 use crate::runtime_limits::PROVIDER_HTTP_NON_STREAM_FALLBACK_TIMEOUT_MS;
+use provider_call_watchdog::{
+    ProviderCallBudgets, ProviderCallPhase, ProviderCallWatchdog, ProviderWait,
+};
 use provider_transport_auth::{
     bearer_retry_request_plan, outcome_is_success, preferred_auth_request_plan,
     provider_request_id, remember_bearer_auth, should_retry_with_bearer,
@@ -47,8 +51,7 @@ use provider_transport_request::{ProviderHttpRequestBody, build_request, prewarm
 #[cfg(test)]
 use provider_transport_stream_response::{normalized_sse_event_data, stream_data_marks_completed};
 use provider_transport_stream_response::{
-    response_to_raw_stream, response_to_raw_stream_with_callback, response_to_text,
-    response_to_text_with_progress,
+    response_to_raw_stream_with_callback, response_to_text, response_to_text_with_progress,
 };
 
 /// Provider HTTP transport 已关闭远控边界。
@@ -142,10 +145,12 @@ impl ProviderHttpTransportRuntime {
         G: FnMut(),
     {
         validate_request(&input.request_plan, input.timeout_ms, "HTTP")?;
-        shared_runtime()?.block_on(send_http_async_with_line_callback(
+        let budgets = ProviderCallBudgets::for_call(input.timeout_ms);
+        shared_runtime()?.block_on(send_http_async_with_line_progress_and_budgets(
             input,
             on_sse_line,
             on_progress,
+            budgets,
             cancel_token,
         ))
     }
@@ -275,65 +280,22 @@ async fn send_http_async(
     input: ProviderHttpTransportInput,
     cancel_token: &RunCancelToken,
 ) -> AxonResult<ProviderStreamingTransportOutcome> {
-    let client = shared_http_client()?;
-    let request_body = match ProviderHttpRequestBody::encode(
-        &input.request_plan.body_text,
-        input.enable_request_compression,
-    ) {
-        Ok(request_body) => request_body,
-        Err(outcome) => return Ok(outcome),
-    };
-    if cancel_token.is_cancelled() {
-        return Ok(transport_error("provider streaming 已取消", None));
-    }
-    if !wait_for_rate_token(&input.request_plan, cancel_token).await {
-        return Ok(transport_error("provider streaming 已取消", None));
-    }
-    let request_plan = preferred_auth_request_plan(&input.request_plan);
-    let outbound = match build_request(&client, &request_plan, &request_body, None) {
-        Ok(outbound) => outbound,
-        Err(outcome) => return Ok(outcome),
-    };
-    let response = match send_request_with_cancel(outbound, cancel_token).await {
-        Ok(response) => response,
-        Err(error) => {
-            return fallback_to_non_stream_responses(&input, error, cancel_token).await;
-        }
-    };
-    let status = response.status();
-    observe_response(&request_plan, status, response.headers());
-    if status.is_success() {
-        return Ok(response_to_raw_stream(response, input.timeout_ms, cancel_token).await);
-    }
-    let parts = match status_response_parts(response, cancel_token).await {
-        Ok(parts) => parts,
-        Err(error) => return fallback_to_non_stream_responses(&input, error, cancel_token).await,
-    };
-    if should_retry_with_bearer(&request_plan, &parts) {
-        let retry_plan = bearer_retry_request_plan(&request_plan);
-        let retry_outcome = send_http_retry(
-            &client,
-            &retry_plan,
-            &request_body,
-            input.timeout_ms,
-            cancel_token,
-        )
-        .await;
-        if let Some(outcome) = retry_outcome {
-            if outcome_is_success(&outcome) {
-                remember_bearer_auth(&request_plan);
-            }
-            return Ok(outcome);
-        }
-    }
-    let error = parts.into_error();
-    fallback_to_non_stream_responses(&input, error, cancel_token).await
+    let budgets = ProviderCallBudgets::for_call(input.timeout_ms);
+    send_http_async_with_line_progress_and_budgets(
+        input,
+        &mut |_: &str| {},
+        &mut || {},
+        budgets,
+        cancel_token,
+    )
+    .await
 }
 
-async fn send_http_async_with_line_callback<F, G>(
+async fn send_http_async_with_line_progress_and_budgets<F, G>(
     input: ProviderHttpTransportInput,
     mut on_sse_line: F,
     mut on_progress: G,
+    budgets: ProviderCallBudgets,
     cancel_token: &RunCancelToken,
 ) -> AxonResult<ProviderStreamingTransportOutcome>
 where
@@ -341,6 +303,7 @@ where
     G: FnMut(),
 {
     let client = shared_http_client()?;
+    let mut watchdog = ProviderCallWatchdog::start(budgets);
     let request_body = match ProviderHttpRequestBody::encode(
         &input.request_plan.body_text,
         input.enable_request_compression,
@@ -351,6 +314,8 @@ where
     if cancel_token.is_cancelled() {
         return Ok(transport_error("provider streaming 已取消", None));
     }
+    // 限流令牌是本地调度退避（要按 Provider 的 retry_after 等待），不挂网络看门狗：
+    // 把它算进建连预算会把「按网关要求等待」误判成失败。它本身按取消信号收敛。
     if !wait_for_rate_token(&input.request_plan, cancel_token).await {
         return Ok(transport_error("provider streaming 已取消", None));
     }
@@ -359,40 +324,54 @@ where
         Ok(outbound) => outbound,
         Err(outcome) => return Ok(outcome),
     };
-    let response =
-        match send_request_with_cancel_and_progress(outbound, cancel_token, &mut on_progress).await
-        {
-            Ok(response) => response,
-            Err(error) => {
-                return fallback_to_non_stream_responses_with_callback(
-                    &input,
-                    error,
-                    cancel_token,
-                    &mut on_sse_line,
-                    &mut on_progress,
-                )
-                .await;
-            }
-        };
+    // reqwest 不暴露「请求体写完」事件：建连、上传与等响应头在同一个 await 内，
+    // 因此这一段按 ttft 预算收口（建连另有 client 级 connect_timeout 约束）。
+    watchdog.enter(ProviderCallPhase::Ttft);
+    let response = match watchdog
+        .guard_with_progress(outbound.send(), cancel_token, &mut on_progress)
+        .await
+    {
+        ProviderWait::Ready(Ok(response)) => response,
+        ProviderWait::Ready(Err(error)) => {
+            let error = network_error(error);
+            return fallback_to_non_stream_responses_with_callback(
+                &input,
+                error,
+                cancel_token,
+                &mut watchdog,
+                &mut on_sse_line,
+                &mut on_progress,
+            )
+            .await;
+        }
+        ProviderWait::Deadline { phase, budget } => {
+            // 上游静默不触发 non-stream 兜底：同一上游同样会静默，只会再等一轮预算。
+            return Ok(ProviderCallWatchdog::timeout_outcome(phase, budget, None));
+        }
+        ProviderWait::Cancelled => {
+            return Ok(transport_error("provider streaming 已取消", None));
+        }
+    };
     let status = response.status();
     observe_response(&request_plan, status, response.headers());
     if status.is_success() {
         return Ok(response_to_raw_stream_with_callback(
             response,
-            input.timeout_ms,
+            &mut watchdog,
             &mut on_sse_line,
             &mut on_progress,
             cancel_token,
         )
         .await);
     }
-    let parts = match status_response_parts(response, cancel_token).await {
+    let parts = match status_response_parts(response, &mut watchdog, cancel_token).await {
         Ok(parts) => parts,
         Err(error) => {
             return fallback_to_non_stream_responses_with_callback(
                 &input,
                 error,
                 cancel_token,
+                &mut watchdog,
                 &mut on_sse_line,
                 &mut on_progress,
             )
@@ -402,10 +381,9 @@ where
     if should_retry_with_bearer(&request_plan, &parts) {
         let retry_plan = bearer_retry_request_plan(&request_plan);
         if let Some(outcome) = send_http_retry_with_callback(
-            &client,
             &retry_plan,
             &request_body,
-            input.timeout_ms,
+            &mut watchdog,
             cancel_token,
             &mut on_sse_line,
             &mut on_progress,
@@ -423,37 +401,17 @@ where
         &input,
         error,
         cancel_token,
+        &mut watchdog,
         &mut on_sse_line,
         &mut on_progress,
     )
     .await
 }
 
-async fn send_http_retry(
-    client: &reqwest::Client,
-    request_plan: &ProviderStreamingHttpRequestPlan,
-    request_body: &ProviderHttpRequestBody,
-    timeout_ms: u64,
-    cancel_token: &RunCancelToken,
-) -> Option<ProviderStreamingTransportOutcome> {
-    let outbound = build_request(client, request_plan, request_body, None).ok()?;
-    let response = send_request_with_cancel(outbound, cancel_token)
-        .await
-        .ok()?;
-    let status = response.status();
-    observe_response(request_plan, status, response.headers());
-    if status.is_success() {
-        Some(response_to_raw_stream(response, timeout_ms, cancel_token).await)
-    } else {
-        Some(status_response_error(response, cancel_token).await)
-    }
-}
-
 async fn send_http_retry_with_callback<F, G>(
-    client: &reqwest::Client,
     request_plan: &ProviderStreamingHttpRequestPlan,
     request_body: &ProviderHttpRequestBody,
-    timeout_ms: u64,
+    watchdog: &mut ProviderCallWatchdog,
     cancel_token: &RunCancelToken,
     on_sse_line: &mut F,
     on_progress: &mut G,
@@ -462,17 +420,26 @@ where
     F: FnMut(&str),
     G: FnMut(),
 {
-    let outbound = build_request(client, request_plan, request_body, None).ok()?;
-    let response = send_request_with_cancel_and_progress(outbound, cancel_token, on_progress)
+    let client = shared_http_client().ok()?;
+    let outbound = build_request(&client, request_plan, request_body, None).ok()?;
+    watchdog.enter(ProviderCallPhase::Ttft);
+    let response = match watchdog
+        .guard_with_progress(outbound.send(), cancel_token, on_progress)
         .await
-        .ok()?;
+    {
+        ProviderWait::Ready(Ok(response)) => response,
+        ProviderWait::Ready(Err(_)) | ProviderWait::Cancelled => return None,
+        ProviderWait::Deadline { phase, budget } => {
+            return Some(ProviderCallWatchdog::timeout_outcome(phase, budget, None));
+        }
+    };
     let status = response.status();
     observe_response(request_plan, status, response.headers());
     if status.is_success() {
         Some(
             response_to_raw_stream_with_callback(
                 response,
-                timeout_ms,
+                watchdog,
                 on_sse_line,
                 on_progress,
                 cancel_token,
@@ -480,58 +447,16 @@ where
             .await,
         )
     } else {
-        Some(status_response_error(response, cancel_token).await)
-    }
-}
-
-async fn send_request_with_cancel(
-    outbound: reqwest::RequestBuilder,
-    cancel_token: &RunCancelToken,
-) -> Result<Response, ProviderStreamingTransportOutcome> {
-    tokio::select! {
-        response = outbound.send() => response.map_err(|error| {
-            transport_error(error.to_string(), error.status().map(|status| status.as_u16()))
-        }),
-        () = cancel_token.cancelled() => Err(transport_error("provider streaming 已取消", None)),
-    }
-}
-
-async fn send_request_with_cancel_and_progress<F>(
-    outbound: reqwest::RequestBuilder,
-    cancel_token: &RunCancelToken,
-    on_progress: &mut F,
-) -> Result<Response, ProviderStreamingTransportOutcome>
-where
-    F: FnMut(),
-{
-    let send = outbound.send();
-    tokio::pin!(send);
-    let mut progress_sleep = Box::pin(tokio::time::sleep(Duration::from_millis(250)));
-    loop {
-        tokio::select! {
-            response = &mut send => {
-                return response.map_err(|error| {
-                    transport_error(error.to_string(), error.status().map(|status| status.as_u16()))
-                });
-            }
-            () = &mut progress_sleep => {
-                on_progress();
-                progress_sleep
-                    .as_mut()
-                    .reset(tokio::time::Instant::now() + Duration::from_millis(250));
-            }
-            () = cancel_token.cancelled() => {
-                return Err(transport_error("provider streaming 已取消", None));
-            }
-        }
+        Some(status_response_error(response, watchdog, cancel_token).await)
     }
 }
 
 async fn status_response_error(
     response: Response,
+    watchdog: &mut ProviderCallWatchdog,
     cancel_token: &RunCancelToken,
 ) -> ProviderStreamingTransportOutcome {
-    match status_response_parts(response, cancel_token).await {
+    match status_response_parts(response, watchdog, cancel_token).await {
         Ok(parts) => parts.into_error(),
         Err(error) => error,
     }
@@ -556,13 +481,14 @@ impl StatusResponseParts {
 
 async fn status_response_parts(
     response: Response,
+    watchdog: &mut ProviderCallWatchdog,
     cancel_token: &RunCancelToken,
 ) -> Result<StatusResponseParts, ProviderStreamingTransportOutcome> {
     let status = response.status().as_u16();
     let retry_after_ms = parse_retry_after(response.headers())
         .and_then(|duration| u64::try_from(duration.as_millis()).ok());
     let request_id = provider_request_id(response.headers());
-    let message = match response_to_text(response, cancel_token).await {
+    let message = match response_to_text(response, watchdog, cancel_token).await {
         Ok(message) if !message.trim().is_empty() => message,
         Ok(_) => "provider 返回错误状态".to_owned(),
         Err(error) => return Err(error),
@@ -585,19 +511,24 @@ pub(super) fn transport_error(
     ))
 }
 
-async fn fallback_to_non_stream_responses(
-    input: &ProviderHttpTransportInput,
-    original_error: ProviderStreamingTransportOutcome,
-    cancel_token: &RunCancelToken,
-) -> AxonResult<ProviderStreamingTransportOutcome> {
-    fallback_to_non_stream_responses_with_callback(
-        input,
-        original_error,
-        cancel_token,
-        &mut |_| {},
-        &mut || {},
+/// 把 reqwest 的派发错误按结构化错误种类归因。
+///
+/// reqwest 的 Display 只给「error sending request for url」，掉线细节在 source 里，
+/// 按文本会落进无法归因的兜底码；这里直接用 `is_timeout` / 其余连接类错误定码，
+/// 保证掉线仍然留给外层渠道重试。
+fn network_error(error: reqwest::Error) -> ProviderStreamingTransportOutcome {
+    let failure_kind = if error.is_timeout() {
+        ProviderStreamingTransportFailureKind::Timeout
+    } else {
+        ProviderStreamingTransportFailureKind::Connection
+    };
+    ProviderStreamingTransportOutcome::Error(
+        ProviderStreamingTransportError::new(
+            error.to_string(),
+            error.status().map(|status| status.as_u16()),
+        )
+        .with_failure_kind(failure_kind),
     )
-    .await
 }
 
 fn non_stream_fallback_timeout_ms(timeout_ms: u64) -> u64 {
@@ -608,6 +539,7 @@ async fn fallback_to_non_stream_responses_with_callback<F, G>(
     input: &ProviderHttpTransportInput,
     original_error: ProviderStreamingTransportOutcome,
     cancel_token: &RunCancelToken,
+    watchdog: &mut ProviderCallWatchdog,
     on_sse_line: &mut F,
     on_progress: &mut G,
 ) -> AxonResult<ProviderStreamingTransportOutcome>
@@ -640,22 +572,35 @@ where
         Ok(outbound) => outbound,
         Err(outcome) => return Ok(non_stream_fallback_failed(original_error, outcome)),
     };
-    let response =
-        match send_request_with_cancel_and_progress(outbound, cancel_token, on_progress).await {
-            Ok(response) => response,
-            Err(error) => return Ok(non_stream_fallback_failed(original_error, error)),
-        };
+    watchdog.enter(ProviderCallPhase::Ttft);
+    let response = match watchdog
+        .guard_with_progress(outbound.send(), cancel_token, on_progress)
+        .await
+    {
+        ProviderWait::Ready(Ok(response)) => response,
+        ProviderWait::Ready(Err(error)) => {
+            let error = network_error(error);
+            return Ok(non_stream_fallback_failed(original_error, error));
+        }
+        ProviderWait::Deadline { phase, budget } => {
+            return Ok(ProviderCallWatchdog::timeout_outcome(phase, budget, None));
+        }
+        ProviderWait::Cancelled => {
+            return Ok(transport_error("provider streaming 已取消", None));
+        }
+    };
     let status = response.status();
     observe_response(&input.request_plan, status, response.headers());
     if !status.is_success() {
-        let error = status_response_error(response, cancel_token).await;
+        let error = status_response_error(response, watchdog, cancel_token).await;
         return Ok(non_stream_fallback_failed(original_error, error));
     }
     let status = status.as_u16();
-    let body = match response_to_text_with_progress(response, cancel_token, on_progress).await {
-        Ok(body) => body,
-        Err(error) => return Ok(non_stream_fallback_failed(original_error, error)),
-    };
+    let body =
+        match response_to_text_with_progress(response, watchdog, cancel_token, on_progress).await {
+            Ok(body) => body,
+            Err(error) => return Ok(non_stream_fallback_failed(original_error, error)),
+        };
     let raw_stream = match openai_responses_non_stream_to_raw_stream(&body) {
         Ok(raw_stream) => raw_stream,
         Err(error) => {
