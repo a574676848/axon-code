@@ -171,7 +171,8 @@ fn activation_snapshot_matches_projection_and_supports_fast_recovery() {
             exists: true,
             next_sequence: 3,
             active_turn_id: None,
-            last_turn_id: None,
+            // 收口后 active 为空，但最近一轮仍然记得：崩溃续跑靠它判定复用。
+            last_turn_id: Some("active".to_owned()),
         }
     );
     assert_eq!(
