@@ -1,0 +1,73 @@
+{
+  "capturedAt": "2026-12-04T23:09:52+08:00",
+  "commit": "4a769caf6",
+  "windowDays": 7,
+  "metrics": {
+    "provider_request_p50_ms": 25760.0,
+    "provider_request_p95_ms": 389708.80000000005,
+    "request_body_bytes_p95": 2897953.2,
+    "turn_total_ms_p95": 517468.75,
+    "turn_provider_ms_p95": 44108.666666666664,
+    "rss_bytes_max": 1007493120.0,
+    "cpu_percent_p95": 33.085259649999976,
+    "session_io_p95_ms": 1400.5,
+    "rollover_events": 0
+  },
+  "samples": {
+    "provider_requests": 1217,
+    "body_sizes": 57,
+    "turn_summaries": 726,
+    "resource_samples": 9662,
+    "io_samples": 1831
+  },
+  "channels": {
+    "deepseek-flash|deepseek": {
+      "samples": 1,
+      "p50_ms": 896.0,
+      "p95_ms": 896.0,
+      "max_ms": 896.0
+    },
+    "deepseek-v4.1-flash|deepseek": {
+      "samples": 1,
+      "p50_ms": 30945.0,
+      "p95_ms": 30945.0,
+      "max_ms": 30945.0
+    },
+    "deepseek-v4.1-flash|sm-wenwen-chat": {
+      "samples": 585,
+      "p50_ms": 50390.0,
+      "p95_ms": 626316.9999999999,
+      "max_ms": 2349605.0
+    },
+    "deepseek-v4.1-flash|tokenrhythm": {
+      "samples": 3,
+      "p50_ms": 643063.0,
+      "p95_ms": 704479.9,
+      "max_ms": 711304.0
+    },
+    "deepseek-v4.1-flash|tokenrouter": {
+      "samples": 1,
+      "p50_ms": 166369.0,
+      "p95_ms": 166369.0,
+      "max_ms": 166369.0
+    },
+    "fast_model|sm-wenwen-chat": {
+      "samples": 181,
+      "p50_ms": 4888.0,
+      "p95_ms": 18967.0,
+      "max_ms": 1002757.0
+    },
+    "fast_model|tokenplus": {
+      "samples": 441,
+      "p50_ms": 26988.0,
+      "p95_ms": 70408.0,
+      "max_ms": 314846.0
+    },
+    "gemini-4-neon|cpa": {
+      "samples": 4,
+      "p50_ms": 11450.5,
+      "p95_ms": 16117.25,
+      "max_ms": 16217.0
+    }
+  }
+}

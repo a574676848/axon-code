@@ -77,6 +77,17 @@ mod provider_capabilities;
 
 pub use provider_capabilities::{ProviderCapabilities, ThinkingOffWire};
 
+#[path = "provider_defaults.rs"]
+mod provider_defaults;
+
+pub use provider_defaults::{
+    DEFAULT_COMPACTION_HEADROOM_TOKENS, DEFAULT_COMPACTION_RETAIN_RATIO,
+    DEFAULT_COMPACTION_RETRIES, DEFAULT_COMPACTION_THRESHOLD_RATIO, DEFAULT_MAX_OVERFLOW_RETRIES,
+    DEFAULT_STREAM_IDLE_TIMEOUT_MS, DEFAULT_TOOL_RESULT_PRUNE_HEAD_CHARS,
+    DEFAULT_TOOL_RESULT_PRUNE_TAIL_CHARS, DEFAULT_TOOL_RESULT_PRUNE_THRESHOLD_CHARS,
+    TOOL_RESULT_PRUNE_MARKER,
+};
+
 /// Provider 默认 HTTP/SSE 传输。
 pub const PROVIDER_WIRE_TRANSPORT_HTTP: &str = "http";
 /// Provider WebSocket 传输。

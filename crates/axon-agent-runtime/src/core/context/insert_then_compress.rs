@@ -79,6 +79,21 @@ impl CompressionPolicy {
     /// `context_window == 0` 表示模型未声明窗口，返回 `Ok(None)`（禁用压缩）；
     /// 阈值超出 `0.0..=1.0` 属于配置错误。
     pub fn for_context_window(context_window: u64, threshold: f64) -> AxonResult<Option<Self>> {
+        Self::for_window_budget(context_window, threshold, 0, 0)
+    }
+
+    /// 按窗口、请求级输出预留与压缩余量推导策略。
+    ///
+    /// 触发线对齐 DSH `compaction-basic`：`floor(min(W × ratio, W − O − headroom))`。
+    /// `output_reservation_tokens` 是本次请求声明的输出上限（未声明时取插件默认），
+    /// `headroom_tokens` 是压缩额外余量。两者之和必须小于窗口，否则该模型的配置
+    /// 自相矛盾，直接报错而不是悄悄放宽触发线。
+    pub fn for_window_budget(
+        context_window: u64,
+        threshold: f64,
+        output_reservation_tokens: u64,
+        headroom_tokens: u64,
+    ) -> AxonResult<Option<Self>> {
         if !(0.0..=1.0).contains(&threshold) {
             return Err(AxonError::runtime_failure(format!(
                 "自动压缩阈值必须在 0.0-1.0 之间，当前值：{threshold}"
@@ -87,8 +102,17 @@ impl CompressionPolicy {
         if context_window == 0 {
             return Ok(None);
         }
+        let reserved_tokens = output_reservation_tokens.saturating_add(headroom_tokens);
+        if reserved_tokens >= context_window {
+            return Err(AxonError::runtime_failure(format!(
+                "上下文窗口不足以容纳输出预留与压缩余量：context_window={context_window}, \
+                 output_reservation={output_reservation_tokens}, headroom={headroom_tokens}"
+            )));
+        }
         // context_window 不会超过 f64 精度范围（2^53），精度损失可接受。
-        let trigger_tokens = ((context_window as f64 * threshold).round() as u64).max(1);
+        let ratio_line = (context_window as f64 * threshold).floor() as u64;
+        let budget_line = context_window - reserved_tokens;
+        let trigger_tokens = ratio_line.min(budget_line).max(1);
         Ok(Some(Self {
             trigger_tokens,
             context_window,

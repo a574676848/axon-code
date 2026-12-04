@@ -224,9 +224,16 @@ pub(super) fn run_provider_single_channel(
         model_id: &transport_plan.model_id,
     };
 
-    let compression_policy = CompressionPolicy::for_context_window(
+    // 触发线对齐 DSH：min(W × ratio, W − 输出预留 − 压缩余量)。
+    // 输出预留取本次请求声明的上限，未声明时用插件默认（与 DSH llm-pi-ai 一致）。
+    let output_reservation_tokens = channel_model
+        .max_output_tokens
+        .unwrap_or(axon_config::DEFAULT_MODEL_MAX_OUTPUT_TOKENS);
+    let compression_policy = CompressionPolicy::for_window_budget(
         channel_model.context_window,
         request.auto_compaction_threshold,
+        output_reservation_tokens,
+        axon_config::DEFAULT_COMPACTION_HEADROOM_TOKENS,
     )
     .map_err(|error| {
         Box::new(agent_run_execution_error_from_axon_error::<RunToolReceipt>(

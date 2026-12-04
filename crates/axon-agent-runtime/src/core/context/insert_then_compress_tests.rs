@@ -59,6 +59,31 @@ fn test_policy_for_context_window() {
 }
 
 #[test]
+fn test_policy_for_window_budget_follows_dsh_formula() {
+    // 输出预留较小：比例线生效（1,000,000 × 0.8 = 800,000 小于 806,464）。
+    let ratio_bound = CompressionPolicy::for_window_budget(1_000_000, 0.8, 128_000, 65_536)
+        .expect("合法配置")
+        .expect("窗口非零");
+    assert_eq!(ratio_bound.trigger_tokens, 800_000);
+
+    // 输出预留较大：预算线生效（1,000,000 − 384,000 − 65,536 = 550,464）。
+    let budget_bound = CompressionPolicy::for_window_budget(1_000_000, 0.8, 384_000, 65_536)
+        .expect("合法配置")
+        .expect("窗口非零");
+    assert_eq!(budget_bound.trigger_tokens, 550_464);
+}
+
+#[test]
+fn test_policy_for_window_budget_rejects_reservation_that_exhausts_the_window() {
+    // 输出预留本身就占满窗口：配置自相矛盾。
+    assert!(CompressionPolicy::for_window_budget(128_000, 0.8, 128_000, 0).is_err());
+    // 预留与余量之和超过窗口。
+    assert!(CompressionPolicy::for_window_budget(100_000, 0.8, 40_000, 60_000).is_err());
+    // 边界：两者之和恰好等于窗口同样拒绝。
+    assert!(CompressionPolicy::for_window_budget(100_000, 0.8, 34_464, 65_536).is_err());
+}
+
+#[test]
 fn test_estimated_history_tokens() {
     let messages = vec![
         message_with_chars("system", 400),
