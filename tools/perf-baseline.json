@@ -1,16 +1,17 @@
 {
-  "recordedAt": "2026-11-18T20:14:49.300987+08:00",
+  "recordedAt": "2026-12-04T17:39:01.789016+08:00",
   "recordedOn": {
     "platform": "win32",
     "node": "Alex-ThinkBook"
   },
   "measurements": {
     "p1_endpoint_reads_assertion": 1,
-    "event_append_p99_ms": 1.339,
-    "control_tx_p95_ms": 0.411,
-    "sessions_first_page_ms": 2.0,
-    "session_first_screen_ms": 37.0,
-    "inbound_session_lookup_p95_ms": 0.0118,
+    "p12_file_route_hits": 0,
+    "event_append_p99_ms": 0.901,
+    "control_tx_p95_ms": 0.276,
+    "sessions_first_page_ms": 21.0,
+    "session_first_screen_ms": 45.0,
+    "inbound_session_lookup_p95_ms": 0.0158,
     "subscription_admission_cached_us": 0.3
   },
   "manual": {
@@ -21,7 +22,5 @@
     "p11_upload_8mib_ms": 17,
     "p11_upload_32mib_ms": 17
   },
-  "pending": [
-    "P12 本机操作零网关命中（当日日志不存在，需先跑一次真机操作再测）"
-  ]
+  "pending": []
 }

@@ -427,6 +427,21 @@ async fn handoff_dispatches_backend_with_voice_flag_and_announces_completion() {
     assert_eq!(ingress.front_completed().len(), 2);
 }
 
+/// 等待会话取消真正落到 `cancelled_sessions`。
+///
+/// 取消由网关异步派发，用固定 sleep 当同步在整仓并发跑测试时不够用（机器被占满时
+/// 60ms 窗口里事件还没派发到控制面），断言会随机拿到空列表。这里改成轮询到条件成立
+/// 或超时；超时后仍由调用方的断言给出真实差异。
+async fn wait_until_cancelled(control: &RecordingSessionControl, expected: &str) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < deadline {
+        if control.cancelled_sessions.lock().unwrap().as_slice() == [expected.to_owned()] {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
 #[tokio::test]
 async fn user_cancel_stops_only_front_brain_while_cancel_handoff_cancels_agent_run() {
     let ingress = RecordingIngress::idle();
@@ -480,6 +495,7 @@ async fn user_cancel_stops_only_front_brain_while_cancel_handoff_cancels_agent_r
     send_audio_frame(&mut socket).await;
     let second_turn = next_json_matching(&mut socket, |v| v["type"] == "turn").await;
     drain_epoch(&mut socket, second_turn["epoch"].as_u64().expect("epoch")).await;
+    wait_until_cancelled(&control, session_id()).await;
     assert_eq!(
         control.cancelled_sessions.lock().unwrap().as_slice(),
         &[session_id().to_owned()]

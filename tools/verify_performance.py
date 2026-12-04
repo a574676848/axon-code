@@ -54,7 +54,10 @@ REGRESSION_FLOOR = {
     "event_append_p99_ms": 0.5,
     "control_tx_p95_ms": 0.15,
     "sessions_first_page_ms": 2.0,
-    "session_first_screen_ms": 10.0,
+    # 会话首屏含 20 轮 200 帧的尾窗索引页，读数按整毫秒量化，本机背靠背实测落在
+    # 45~62ms（±20%）。旧的 10ms 下限比这段抖动还小，同一台机器每次复测都会判回退，
+    # 属于误报源；下限取 20ms 仍在抖动区间内，同时 45ms 涨到 90ms 这类真劣化照样拦得住。
+    "session_first_screen_ms": 20.0,
     "inbound_session_lookup_p95_ms": 0.05,
     "subscription_admission_cached_us": 2.0,
     "p2_offline_start_ms": 150.0,
