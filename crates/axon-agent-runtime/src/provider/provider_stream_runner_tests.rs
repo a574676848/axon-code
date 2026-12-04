@@ -59,6 +59,68 @@ fn structured_transport_error_separates_health_scopes() {
 }
 
 #[test]
+fn request_too_large_failure_is_failed_not_retried() {
+    let context = test_context();
+    let runner = ProviderStreamingRunnerRuntime;
+    let plan = runner.plan_initial(&context).unwrap();
+    // 真机报文：上游用 400001 拒绝整个请求体。旧分类器没命中任何短语，落进可重试的
+    // Unknown，于是系统拿同样的大请求盲重试。
+    let decision = runner
+        .complete_attempt(
+            &context,
+            plan,
+            ProviderStreamingTransportOutcome::Error(ProviderStreamingTransportError::new(
+                r#"{"code":400001,"message":"The request is invalid"}"#,
+                Some(400),
+            )),
+        )
+        .unwrap();
+
+    match decision {
+        ProviderStreamingRunnerDecision::Failed(error) => {
+            assert_eq!(error.failure.code_label(), "request_too_large");
+            assert!(!error.failure.is_retryable());
+            assert_eq!(
+                error.failure_kind,
+                ProviderStreamingTransportFailureKind::Request
+            );
+        }
+        ProviderStreamingRunnerDecision::Completed(_)
+        | ProviderStreamingRunnerDecision::Retry(_) => {
+            panic!("请求过大不得进入重试")
+        }
+    }
+}
+
+#[test]
+fn context_window_exceeded_failure_is_failed_not_retried() {
+    let context = test_context();
+    let runner = ProviderStreamingRunnerRuntime;
+    let plan = runner.plan_initial(&context).unwrap();
+    let decision = runner
+        .complete_attempt(
+            &context,
+            plan,
+            ProviderStreamingTransportOutcome::Error(ProviderStreamingTransportError::new(
+                "The input token count exceeds the maximum number of tokens allowed (1048576).",
+                Some(400),
+            )),
+        )
+        .unwrap();
+
+    match decision {
+        ProviderStreamingRunnerDecision::Failed(error) => {
+            assert_eq!(error.failure.code_label(), "context_window_exceeded");
+            assert!(!error.failure.is_retryable());
+        }
+        ProviderStreamingRunnerDecision::Completed(_)
+        | ProviderStreamingRunnerDecision::Retry(_) => {
+            panic!("上下文窗口溢出本次批次必须直接失败，不做同渠道重试")
+        }
+    }
+}
+
+#[test]
 fn anthropic_stream_errors_retry_with_original_messages() {
     for err_msg in [
         "provider tool-call 疑似上游截断",

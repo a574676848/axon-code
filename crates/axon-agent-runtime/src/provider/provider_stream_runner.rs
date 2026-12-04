@@ -13,10 +13,15 @@ use crate::{
 
 #[path = "provider_stream_runner/anchor.rs"]
 mod anchor;
+#[path = "provider_failure.rs"]
+mod provider_failure;
 #[path = "provider_stream_runner/retry.rs"]
 mod retry;
 
 use self::anchor::provider_streaming_anchor;
+use self::provider_failure::{
+    ProviderFailure, ProviderFailureCode, classify_provider_failure, phase_timeout_failure,
+};
 use self::retry::handle_transport_error;
 
 /// Provider transport 的统一重试策略。
@@ -152,7 +157,11 @@ pub struct ProviderStreamingAttemptPlan {
     pub reasons: Vec<String>,
 }
 
-/// Provider transport 失败类别。
+/// Provider transport 失败类别（兼容投影）。
+///
+/// 该枚举已从「分类与重试的事实源」降级为对外兼容投影：唯一的分类入口是
+/// [`ProviderFailureCode`]，重试只按错误码判定。保留它是因为 CLI 与会话运行态
+/// 仍在消费该字段；后续批次迁移完调用方后可直接删除。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProviderStreamingTransportFailureKind {
     /// 用户或上层主动取消。
@@ -181,22 +190,6 @@ pub enum ProviderStreamingTransportFailureKind {
     Unknown,
 }
 
-impl ProviderStreamingTransportFailureKind {
-    /// 是否允许在当前 provider 内重试。
-    #[must_use]
-    pub const fn is_retryable(self) -> bool {
-        matches!(
-            self,
-            Self::Connection
-                | Self::Timeout
-                | Self::RateLimited
-                | Self::Upstream
-                | Self::Incomplete
-                | Self::Unknown
-        )
-    }
-}
-
 /// provider 传输错误。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProviderStreamingTransportError {
@@ -204,8 +197,13 @@ pub struct ProviderStreamingTransportError {
     pub message: String,
     /// HTTP 状态码。
     pub http_status: Option<u16>,
-    /// 稳定失败类别。
+    /// 兼容失败类别。
+    ///
+    /// 该字段是 [`ProviderFailure::code`] 的投影，只为尚未迁移的调用方保留；
+    /// 重试与归因一律只看 `failure`，不得反向依赖这个类别。
     pub failure_kind: ProviderStreamingTransportFailureKind,
+    /// 统一失败归因：稳定错误码、可重试性与证据。
+    pub failure: ProviderFailure,
     /// Provider 要求的重试等待时间。
     pub retry_after_ms: Option<u64>,
     /// Provider 或边缘网关返回的请求 ID。
@@ -219,11 +217,15 @@ pub struct ProviderStreamingTransportError {
 
 impl ProviderStreamingTransportError {
     /// 根据状态码和消息创建结构化 transport 错误。
+    ///
+    /// 失败码由 [`classify_provider_failure`] 一次性判定，后续重试只消费该码。
     #[must_use]
     pub fn new(message: impl Into<String>, http_status: Option<u16>) -> Self {
         let message = message.into();
+        let failure = classify_provider_failure(http_status, &message);
         Self {
-            failure_kind: classify_transport_failure(http_status, &message),
+            failure_kind: failure.code.legacy_kind(),
+            failure,
             message,
             http_status,
             retry_after_ms: None,
@@ -232,13 +234,43 @@ impl ProviderStreamingTransportError {
         }
     }
 
+    /// 构造阶段化 deadline 到期的错误：码恒为 `Timeout`，证据与消息都带阶段名。
+    ///
+    /// 阶段名由 transport 层看门狗给出（`connect` / `upload` / `ttft` / `stream`）；
+    /// 重试策略只消费 `Timeout` 码，不再回头解析这句文案。
+    #[must_use]
+    pub fn phase_timeout(phase: &str, budget_ms: u64, http_status: Option<u16>) -> Self {
+        let failure = phase_timeout_failure(phase, budget_ms);
+        Self {
+            message: format!("provider 调用阶段超时：{}", failure.evidence),
+            http_status,
+            failure_kind: failure.code.legacy_kind(),
+            failure,
+            retry_after_ms: None,
+            request_id: None,
+            provider_event_type: None,
+        }
+    }
+
     /// 覆盖自动推导的失败类别。
     #[must_use]
-    pub const fn with_failure_kind(
+    pub fn with_failure_kind(
         mut self,
         failure_kind: ProviderStreamingTransportFailureKind,
     ) -> Self {
+        self.failure = ProviderFailure::new(
+            ProviderFailureCode::from_legacy_kind(failure_kind),
+            self.message.clone(),
+        );
         self.failure_kind = failure_kind;
+        self
+    }
+
+    /// 直接指定稳定失败码，并同步兼容类别。
+    #[must_use]
+    pub fn with_failure_code(mut self, code: ProviderFailureCode) -> Self {
+        self.failure = ProviderFailure::new(code, self.message.clone());
+        self.failure_kind = code.legacy_kind();
         self
     }
 
@@ -262,89 +294,6 @@ impl ProviderStreamingTransportError {
         self.provider_event_type = provider_event_type;
         self
     }
-}
-
-fn classify_transport_failure(
-    http_status: Option<u16>,
-    message: &str,
-) -> ProviderStreamingTransportFailureKind {
-    if is_provider_context_overflow_message(message) {
-        return ProviderStreamingTransportFailureKind::ContextOverflow;
-    }
-    match http_status {
-        Some(426) => return ProviderStreamingTransportFailureKind::Capability,
-        Some(408) => return ProviderStreamingTransportFailureKind::Timeout,
-        Some(429) => return ProviderStreamingTransportFailureKind::RateLimited,
-        Some(401 | 403) => return ProviderStreamingTransportFailureKind::Authentication,
-        Some(status) if status >= 500 => return ProviderStreamingTransportFailureKind::Upstream,
-        Some(status) if (400..500).contains(&status) => {
-            return ProviderStreamingTransportFailureKind::Request;
-        }
-        _ => {}
-    }
-    let message = message.to_lowercase();
-    if message.contains("已取消") || message.contains("cancelled") || message.contains("canceled")
-    {
-        ProviderStreamingTransportFailureKind::Cancelled
-    } else if message.contains("426")
-        || message.contains("upgrade required")
-        || message.contains("not supported")
-    {
-        ProviderStreamingTransportFailureKind::Capability
-    } else if message.contains("timeout") || message.contains("timed out") {
-        ProviderStreamingTransportFailureKind::Timeout
-    } else if message.contains("incomplete") || message.contains("缺少完成标记") {
-        ProviderStreamingTransportFailureKind::Incomplete
-    } else if UPSTREAM_STREAM_ABORTED_MARKERS
-        .iter()
-        .any(|marker| message.contains(marker))
-    {
-        // 中继/网关自己宣告「无法继续转发上游流」：上游链路已断，与渠道能力无关。
-        ProviderStreamingTransportFailureKind::Upstream
-    } else if message.contains("connection")
-        || message.contains("connect")
-        || message.contains("closed")
-        || message.contains("握手失败")
-    {
-        ProviderStreamingTransportFailureKind::Connection
-    } else if message.contains("protocol")
-        || message.contains("response.completed")
-        || message.contains("previous_response")
-        || message.contains("响应读取失败")
-    {
-        ProviderStreamingTransportFailureKind::Protocol
-    } else {
-        ProviderStreamingTransportFailureKind::Unknown
-    }
-}
-
-const PROVIDER_CONTEXT_OVERFLOW_MARKERS: &[&str] = &[
-    "context_length_exceeded",
-    "maximum context length",
-    "context length",
-    "context window",
-    "input token count exceeds",
-    "too many tokens",
-    "prompt is too long",
-    "input is too long",
-];
-
-/// 上游流转发中断的稳定标记；命中即判定为上游侧失败而非请求参数问题。
-const UPSTREAM_STREAM_ABORTED_MARKERS: &[&str] = &[
-    "forward upstream",
-    "upstream stream",
-    "upstream connection",
-    "stream aborted",
-    "无法转发上游",
-];
-
-/// 判断 Provider 错误是否明确表示输入超过上下文窗口。
-#[must_use]
-pub fn is_provider_context_overflow_message(message: &str) -> bool {
-    let message = message.to_ascii_lowercase();
-    PROVIDER_CONTEXT_OVERFLOW_MARKERS
-        .iter()
-        .any(|marker| message.contains(marker))
 }
 
 /// provider 传输结果。

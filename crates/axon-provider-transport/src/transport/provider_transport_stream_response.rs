@@ -6,11 +6,14 @@ use axon_agent_runtime::{ProviderStreamingTransportFailureKind, RunCancelToken};
 use eventsource_stream::{EventStreamError, Eventsource as _};
 use futures_util::StreamExt as _;
 use reqwest::Response;
-use tokio::time::Instant as TokioInstant;
 
 use crate::{ProviderStreamingTransportError, ProviderStreamingTransportOutcome};
 
-use super::{provider_response_failure::classify_terminal_event, transport_error};
+use super::{
+    provider_call_watchdog::{ProviderCallPhase, ProviderCallWatchdog, ProviderWait},
+    provider_response_failure::classify_terminal_event,
+    transport_error,
+};
 
 const OPENAI_COMPAT_STREAM_DONE_MARKER: &str = "[DONE]";
 const OPENAI_RESPONSES_COMPLETED_EVENT_TYPE: &str = "response.completed";
@@ -33,30 +36,17 @@ impl fmt::Display for ProviderBodyError {
 
 impl std::error::Error for ProviderBodyError {}
 
-pub(super) async fn response_to_raw_stream(
-    response: Response,
-    timeout_ms: u64,
-    cancel_token: &RunCancelToken,
-) -> ProviderStreamingTransportOutcome {
-    response_to_raw_stream_with_callback(
-        response,
-        timeout_ms,
-        &mut |_| {},
-        &mut || {},
-        cancel_token,
-    )
-    .await
-}
-
 pub(super) async fn response_to_text(
     response: Response,
+    watchdog: &mut ProviderCallWatchdog,
     cancel_token: &RunCancelToken,
 ) -> Result<String, ProviderStreamingTransportOutcome> {
-    response_to_text_with_progress(response, cancel_token, &mut || {}).await
+    response_to_text_with_progress(response, watchdog, cancel_token, &mut || {}).await
 }
 
 pub(super) async fn response_to_text_with_progress<F>(
     response: Response,
+    watchdog: &mut ProviderCallWatchdog,
     cancel_token: &RunCancelToken,
     on_progress: &mut F,
 ) -> Result<String, ProviderStreamingTransportOutcome>
@@ -66,18 +56,23 @@ where
     let status = response.status().as_u16();
     let mut body = Vec::new();
     let mut stream = response.bytes_stream();
-    let mut progress_sleep = Box::pin(tokio::time::sleep(Duration::from_millis(250)));
+    // 响应头已经到达：这段按流空闲窗口收口，避免错误体读取无限挂住。
+    watchdog.enter(ProviderCallPhase::Stream);
     loop {
-        let next = tokio::select! {
-            next = stream.next() => next,
-            () = &mut progress_sleep => {
-                on_progress();
-                progress_sleep
-                    .as_mut()
-                    .reset(TokioInstant::now() + Duration::from_millis(250));
-                continue;
+        watchdog.keep_alive();
+        let next = match watchdog
+            .guard_with_progress(stream.next(), cancel_token, on_progress)
+            .await
+        {
+            ProviderWait::Ready(next) => next,
+            ProviderWait::Deadline { phase, budget } => {
+                return Err(ProviderCallWatchdog::timeout_outcome(
+                    phase,
+                    budget,
+                    Some(status),
+                ));
             }
-            () = cancel_token.cancelled() => {
+            ProviderWait::Cancelled => {
                 return Err(transport_error("provider streaming 已取消", None));
             }
         };
@@ -97,7 +92,7 @@ where
 
 pub(super) async fn response_to_raw_stream_with_callback<F, G>(
     response: Response,
-    timeout_ms: u64,
+    watchdog: &mut ProviderCallWatchdog,
     on_sse_line: &mut F,
     on_progress: &mut G,
     cancel_token: &RunCancelToken,
@@ -114,23 +109,20 @@ where
     });
     let mut stream = guarded_body.eventsource();
     let mut completed = false;
-    let idle_timeout = Duration::from_millis(timeout_ms);
-    let mut idle_sleep = Box::pin(tokio::time::sleep(idle_timeout));
-    let mut progress_sleep = Box::pin(tokio::time::sleep(Duration::from_millis(250)));
+    // 响应头已经到达：后续等待按流空闲窗口收口；每个事件到达都重新计时，
+    // 因此长时间正常输出不会被误判为超时。
+    watchdog.enter(ProviderCallPhase::Stream);
     loop {
-        let event = tokio::select! {
-            event = stream.next() => event,
-            () = &mut idle_sleep => {
-                return read_timeout(status);
+        watchdog.keep_alive();
+        let event = match watchdog
+            .guard_with_progress(stream.next(), cancel_token, on_progress)
+            .await
+        {
+            ProviderWait::Ready(event) => event,
+            ProviderWait::Deadline { phase, budget } => {
+                return ProviderCallWatchdog::timeout_outcome(phase, budget, Some(status));
             }
-            () = &mut progress_sleep => {
-                on_progress();
-                progress_sleep
-                    .as_mut()
-                    .reset(TokioInstant::now() + Duration::from_millis(250));
-                continue;
-            }
-            () = cancel_token.cancelled() => {
+            ProviderWait::Cancelled => {
                 return transport_error("provider streaming 已取消", None);
             }
         };
@@ -139,9 +131,6 @@ where
         };
         match event {
             Ok(event) => {
-                idle_sleep
-                    .as_mut()
-                    .reset(TokioInstant::now() + idle_timeout);
                 let data = normalized_sse_event_data(&event.event, &event.data);
                 let data = data.trim();
                 if !data.is_empty() && data != OPENAI_COMPAT_STREAM_DONE_MARKER {
@@ -160,7 +149,10 @@ where
                     break;
                 }
             }
-            Err(error) => return stream_read_error(error, status),
+            Err(error) => {
+                let budget = watchdog.current_budget();
+                return stream_read_error(error, status, budget);
+            }
         }
     }
     if !completed {
@@ -174,20 +166,21 @@ where
     }
 }
 
-fn read_timeout(status: u16) -> ProviderStreamingTransportOutcome {
-    ProviderStreamingTransportOutcome::Error(
-        ProviderStreamingTransportError::new("provider streaming 响应读取超时", Some(status))
-            .with_failure_kind(ProviderStreamingTransportFailureKind::Timeout),
-    )
-}
-
 fn stream_read_error(
     error: EventStreamError<ProviderBodyError>,
     status: u16,
+    stream_budget: Duration,
 ) -> ProviderStreamingTransportOutcome {
     match error {
-        EventStreamError::Transport(ProviderBodyError::Transport(error)) if error.is_timeout() => {
-            read_timeout(status)
+        EventStreamError::Transport(ProviderBodyError::Transport(failure))
+            if failure.is_timeout() =>
+        {
+            // 底层读超时同样按流空闲阶段归因，不让它退化成通用读取失败。
+            ProviderCallWatchdog::timeout_outcome(
+                ProviderCallPhase::Stream,
+                stream_budget,
+                Some(status),
+            )
         }
         EventStreamError::Transport(ProviderBodyError::Transport(_)) => {
             ProviderStreamingTransportOutcome::Error(

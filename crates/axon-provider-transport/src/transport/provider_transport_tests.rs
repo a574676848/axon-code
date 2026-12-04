@@ -16,6 +16,12 @@ const LOCAL_HTTP_TEST_TIMEOUT: Duration = Duration::from_millis(500);
 const LOCAL_HTTP_TEST_TIMEOUT_MS: u64 = 500;
 const HTTP_HEADER_END: &[u8] = b"\r\n\r\n";
 const TEST_AUTH_TOKEN: &str = "prewarm-token";
+/// TTFT 用例里「上游在此时间内一个字节都不回」的静默时长。
+const TTFT_SILENCE_MS: u64 = 900;
+/// TTFT 用例的预算上限：必须明显小于静默时长，才能证明是预算到点收口。
+const TTFT_BUDGET_MS: u64 = 150;
+/// TTFT 用例允许的收口总时长上界，只用于证明「没有一直挂着」。
+const TTFT_SETTLE_LIMIT: Duration = Duration::from_secs(5);
 
 #[test]
 fn bearer_fallback_requires_explicit_provider_instruction() {
@@ -165,7 +171,7 @@ fn http_transport_defers_dropped_connection_to_outer_retry() {
     let ProviderStreamingTransportOutcome::Error(error) = outcome else {
         panic!("内层 transport 不得重发流式请求")
     };
-    assert!(error.failure_kind.is_retryable());
+    assert!(error.failure.is_retryable());
 }
 
 #[test]
@@ -375,7 +381,73 @@ fn http_stream_read_timeout_after_headers_returns_error() {
         error.failure_kind,
         ProviderStreamingTransportFailureKind::Timeout
     );
-    assert!(error.message.contains("响应读取超时"));
+    assert!(
+        error.message.contains("阶段=stream"),
+        "流空闲超时同样要带阶段名：{}",
+        error.message
+    );
+}
+
+/// 建连成功但上游零字节：必须在 TTFT 上限内收口成带阶段名的 Timeout。
+///
+/// 真机故障形态是「请求已发出、上游 992 秒一个字节不回」，而默认 300s 的流空闲超时
+/// 只覆盖响应流已经开始之后，这一段此前没有任何上界。
+#[tokio::test]
+async fn http_transport_settles_silent_upstream_as_ttft_timeout() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        stream
+            .set_read_timeout(Some(LOCAL_HTTP_TEST_TIMEOUT))
+            .unwrap();
+        let _head = read_http_request(&mut stream);
+        // 建连与请求读取都已完成，却一个字节都不回：模拟上游静默。
+        std::thread::sleep(Duration::from_millis(TTFT_SILENCE_MS));
+    });
+    let input = ProviderHttpTransportInput {
+        request_plan: test_request_plan(&format!("http://{address}/v1/responses")),
+        timeout_ms: 10_000,
+        enable_request_compression: false,
+    };
+    let budgets = ProviderCallBudgets {
+        connect: Duration::from_millis(2_000),
+        upload: Duration::from_millis(2_000),
+        ttft: Duration::from_millis(TTFT_BUDGET_MS),
+        stream_idle: Duration::from_millis(2_000),
+    };
+
+    let started = std::time::Instant::now();
+    let outcome = send_http_async_with_line_progress_and_budgets(
+        input,
+        &mut |_: &str| {},
+        &mut || {},
+        budgets,
+        &RunCancelToken::default(),
+    )
+    .await
+    .expect("TTFT 到期必须返回 transport outcome");
+    let elapsed = started.elapsed();
+    let _ = server.join();
+
+    let ProviderStreamingTransportOutcome::Error(error) = outcome else {
+        panic!("上游零字节必须收口成错误 outcome");
+    };
+    assert_eq!(
+        error.failure_kind,
+        ProviderStreamingTransportFailureKind::Timeout
+    );
+    assert_eq!(error.failure.code_label(), "timeout");
+    assert!(error.failure.is_retryable());
+    assert!(
+        error.message.contains("阶段=ttft"),
+        "首字节超时必须带阶段名：{}",
+        error.message
+    );
+    assert!(
+        elapsed < TTFT_SETTLE_LIMIT,
+        "必须在 TTFT 预算附近收口，实际耗时 {elapsed:?}"
+    );
 }
 
 #[test]
@@ -458,9 +530,13 @@ fn http_stream_partial_body_disconnect_returns_connection_error() {
             .send()
             .await
             .unwrap();
-        response_to_raw_stream(
+        let mut watchdog =
+            ProviderCallWatchdog::start(ProviderCallBudgets::for_call(LOCAL_HTTP_TEST_TIMEOUT_MS));
+        response_to_raw_stream_with_callback(
             response,
-            LOCAL_HTTP_TEST_TIMEOUT_MS,
+            &mut watchdog,
+            &mut |_: &str| {},
+            &mut || {},
             &RunCancelToken::default(),
         )
         .await

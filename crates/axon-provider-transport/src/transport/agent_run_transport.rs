@@ -355,7 +355,8 @@ impl AgentRunProviderTransportSession {
     }
 
     fn record_request_failure(&self, error: &ProviderStreamingTransportError) {
-        if !error.failure_kind.is_retryable() {
+        // 只按统一错误码判定重试，不再看失败类别或 Provider 原文。
+        if !error.failure.is_retryable() {
             return;
         }
         let mut state = self
@@ -421,7 +422,8 @@ fn record_retry_gate(
     state: &mut ProviderTransportSessionState,
     error: &ProviderStreamingTransportError,
 ) {
-    if error.failure_kind.is_retryable() {
+    // 只按统一错误码判定重试，不再看失败类别或 Provider 原文。
+    if error.failure.is_retryable() {
         state.retry_attempt = state.retry_attempt.saturating_add(1);
         state.retry_not_before =
             Some(Instant::now() + retry_delay(state.retry_attempt, error.retry_after_ms));
