@@ -191,18 +191,43 @@ fn process_group_signal_command(process_group: i32, signal: &str) -> Command {
     command
 }
 
+/// `taskkill` 在目标进程已不存在时的退出码（`ERROR: The process "..." not found`）。
+///
+/// 判活与 taskkill 是两次独立观察，进程完全可能在这段窗口里自行退出：高负载下整套
+/// 测试并行跑满 CPU 时这个窗口会稳定复现。此时回收目标（整棵树已终止）已经达成，
+/// 不能把观察竞态报成回收失败。
+#[cfg(windows)]
+const TASKKILL_PROCESS_NOT_FOUND: i32 = 128;
+
+/// taskkill 失败后重试前的退避：与被终止进程的退出过程相撞时，退避一次即可错开。
+#[cfg(windows)]
+const TASKKILL_RETRY_BACKOFF_MS: u64 = 50;
+
 #[cfg(windows)]
 fn terminate_process_tree(pid: u32) -> io::Result<()> {
-    let status = non_interactive_command("taskkill")
-        .args(["/PID", &pid.to_string(), "/T", "/F"])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()?;
-    if status.success() {
-        Ok(())
-    } else {
-        Err(io::Error::other("taskkill failed for managed process"))
+    let mut last_failure = String::new();
+    for attempt in 0..2 {
+        if attempt > 0 {
+            std::thread::sleep(std::time::Duration::from_millis(TASKKILL_RETRY_BACKOFF_MS));
+        }
+        let output = non_interactive_command("taskkill")
+            .args(["/PID", &pid.to_string(), "/T", "/F"])
+            .stdout(Stdio::null())
+            .output()?;
+        if output.status.success() || output.status.code() == Some(TASKKILL_PROCESS_NOT_FOUND) {
+            return Ok(());
+        }
+        // 带上退出码与 stderr 原文：这条报错此前只有一句笼统文案，真出现回收失败时
+        // 现场无法判断是「已被别的路径收掉」还是「权限拒绝」，只能靠猜。
+        last_failure = format!(
+            "code={:?} stderr={}",
+            output.status.code(),
+            String::from_utf8_lossy(&output.stderr).trim()
+        );
     }
+    Err(io::Error::other(format!(
+        "taskkill failed for managed process: {last_failure}"
+    )))
 }
 
 /// 进程启动标识：判「同一个 PID 是否仍是同一个进程」的第二身份。

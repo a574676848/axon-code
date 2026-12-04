@@ -45,6 +45,7 @@
 * **功能测试**：`cargo test --workspace` (包含针对特定 package 的单元测试与集成测试)
 * **架构合规**：`tools/verify-architecture.ps1`
 * **代码清理**：`git diff --check` (确保无杂乱空白行与遗留痕迹)
+* **门禁隔离 (CRITICAL)**：凡是会执行仓库代码的门禁（`cargo test`、性能测量）必须经 `pwsh -File tools/run-full-gates.ps1` 运行。该脚本把测试与测量放进临时 `USERPROFILE`/`HOME` 与临时运行态根，并在收工校验真实 daemon 仍存活；直接裸跑 `cargo test --workspace` 会连上真实 `~/.axon`，与运行中的 daemon 抢租约与写锁，daemon 会因 lease fencing 自行退出，桌面端随即报「网关响应超时」。
 
 #### 前端门禁质量校验 (axon-desktop 桌面应用，必须执行)
 
