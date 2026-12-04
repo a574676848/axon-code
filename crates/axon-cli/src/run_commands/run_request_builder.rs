@@ -6,7 +6,6 @@ use std::{
     sync::{Arc, Mutex, RwLock},
     time::Duration,
 };
-use uuid::Uuid;
 
 use axon_agent_runtime::{
     AgentControlRuntime, AgentGraphStore, AgentPath, ProviderStructuredOutputContract,
@@ -63,6 +62,8 @@ pub(super) struct RunRequestAssemblyInput {
 }
 
 pub(super) fn assemble_run_request(input: RunRequestAssemblyInput) -> RunRequest {
+    // 先算出调用标识：它借用 interaction / session / prompt，不能等到字段搬运之后。
+    let invocation_id = invocation_id_for(&input.interaction_id, &input.session_id, &input.prompt);
     RunRequest {
         client_channel: input.client_channel,
         config_path: input.config_path,
@@ -78,7 +79,7 @@ pub(super) fn assemble_run_request(input: RunRequestAssemblyInput) -> RunRequest
         //
         // 子代理执行不是入站事实，`interaction_id` 为空串：继续用随机值，否则所有子代理
         // 会共用同一个调用标识。
-        invocation_id: invocation_id_for(&input.interaction_id),
+        invocation_id,
         resumed_from: input.resumed_from,
         parent_session_id: input.parent_session_id,
         parent_thread_id: input.parent_thread_id,
@@ -119,13 +120,19 @@ pub(super) fn assemble_run_request(input: RunRequestAssemblyInput) -> RunRequest
     }
 }
 
-/// 调用标识：有交互时按交互派生，保证重投同一交互得到同一 turn。
-fn invocation_id_for(interaction_id: &str) -> String {
-    if interaction_id.is_empty() {
-        // 子代理不是入站事实：没有交互可派生，必须保持唯一。
-        return Uuid::new_v4().to_string();
+/// 调用标识：有交互时按交互派生；没有交互（子代理）时按「会话 + 提示词」派生。
+///
+/// 两条路径都必须满足同一条性质：同一件工作重试或崩溃重投时得到同一个标识，
+/// 不同工作之间互不相同。子代理没有 `interaction_id`，改用会话标识加提示词哈希，
+/// 同一子任务的重复派发稳定命中，同一会话里的不同子任务仍然互异。
+fn invocation_id_for(interaction_id: &str, session_id: &str, prompt: &str) -> String {
+    if !interaction_id.is_empty() {
+        return interaction_id.to_owned();
     }
-    interaction_id.to_owned()
+    use std::hash::{Hash as _, Hasher as _};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    prompt.hash(&mut hasher);
+    format!("{session_id}-{:016x}", hasher.finish())
 }
 
 #[cfg(test)]
@@ -134,8 +141,8 @@ mod tests {
 
     #[test]
     fn invocation_id_is_stable_for_the_same_interaction() {
-        let first = invocation_id_for("interaction-abc");
-        let second = invocation_id_for("interaction-abc");
+        let first = invocation_id_for("interaction-abc", "session-1", "prompt");
+        let second = invocation_id_for("interaction-abc", "session-1", "prompt");
         assert_eq!(first, second, "同一交互重复装配必须得到同一调用标识");
         assert_eq!(first, "interaction-abc");
     }
@@ -143,17 +150,29 @@ mod tests {
     #[test]
     fn invocation_id_differs_between_interactions() {
         assert_ne!(
-            invocation_id_for("interaction-a"),
-            invocation_id_for("interaction-b")
+            invocation_id_for("interaction-a", "session-1", "prompt"),
+            invocation_id_for("interaction-b", "session-1", "prompt")
         );
     }
 
     #[test]
-    fn agentless_runs_still_get_unique_invocation_ids() {
-        // 子代理没有交互：必须每次不同，否则所有子代理会共用同一个 turn 标识。
-        let first = invocation_id_for("");
-        let second = invocation_id_for("");
-        assert!(!first.is_empty());
-        assert_ne!(first, second);
+    fn subagent_invocation_is_stable_across_retries() {
+        // 子代理没有交互：同一会话、同一提示词的重试必须复用同一标识，
+        // 否则崩溃重投会给同一个子任务新建一轮。
+        let first = invocation_id_for("", "subagent-session-1", "整理这份日志");
+        let second = invocation_id_for("", "subagent-session-1", "整理这份日志");
+        assert_eq!(first, second);
+    }
+
+    #[test]
+    fn subagent_invocations_differ_across_sessions_and_prompts() {
+        assert_ne!(
+            invocation_id_for("", "subagent-session-1", "任务甲"),
+            invocation_id_for("", "subagent-session-2", "任务甲")
+        );
+        assert_ne!(
+            invocation_id_for("", "subagent-session-1", "任务甲"),
+            invocation_id_for("", "subagent-session-1", "任务乙")
+        );
     }
 }

@@ -21,6 +21,12 @@ use axon_session::{
 
 /// 单次启动允许收口的线程数上限，避免异常数据把启动拖长。
 const RECONCILE_MAX_THREADS: usize = 64;
+/// 单次启动用于收敛的总时间预算。
+///
+/// 判据虽然是索引级的，但每个命中线程仍要读一次激活快照（全量解析该线程事件）；
+/// 归档线程可能历史很长，不加预算就会把启动耗时交给数据规模决定。超预算即停止，
+/// 剩余线程留给下一次启动，收敛本身是幂等的。
+const RECONCILE_BUDGET: std::time::Duration = std::time::Duration::from_millis(200);
 
 /// 收口陈旧 Active 轮次，返回本次收口的线程数。
 pub(crate) fn reconcile_stale_open_turns(runtime_root: &Path, now_ms: u64) -> usize {
@@ -54,7 +60,13 @@ pub(crate) fn reconcile_stale_open_turns(runtime_root: &Path, now_ms: u64) -> us
 
     let service = ThreadService::new(JsonlThreadEventStore);
     let mut reconciled = 0_usize;
+    let started = std::time::Instant::now();
+    let mut skipped = 0_usize;
     for thread_id in stale {
+        if started.elapsed() >= RECONCILE_BUDGET {
+            skipped = skipped.saturating_add(1);
+            continue;
+        }
         let activation = match service.read_thread_activation(runtime_root, &thread_id) {
             Ok(activation) => activation,
             Err(error) => {
@@ -91,8 +103,35 @@ pub(crate) fn reconcile_stale_open_turns(runtime_root: &Path, now_ms: u64) -> us
             )),
         }
     }
+    if skipped > 0 {
+        axon_logger::warning(&format!(
+            "启动收敛：时间预算 {}ms 用尽，跳过 {skipped} 个线程，留给下次启动（收敛幂等）",
+            RECONCILE_BUDGET.as_millis()
+        ));
+    }
     if reconciled > 0 {
         axon_logger::warning(&format!("启动收敛：本次收口 {reconciled} 个线程的陈旧轮次"));
     }
     reconciled
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::{Duration, Instant};
+
+    use super::reconcile_stale_open_turns;
+
+    #[test]
+    fn reconcile_is_a_near_no_op_without_an_index() {
+        // 回归守卫：没有 thread 索引时必须立即返回，不能因为启动收敛引入启动耗时。
+        let directory = axon_test_support::test_temp_dir();
+        let started = Instant::now();
+        let reconciled = reconcile_stale_open_turns(directory.path(), 1);
+        let elapsed = started.elapsed();
+        assert_eq!(reconciled, 0);
+        assert!(
+            elapsed < Duration::from_millis(200),
+            "无索引时启动收敛耗时应远低于预算，实测 {elapsed:?}"
+        );
+    }
 }
