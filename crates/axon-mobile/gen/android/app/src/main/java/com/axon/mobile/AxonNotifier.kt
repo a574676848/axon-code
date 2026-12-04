@@ -17,6 +17,18 @@ object AxonNotifier {
   private const val CHANNEL_COMPLETED = "axon_turn_completed"
   private const val CHANNEL_QUESTION = "axon_question_pending"
 
+  /** 系统是否允许本应用发通知；Android 13 以下无需运行时授权。 */
+  @JvmStatic
+  fun hasPermission(context: Context): Boolean {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+      return true
+    }
+    return ContextCompat.checkSelfPermission(
+      context,
+      Manifest.permission.POST_NOTIFICATIONS
+    ) == PackageManager.PERMISSION_GRANTED
+  }
+
   private fun ensureChannels(context: Context) {
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
       return
@@ -50,14 +62,8 @@ object AxonNotifier {
     deepLinkUri: String?
   ): Boolean {
     return try {
-      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-        val granted = ContextCompat.checkSelfPermission(
-          context,
-          Manifest.permission.POST_NOTIFICATIONS
-        ) == PackageManager.PERMISSION_GRANTED
-        if (!granted) {
-          return false
-        }
+      if (!hasPermission(context)) {
+        return false
       }
       ensureChannels(context)
 
@@ -79,7 +85,8 @@ object AxonNotifier {
 
       val resolvedChannel = if (channelId == CHANNEL_QUESTION) CHANNEL_QUESTION else CHANNEL_COMPLETED
       val builder = NotificationCompat.Builder(context, resolvedChannel)
-        .setSmallIcon(R.mipmap.ic_launcher)
+        .setSmallIcon(R.drawable.ic_stat_axon)
+        .setColor(0xFF2F6F5E.toInt())
         .setContentTitle(title)
         .setContentText(body)
         .setStyle(NotificationCompat.BigTextStyle().bigText(body))

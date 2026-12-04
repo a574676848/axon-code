@@ -101,7 +101,7 @@ export const ThroughputChart: React.FC<{
   return (
     <ChartCard
       title="实时吞吐"
-      description={`最近 ${windowLabel}内每分钟的实测 Token 与请求数，按自然分钟分桶，滑窗留在 Daemon 进程内`}
+    description={`最近 ${windowLabel}每分钟`}
       action={action}
       legend={[
         { label: 'Token / 分钟', color: 'var(--color-chart-input)' },

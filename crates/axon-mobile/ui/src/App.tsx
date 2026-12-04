@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   ensureConnectionLoaded,
   retryProbe,
@@ -20,11 +20,26 @@ export const App: React.FC = () => {
   const fact = useConnectionFact();
   const windowClass = useWindowClass();
   const [connectViewOpen, setConnectViewOpen] = useState(false);
+  const autoProbedRef = useRef(false);
 
   useEffect(() => {
     ensureConnectionLoaded();
     syncSystemBars(currentTheme() === 'obsidian');
   }, []);
+
+  useEffect(() => {
+    if (
+      fact.snapshot !== null &&
+      fact.snapshot.profiles.length > 0 &&
+      fact.snapshot.activeId !== null &&
+      fact.snapshot.health.dot === 'idle' &&
+      !fact.busy &&
+      !autoProbedRef.current
+    ) {
+      autoProbedRef.current = true;
+      void retryProbe();
+    }
+  }, [fact.snapshot, fact.busy]);
 
   useEffect(() => {
     if (!connectViewOpen) {

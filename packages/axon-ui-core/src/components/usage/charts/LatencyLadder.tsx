@@ -29,7 +29,7 @@ export const LatencyLadder: React.FC<{ percentiles: UsagePercentiles | null }> =
   return (
     <ChartCard
       title="延迟分位阶梯"
-      description="首字延迟与总耗时按分位并排，横条长度可直接互比"
+    description="首字与总耗时对比"
       legend={[
         { label: '首字延迟', color: TTFT_COLOR },
         { label: '总耗时', color: TOTAL_COLOR },

@@ -47,7 +47,7 @@ android {
     compileSdk = 36
     namespace = "com.axon.mobile"
     defaultConfig {
-        manifestPlaceholders["usesCleartextTraffic"] = "false"
+        manifestPlaceholders["usesCleartextTraffic"] = "true"
         applicationId = "com.axon.mobile"
         minSdk = 26
         targetSdk = 35

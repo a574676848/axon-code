@@ -7,7 +7,7 @@ use axon_client_core::config::ConfigReadResponse;
 use axon_client_core::deep_link::{DeepLinkTarget, parse_deep_link};
 use axon_client_core::documents::SkillDto;
 use axon_client_core::workspace_files_gateway::{
-    FileEntryDto, fetch_text, is_directory, list_entries,
+    FileEntryDto, fetch_bytes, fetch_text, is_directory, list_entries,
 };
 use serde::Serialize;
 use serde_json::Value;
@@ -297,6 +297,35 @@ pub fn workspace_read_file(root: String, relative_path: String) -> Result<FileTe
     })
 }
 
+/// 与 `@axon/ui-core` `FileBytesItem` 对齐的文件二进制/图片结构。
+#[derive(Debug, Clone, Serialize)]
+pub struct FileBytesDto {
+    /// 展示路径。
+    pub path: String,
+    /// 绝对展示路径。
+    pub absolute_path: String,
+    /// 服务端或扩展名判定的 MIME 类型。
+    pub mime: String,
+    /// 文件原始内容（base64）。
+    pub data_base64: String,
+    /// 是否超出读取上限被截断。
+    pub truncated: bool,
+}
+
+/// 经网关读取工作区原始字节（图片/PDF 等）。
+#[tauri::command(async)]
+pub fn workspace_read_bytes(root: String, relative_path: String) -> Result<FileBytesDto, String> {
+    android_tls::wait_ready();
+    let (base64, mime) = fetch_bytes(&root, &relative_path)?;
+    Ok(FileBytesDto {
+        path: cloud_display(&root, &relative_path),
+        absolute_path: cloud_absolute(&root, &relative_path),
+        mime,
+        data_base64: base64,
+        truncated: false,
+    })
+}
+
 /// 经网关探测工作区路径是否为目录。
 #[tauri::command(async)]
 pub fn workspace_stat_path(root: String, relative_path: String) -> PathStatDto {
@@ -315,9 +344,89 @@ pub fn workspace_stat_path(root: String, relative_path: String) -> PathStatDto {
 #[tauri::command(async)]
 pub fn mobile_set_foreground(foreground: bool) {
     notifications::set_foreground(foreground);
-    if !foreground {
+    if foreground {
+        // 回到前台顺手刷新推送偏好：用户在别处改过通知预览策略也能马上生效。
+        std::thread::spawn(notifications::refresh_push_preferences);
+    } else {
         axon_client_core::voice::stop_active_session();
     }
+}
+
+/// 移动端系统通知与推送偏好回执。
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MobileNotificationPrefsDto {
+    /// 系统通知权限：`granted` 或 `denied`。
+    pub permission: &'static str,
+    /// 网关是否开启离线推送。
+    pub push_enabled: bool,
+    /// 通知预览策略：`redacted`（隐藏正文）或 `summary`（显示摘要）。
+    pub preview_mode: &'static str,
+}
+
+#[cfg(target_os = "android")]
+fn android_notification_permission() -> &'static str {
+    use jni::objects::JValue;
+
+    let granted = android_tls::with_android_bridge(|env, handles| {
+        let res = env.call_static_method(
+            &handles.notifier_class,
+            jni::jni_str!("hasPermission"),
+            jni::jni_sig!("(Landroid/content/Context;)Z"),
+            &[JValue::Object(handles.context.as_ref())],
+        )?;
+        res.z()
+    })
+    .unwrap_or(false);
+    if granted { "granted" } else { "denied" }
+}
+
+#[cfg(not(target_os = "android"))]
+fn android_notification_permission() -> &'static str {
+    "granted"
+}
+
+/// 读取系统通知权限与网关推送偏好，并刷新一次网关侧配置。
+#[tauri::command(async)]
+pub fn mobile_notification_prefs() -> MobileNotificationPrefsDto {
+    android_tls::wait_ready();
+    // 配置刷新不阻塞界面：先回上次结论，后台线程再更新；前台回来时会再核一次。
+    std::thread::spawn(notifications::refresh_push_preferences);
+    let (push_enabled, preview) = notifications::push_preferences();
+    MobileNotificationPrefsDto {
+        permission: android_notification_permission(),
+        push_enabled,
+        preview_mode: preview.as_str(),
+    }
+}
+
+/// 打开系统应用设置页：通知被拒绝时由设置页把用户送过去。
+#[cfg(target_os = "android")]
+#[tauri::command(async)]
+pub fn mobile_open_app_settings() -> Result<(), String> {
+    use jni::objects::JValue;
+
+    let opened = android_tls::with_android_bridge(|env, handles| {
+        let res = env.call_static_method(
+            &handles.native_ui_class,
+            jni::jni_str!("openAppSettings"),
+            jni::jni_sig!("(Landroid/content/Context;)Z"),
+            &[JValue::Object(handles.context.as_ref())],
+        )?;
+        res.z()
+    })?;
+    if opened {
+        Ok(())
+    } else {
+        Err("无法打开系统应用设置页".to_owned())
+    }
+}
+
+/// 非 Android 平台没有可跳转的应用设置页。
+#[cfg(not(target_os = "android"))]
+#[tauri::command(async)]
+pub fn mobile_open_app_settings() -> Result<(), String> {
+    Err("当前平台不支持从应用内跳转系统设置".to_owned())
 }
 
 #[cfg(target_os = "android")]

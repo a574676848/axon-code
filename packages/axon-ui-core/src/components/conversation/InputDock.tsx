@@ -17,6 +17,8 @@ import { ComposerTextArea } from './ComposerTextArea';
 import { ComposerVoiceBar, ComposerVoiceLayer } from './ComposerVoiceLayer';
 import { VoiceHoldProgress } from './VoiceHoldProgress';
 import { useComposerVoice } from './useComposerVoice';
+import { useHoldToTalk } from './useHoldToTalk';
+import { VoiceHoldToTalkLayer } from './VoiceHoldToTalkLayer';
 import { useExpiringNotice } from './composerNotice';
 import { useComposerAttachments } from './useComposerAttachments';
 import { useComposerEditing, type CaretRange } from './useComposerEditing';
@@ -33,6 +35,7 @@ import { McpServerPanel } from './McpServerPanel';
 import { FOCUS_COMPOSER_WINDOW_EVENT } from '../../hostBridge';
 import { useComposerCommandRun } from './useComposerCommandRun';
 import type { InputDockProps } from './inputDockTypes';
+import * as DOCK from './inputDockConstants';
 
 export type { InputDockProps } from './inputDockTypes';
 
@@ -46,22 +49,6 @@ export type { InputDockProps } from './inputDockTypes';
  * 本组件只负责把它们摆到位并处理键盘。
  */
 
-/** 输入框最多向上伸展 6 行；单行 22px、上下内边距合计 20px。 */
-const MAX_ROWS = 6;
-const LINE_HEIGHT = 22;
-const VERTICAL_PADDING = 20;
-/** 输入框高度上限，与 `tokens.css` 的 `.composer-input` 同一取值。 */
-const MAX_HEIGHT = LINE_HEIGHT * MAX_ROWS + VERTICAL_PADDING;
-
-/* 占位文案：窄列下也要一行放得下；键盘提示只在列宽足够时出现。 */
-const PLACEHOLDER_READY = '给 Axon 发送消息，@ 引用文件';
-const PLACEHOLDER_OCCUPIED = '请在上方向模型回复，或收起卡片自由输入...';
-const PLACEHOLDER_DISABLED = '会话未就绪...';
-const KEYBOARD_HINT = 'Shift + Enter 换行';
-
-/** 两组候选菜单的列表 id：输入框用它声明 aria-controls 与 aria-activedescendant。 */
-const SLASH_LIST_ID = 'composer-slash-candidates';
-const REFERENCE_LIST_ID = 'composer-reference-candidates';
 
 export const InputDock: React.FC<InputDockProps> = ({
   workspaceRoot,
@@ -97,6 +84,7 @@ export const InputDock: React.FC<InputDockProps> = ({
   onDismissQuestionError,
   mobile = false,
   onPickAttachment: onPickAttachmentProp,
+  voiceStartToken = 0,
 }) => {
   /*
    * 问答占座卡：何时占位、草稿存在哪、外部入口怎么叫回来，与输入和提交无关，
@@ -183,6 +171,32 @@ export const InputDock: React.FC<InputDockProps> = ({
     model,
     reasoningEffort,
   });
+  /*
+   * 听写控制器：手机端「按住说话」用它。`mode: 'dictation'` 下网关只做识别不提交，
+   * 定稿由控制器自己并进草稿，因此用户拿到的是可编辑、可撤回的文字，而不是已发送消息。
+   * 它与连续对话共用同一条语音通道：两路控制器不会同时持有会话，帧只投给活跃的那一路。
+   */
+  const dictation = useComposerVoice({
+    enabled: !compact && enabled && mobile,
+    capabilityPending: !compact && voiceTarget?.capabilityPending === true,
+    workspaceId,
+    replyDestination,
+    sessionId,
+    text,
+    commit: editing.commit,
+    mode: 'dictation',
+    readAloud: false,
+    ensureSession: voiceTarget?.ensureSession,
+    maxRecordingMs: DOCK.DICTATION_LIMIT_MS,
+    autoStartOnConfirm: false,
+  });
+  /* 按下即开录、松手转写、上滑放弃；连续对话在跑时不让按住说话抢通道。 */
+  const hold = useHoldToTalk({
+    enabled: dictation.available && voice.phase === 'idle',
+    onStart: () => dictation.toggle(),
+    onFinish: () => dictation.finish(),
+    onCancel: () => dictation.cancel(),
+  });
   /** 本机指令（`/mcp`）的执行态、回执与清单：按下即转圈，结束换回执与清单。 */
   const command = useComposerCommandRun(onRunCommand, notify);
   /** 链接占位：粘贴时收成短占位符，提交时展开回完整地址。 */
@@ -215,6 +229,16 @@ export const InputDock: React.FC<InputDockProps> = ({
       areaRef.current?.focus();
     }
   }, [voice.phase]);
+
+  /*
+   * 外部入口请求切换连续语音：令牌每次自增触发一次，与麦克风按钮共用同一条 toggle 路径。
+   */
+  const voiceStartTokenRef = React.useRef(voiceStartToken);
+  React.useEffect(() => {
+    if (voiceStartToken === voiceStartTokenRef.current) return;
+    voiceStartTokenRef.current = voiceStartToken;
+    voice.toggle();
+  }, [voiceStartToken, voice]);
 
   const hasText = text.trim().length > 0;
   /** 有内容待发：运行中也照样成立；那时这条消息进入排队，由后端在安全边界插入。 */
@@ -260,7 +284,7 @@ export const InputDock: React.FC<InputDockProps> = ({
     const area = areaRef.current;
     if (area === null) return;
     area.style.height = 'auto';
-    area.style.height = `${Math.min(area.scrollHeight, MAX_HEIGHT)}px`;
+    area.style.height = `${Math.min(area.scrollHeight, DOCK.MAX_HEIGHT)}px`;
   }, []);
 
   React.useEffect(() => {
@@ -302,7 +326,7 @@ export const InputDock: React.FC<InputDockProps> = ({
     recall.reset();
     setCaret(0);
     if (!FIELD_SIZING_SUPPORTED && areaRef.current !== null) {
-      areaRef.current.style.height = `${LINE_HEIGHT + VERTICAL_PADDING}px`;
+      areaRef.current.style.height = `${DOCK.LINE_HEIGHT + DOCK.VERTICAL_PADDING}px`;
     }
   }, [editing, clear, links, references, slash, recall]);
 
@@ -353,14 +377,14 @@ export const InputDock: React.FC<InputDockProps> = ({
   const openCandidates =
     references.options.length > 0
       ? {
-          listId: REFERENCE_LIST_ID,
+          listId: DOCK.REFERENCE_LIST_ID,
           isReference: true,
           count: references.options.length,
           index: references.index,
         }
       : slash.open
         ? {
-            listId: SLASH_LIST_ID,
+            listId: DOCK.SLASH_LIST_ID,
             isReference: false,
             count: slash.options.length,
             index: slash.index,
@@ -436,6 +460,7 @@ export const InputDock: React.FC<InputDockProps> = ({
         ) : (
           <>
             {!compact && <ComposerVoiceLayer voice={voice} />}
+            {!compact && mobile && <ComposerVoiceLayer voice={dictation} />}
             {/* 本机指令的执行态：按下即出现，结束后换成回执与清单。 */}
             {command.label !== null && (
               <ComposerWorkingLine primary={command.label} elapsedMs={command.elapsedMs} queued={0} interruptible={false} />
@@ -448,6 +473,7 @@ export const InputDock: React.FC<InputDockProps> = ({
                 elapsedMs={working.elapsedMs}
                 queued={working.queued}
                 interruptible={working.interruptible}
+                interruptHint={mobile ? null : undefined}
               />
             )}
             {/*
@@ -528,12 +554,12 @@ export const InputDock: React.FC<InputDockProps> = ({
                   disabled={!enabled}
                   placeholder={
                     !enabled
-                      ? disabledPlaceholder ?? PLACEHOLDER_DISABLED
-                      : placeholder ?? (occupiesDock ? PLACEHOLDER_OCCUPIED : PLACEHOLDER_READY)
+                      ? disabledPlaceholder ?? DOCK.PLACEHOLDER_DISABLED
+                      : placeholder ?? (occupiesDock ? DOCK.PLACEHOLDER_OCCUPIED : DOCK.PLACEHOLDER_READY)
                   }
                   skillNames={skillNames}
                   linkTokens={links.tokens}
-                  height={LINE_HEIGHT + VERTICAL_PADDING}
+                  height={DOCK.LINE_HEIGHT + DOCK.VERTICAL_PADDING}
                   onChange={editing.onChange}
                   onCaret={setCaret}
                   onPaste={(event) => {
@@ -576,7 +602,7 @@ export const InputDock: React.FC<InputDockProps> = ({
                   enabled={enabled}
                   readOnly={readOnly}
                   hintVisible={mobile ? false : hintVisible}
-                  hintText={hint ?? KEYBOARD_HINT}
+                  hintText={hint ?? DOCK.KEYBOARD_HINT}
                   model={model}
                   models={models}
                   effort={effort}
@@ -592,6 +618,11 @@ export const InputDock: React.FC<InputDockProps> = ({
                   voicePhase={voice.phase}
                   voiceHolding={voice.holdProgress > 0}
                   onToggleVoice={voice.toggle}
+                  holdToTalk={
+                    mobile && !compact
+                      ? { pressing: hold.pressing, armed: hold.armed, handlers: hold.handlers }
+                      : undefined
+                  }
                   onPickAttachment={() => {
                     if (onPickAttachmentProp !== undefined) {
                       onPickAttachmentProp();
@@ -613,8 +644,8 @@ export const InputDock: React.FC<InputDockProps> = ({
             */}
             <ComposerCandidateLayer
               anchor={cardRef.current}
-              slashListId={SLASH_LIST_ID}
-              referenceListId={REFERENCE_LIST_ID}
+              slashListId={DOCK.SLASH_LIST_ID}
+              referenceListId={DOCK.REFERENCE_LIST_ID}
               slash={slash}
               references={references}
               onAcceptSlash={acceptSlash}
@@ -645,6 +676,17 @@ export const InputDock: React.FC<InputDockProps> = ({
           {questionError}
         </p>
       </Dialog>
+      {/* 微信式按住说话浮层：录音、取消与转写三段状态都落在这张卡片上。 */}
+      {mobile && !compact && (
+        <VoiceHoldToTalkLayer
+          open={hold.pressing || dictation.active || dictation.phase !== 'idle'}
+          phase={dictation.phase}
+          elapsedMs={dictation.elapsedMs}
+          cancelArmed={hold.armed}
+          transcribing={!hold.pressing && dictation.phase === 'idle' && dictation.active}
+          limitMs={DOCK.DICTATION_LIMIT_MS}
+        />
+      )}
     </div>
   );
 };

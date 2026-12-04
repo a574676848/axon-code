@@ -32,6 +32,8 @@ export interface ModalProps {
   actions?: React.ReactNode;
   /** 顶部形态：独立标题栏、右上角浮动关闭，或无内置头部由子面板自行排布。 */
   variant?: 'bar' | 'floating' | 'headless';
+  /** 纵向停靠位置：默认垂直居中，'upper' 居中偏上显示。 */
+  placement?: 'center' | 'upper';
   /** 面板尺寸类名。 */
   panelClassName?: string;
   /** 内容。 */
@@ -44,6 +46,7 @@ export const Modal: React.FC<ModalProps> = ({
   title,
   actions,
   variant = 'bar',
+  placement = 'center',
   panelClassName = 'w-full max-w-4xl h-[640px]',
   children,
 }) => {
@@ -90,10 +93,15 @@ export const Modal: React.FC<ModalProps> = ({
   const nested = depth > 0;
   const state = lifecycle.state;
 
+  const positionClasses =
+    placement === 'upper'
+      ? 'items-start justify-center px-4 pt-[10vh] pb-4 sm:px-6 sm:pt-[12vh] sm:pb-6'
+      : 'items-center justify-center p-4 sm:p-6';
+
   return (
     <ModalDepthContext.Provider value={depth + 1}>
       <div
-        className={`fixed inset-0 z-[1000] flex items-center justify-center p-4 sm:p-6 ${
+        className={`fixed inset-0 z-[1000] flex ${positionClasses} ${
           state === 'closed' ? 'pointer-events-none' : ''
         }`}
       >

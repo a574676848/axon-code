@@ -401,6 +401,7 @@ export const ConversationStream: React.FC<ConversationStreamProps> = ({
                 retryEnabled={turn.id === lastTurn?.id}
                 live={turn.id === lastTurn?.id}
                 memoized={index < windowedTurns.length - MEMOIZED_TURNS}
+                mobile={mobile}
               />
             </div>
           ))}

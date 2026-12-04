@@ -26,6 +26,31 @@ export const IconNewChat: React.FC<IconProps> = ({ size = 16, className = '', ..
   </svg>
 );
 
+// 新建撰写：圆角方框与斜笔（移动顶栏紧邻侧栏切换键）
+export const IconCompose: React.FC<IconProps> = ({ size = 16, className = '', ...props }) => (
+  <svg
+    width={size}
+    height={size}
+    viewBox="0 0 16 16"
+    fill="none"
+    strokeWidth="1.15"
+    strokeLinecap="round"
+    strokeLinejoin="round"
+    aria-hidden="true"
+    className={className}
+    {...props}
+  >
+    <path
+      d="M8.5 2.5H4.2C3.09543 2.5 2.2 3.39543 2.2 4.5V11.8C2.2 12.9046 3.09543 13.8 4.2 13.8H11.5C12.6046 13.8 13.5 12.9046 13.5 11.8V7.5"
+      stroke="currentColor"
+    />
+    <path
+      d="M6.4 9.6L6.9 7.5L12.1 2.3C12.5 1.9 13.15 1.9 13.55 2.3L13.7 2.45C14.1 2.85 14.1 3.5 13.7 3.9L8.5 9.1L6.4 9.6Z"
+      stroke="currentColor"
+    />
+  </svg>
+);
+
 // 侧栏折叠
 export const IconPanelLeft: React.FC<IconProps> = ({ size = 16, className = '', ...props }) => (
   <svg width={size} height={size} viewBox="0 0 16 16" fill="none" strokeWidth="1" aria-hidden="true" className={className} {...props}>
@@ -636,5 +661,13 @@ export const SpeakerOffIcon: React.FC<IconProps> = ({ size = 14, className = '',
     <path d="M8.5 2.5L5 5.5H2.5C2.22386 5.5 2 5.72386 2 6V10C2 10.2761 2.22386 10.5 2.5 10.5H5L8.5 13.5V2.5Z" stroke="currentColor" />
     <path d="M11.2 6.2L14.2 9.2" stroke="currentColor" />
     <path d="M14.2 6.2L11.2 9.2" stroke="currentColor" />
+  </svg>
+);
+
+// 回车确认：用于快捷创建行尾提示
+export const CornerDownLeftIcon: React.FC<IconProps> = ({ size = 14, className = '', ...props }) => (
+  <svg width={size} height={size} viewBox="0 0 16 16" fill="none" strokeWidth="1.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className={className} {...props}>
+    <path d="M6 7L3 10L6 13" stroke="currentColor" />
+    <path d="M13 3V7C13 8.65685 11.6569 10 10 10H3" stroke="currentColor" />
   </svg>
 );

@@ -37,12 +37,22 @@ export interface VoiceCaptureOptions {
 
 /** 一个可启停的采集器。 */
 export interface VoiceCapture {
-  /** 申请麦克风并开始合帧；失败时抛出中文原因。 */
-  start(): Promise<void>;
+  /**
+   * 申请麦克风并开始合帧；失败时抛出中文原因。
+   *
+   * `preroll` 为真时先只在本机缓冲（按下即采），等语音会话建连完成后再由
+   * `setForwarding(true, { flushPreroll: true })` 一次性补发，避免建连空窗吞掉首句。
+   */
+  start(options?: { preroll?: boolean }): Promise<void>;
   /** 停止采集并释放音轨与音频上下文。 */
   stop(): void;
-  /** 放行或暂停上行；暂停期间的帧仍会进入有界队列。 */
-  setForwarding(enabled: boolean): void;
+  /**
+   * 放行或暂停上行。
+   *
+   * `flushPreroll` 为真时表示这次放行要补发预缓冲：保留已入队帧与未合满的暂存采样，
+   * 不再按暂停语义清空。暂停传 `false` 仍按原语义丢弃旧音频。
+   */
+  setForwarding(enabled: boolean, options?: { flushPreroll?: boolean }): void;
   /** 本次采集累计丢弃的帧数。 */
   droppedFrames(): number;
 }
@@ -52,6 +62,9 @@ const PROCESSOR_BUFFER = 512;
 
 /** 暂存环形容量（至少可缓冲 4 帧 100 ms 上行音频）。 */
 const STAGING_INITIAL_SAMPLES = VOICE_FRAME_SAMPLES * 4;
+
+/** 预缓冲上限：按下即采、建连尚未就绪时的本地暂存（约 4 秒），覆盖建连与提供方预热。 */
+const PREROLL_QUEUED_FRAMES = 40;
 
 /** 电平上报间隔：与视觉刷新率对齐，避免每个处理块都触发一次。 */
 const LEVEL_INTERVAL_MS = 90;
@@ -89,6 +102,8 @@ export function createVoiceCapture(
   let source: MediaStreamAudioSourceNode | null = null;
   let processor: ScriptProcessorNode | null = null;
   let forwarding = false;
+  /** 处于「按下即采、尚未放行上行」的预缓冲态。 */
+  let preroll = false;
   let sending = false;
   let stopped = true;
   let startGeneration = 0;
@@ -168,7 +183,7 @@ export function createVoiceCapture(
     resetLevel();
   };
 
-  const start = async (): Promise<void> => {
+  const start = async (startOptions: { preroll?: boolean } = {}): Promise<void> => {
     if (!stopped) return;
     if (typeof navigator === 'undefined' || navigator.mediaDevices === undefined) {
       throw new Error('当前环境不支持麦克风采集');
@@ -177,8 +192,9 @@ export function createVoiceCapture(
     const generation = startGeneration;
     stopped = false;
     forwarding = false;
+    preroll = startOptions.preroll === true;
     stagingLen = 0;
-    queue = new BoundedFrameQueue(MAX_QUEUED_FRAMES);
+    queue = new BoundedFrameQueue(preroll ? PREROLL_QUEUED_FRAMES : MAX_QUEUED_FRAMES);
     reportedDropped = 0;
     try {
       const media = await navigator.mediaDevices.getUserMedia({
@@ -210,7 +226,7 @@ export function createVoiceCapture(
       source = ctx.createMediaStreamSource(media);
       processor = ctx.createScriptProcessor(PROCESSOR_BUFFER, 1, 1);
       processor.onaudioprocess = (event) => {
-        if (stopped || !forwarding) return;
+        if (stopped || (!forwarding && !preroll)) return;
         const input = event.inputBuffer.getChannelData(0);
         const samples =
           ctx.sampleRate === VOICE_SAMPLE_RATE
@@ -240,6 +256,7 @@ export function createVoiceCapture(
     } catch (failure) {
       release();
       stopped = true;
+      preroll = false;
       throw new Error(describeFailure(failure));
     }
   };
@@ -248,16 +265,25 @@ export function createVoiceCapture(
     startGeneration += 1;
     stopped = true;
     forwarding = false;
+    preroll = false;
     resetLevel();
     release();
   };
 
-  const setForwarding = (enabled: boolean): void => {
-    if (forwarding === enabled) return;
+  const setForwarding = (enabled: boolean, options: { flushPreroll?: boolean } = {}): void => {
+    if (forwarding === enabled) {
+      // 已在放行态时补一次排空是幂等的，覆盖「先放行、后入队」的边界。
+      if (enabled && options.flushPreroll === true) void drain();
+      return;
+    }
     forwarding = enabled;
+    const keepBuffered = enabled && preroll && options.flushPreroll === true;
+    preroll = false;
     if (enabled) {
-      stagingLen = 0;
-      queue.clear();
+      if (!keepBuffered) {
+        stagingLen = 0;
+        queue.clear();
+      }
       void drain();
     } else {
       stagingLen = 0;

@@ -141,6 +141,13 @@ export interface TurnBlockProps {
    * 视口外内容的绘制与布局，百轮会话因此仍然满帧；正在流式输出的尾部永远不参与。
    */
   memoized?: boolean;
+  /**
+   * 移动端阅读模式：不呈现改动卡片与轮次指标行。
+   *
+   * 窄屏里这两块都属于过程读数：改动卡片要占一整行折叠面板，指标行有九段元信息，
+   * 正文被挤得只剩几行。桌面端保留它们作为工作台证据，移动端只看对话本身。
+   */
+  mobile?: boolean;
 }
 
 export const TurnBlock = React.memo<TurnBlockProps>(
@@ -153,14 +160,20 @@ export const TurnBlock = React.memo<TurnBlockProps>(
     retryEnabled = false,
     live = false,
     memoized = false,
+    mobile = false,
   }) => {
     const files = changedFilesOf(turn.changes);
     const cells = orderTurnCells(hiddenCells > 0 ? turn.cells.slice(hiddenCells) : turn.cells);
     /*
+     * 移动端把轮次收尾的指标单元整块撤下：它不是对话内容，九段读数在窄屏里只会
+     * 把正文顶走。桌面端仍按原样平铺。
+     */
+    const visibleCells = mobile ? cells.filter((cell) => cell.role !== 'summary') : cells;
+    /*
      * 折行在排序之后：相邻说的是**显示上**相邻。排序会把待接手的用户消息挪到轮末，
      * 若先折再看顺序，两次中间隔着别的东西的观察动作会被错并成一次。
      */
-    const rows = foldRows(cells);
+    const rows = foldRows(visibleCells);
     /*
      * 重试要的是这一轮**发起时**的请求：取整轮（含被折叠窗口裁掉的前导单元），
      * 窗口只影响正文可见性，不该让失败卡突然失去重试入口。
@@ -177,14 +190,14 @@ export const TurnBlock = React.memo<TurnBlockProps>(
       if (!live || allProcessVisible) return rows;
       return withCollapsedProcess(rows, hiddenProcessRows(rows, LATEST_PROCESS_ROW_LIMIT));
     }, [allProcessVisible, live, rows]);
-    const tail = cells[cells.length - 1];
+    const tail = visibleCells[visibleCells.length - 1];
     const endsWithSummary = tail !== undefined && tail.role === 'summary';
     /*
      * 改动卡片插在收尾分割线之前：改动属于这一轮真的做过的工作，分割线负责收口这一轮，
      * 因此卡片不会被读成下一轮的开场白；没有收尾时卡片落在轮末。
      */
     const card =
-      files.length === 0 ? null : (
+      mobile || files.length === 0 ? null : (
         <ChangedFilesCard
           files={files}
           onOpen={(index) => onOpenChange(turn.id, turnNumber, index)}

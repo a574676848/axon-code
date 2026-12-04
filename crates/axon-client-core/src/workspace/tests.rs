@@ -484,3 +484,27 @@ fn remote_workspace_add_skips_local_is_dir_and_delegates_to_gateway() {
         [remote_host_path]
     );
 }
+
+#[test]
+fn remote_discovery_merges_gateway_workspaces_when_local_list_is_empty() {
+    let remote_a = record("ws-remote-a", Path::new("remote/alpha"));
+    let remote_b = record("ws-remote-b", Path::new("remote/beta"));
+    let mut records = vec![remote_a, remote_b];
+
+    let hidden_local = super::projection::merge_workspace_entries(
+        &[],
+        &mut records,
+        "remote/alpha",
+        false,
+        |_| Err("unexpected".to_string()),
+    )
+    .expect("desktop non-remote mode");
+    assert!(hidden_local.is_empty());
+
+    let discovered =
+        super::projection::merge_workspace_entries(&[], &mut records, "remote/alpha", true, |_| {
+            Err("unexpected".to_string())
+        })
+        .expect("remote discovery mode");
+    assert_eq!(discovered.len(), 2);
+}

@@ -23,6 +23,7 @@ const AXON_CONTEXT_WINDOW_GUIDANCE_TEMPLATE: &str =
 const AXON_TOOL_USAGE_GUIDANCE_TEMPLATE: &str =
     include_str!("../templates/agent/tool_usage_guidance.md");
 const AXON_GOAL_EXECUTION_TEMPLATE: &str = include_str!("../templates/agent/goal_execution.md");
+const APP_MODE_HINT_TEMPLATE: &str = include_str!("../templates/agent/mobile_app_mode.md");
 /// 主 turn 工具编排协议模板自带的标签。
 ///
 /// 标签由模板正文承载（fragment markers 留空），运行时按它判定主 turn 稳定前缀
@@ -62,6 +63,14 @@ pub struct AgentRuntimeConstraintsTemplateInput {
 #[must_use]
 pub fn render_agent_system_prompt() -> String {
     normalize_line_endings(AXON_WORKSPACE_INSTRUCTIONS_TEMPLATE.trim())
+}
+
+/// 渲染环境上下文的移动端输出约束。
+///
+/// 与语音约束同一层：只约束最终回复的表达形态，不改事实与判定口径。
+#[must_use]
+pub fn render_app_mode_environment_hint() -> String {
+    normalize_line_endings(APP_MODE_HINT_TEMPLATE.trim())
 }
 
 /// 渲染运行时约束 fragment。

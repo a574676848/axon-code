@@ -518,9 +518,9 @@ pub(super) fn transport_error(
 /// 保证掉线仍然留给外层渠道重试。
 fn network_error(error: reqwest::Error) -> ProviderStreamingTransportOutcome {
     let failure_kind = if error.is_timeout() {
-        ProviderStreamingTransportFailureKind::Timeout
+        axon_agent_runtime::ProviderStreamingTransportFailureKind::Timeout
     } else {
-        ProviderStreamingTransportFailureKind::Connection
+        axon_agent_runtime::ProviderStreamingTransportFailureKind::Connection
     };
     ProviderStreamingTransportOutcome::Error(
         ProviderStreamingTransportError::new(

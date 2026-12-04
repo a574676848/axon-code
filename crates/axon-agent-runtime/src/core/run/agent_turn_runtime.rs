@@ -345,8 +345,9 @@ impl AgentTurnRuntime {
                 Err(error) => {
                     // DSH 的溢出恢复：仅当本轮还没用过重试且失败被标记为上下文溢出时，
                     // 强制换窗后重发一次；其余错误原样上抛。
-                    let overflow_marked = format!("{error:?}")
-                        .contains(crate::provider_stream_transport::PROVIDER_CONTEXT_OVERFLOW_MARKER);
+                    let overflow_marked = format!("{error:?}").contains(
+                        crate::provider_stream_transport::PROVIDER_CONTEXT_OVERFLOW_MARKER,
+                    );
                     if overflow_marked && overflow_retries_used == 0 {
                         overflow_retries_used = overflow_retries_used.saturating_add(1);
                         overflow_error_text = Some(format!("{error:?}"));

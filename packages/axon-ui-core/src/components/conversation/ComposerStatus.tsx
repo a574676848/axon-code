@@ -60,8 +60,10 @@ export interface ComposerWorkingLineProps {
   primary: string;
   elapsedMs: number | null;
   queued: number;
-  /** 是否给出 ESC 中断提示；本机指令（`/mcp`）不画这一句。 */
+  /** 是否可中断；本机指令（`/mcp`）不可中断，也不画中断提示。 */
   interruptible?: boolean;
+  /** 右端中断提示文案；传 null 表示保留中断能力但不显示文案（移动端没有 Esc 键）。 */
+  interruptHint?: string | null;
 }
 
 /**
@@ -84,6 +86,7 @@ export const ComposerWorkingLine: React.FC<ComposerWorkingLineProps> = ({
   elapsedMs,
   queued,
   interruptible = true,
+  interruptHint = WORKING_INTERRUPT_HINT,
 }) => {
   const elapsed = elapsedMs !== null && elapsedMs > 0 ? formatElapsedClock(elapsedMs) : undefined;
   return (
@@ -96,7 +99,7 @@ export const ComposerWorkingLine: React.FC<ComposerWorkingLineProps> = ({
           <WorkingMeter />
         </span>
       }
-      hint={interruptible ? WORKING_INTERRUPT_HINT : undefined}
+      hint={interruptible ? (interruptHint ?? undefined) : undefined}
       sweeping
     >
       <span className="shimmer-text-active min-w-0 truncate text-row font-medium text-text-primary">

@@ -237,7 +237,9 @@ pub(crate) fn probe_within(base: &str, token: Option<&str>, deadline: Deadline) 
             Err(ureq::Error::StatusCode(status)) => {
                 return classify_status_failure(status);
             }
-            Err(error) => return ProbeOutcome::Failed(classify_transport_failure(&error)),
+            Err(error) => {
+                return ProbeOutcome::Failed(classify_transport_failure_for(&error, base));
+            }
         };
         let status = response.status().as_u16();
         let body = match response.into_body().read_to_string() {
@@ -379,6 +381,24 @@ fn fetch_status(base: &str, token: Option<&str>, deadline: Deadline) -> Option<S
 
 /// 把传输层错误分成「证书有问题」与「连不上」。
 pub(crate) fn classify_transport_failure(error: &ureq::Error) -> ProbeFailure {
+    classify_transport_failure_for(error, "")
+}
+
+pub(crate) fn classify_transport_failure_for(error: &ureq::Error, base: &str) -> ProbeFailure {
+    let is_loopback_target = {
+        let lower = base.to_ascii_lowercase();
+        lower.contains("://127.0.0.1")
+            || lower.contains("://localhost")
+            || lower.contains("://[::1]")
+    };
+    let refused_message = |is_app: bool| {
+        if is_app && is_loopback_target {
+            "连接被拒绝：移动端的 127.0.0.1 指向设备本身而非电脑，请填写电脑局域网 IP（如 http://192.168.x.x:3143）或使用扫码配对".to_owned()
+        } else {
+            "连接被拒绝，请确认电脑上的 Axon 服务已启动且允许当前网络访问".to_owned()
+        }
+    };
+    let is_app = crate::identity::client_identity().session_channel == "app";
     match error {
         ureq::Error::Tls(reason) => ProbeFailure::CertificateInvalid((*reason).to_owned()),
         ureq::Error::TlsRequired => {
@@ -388,6 +408,10 @@ pub(crate) fn classify_transport_failure(error: &ureq::Error) -> ProbeFailure {
             let text = io_error.to_string();
             if looks_like_tls_failure(&text) {
                 ProbeFailure::CertificateInvalid(text)
+            } else if io_error.kind() == std::io::ErrorKind::ConnectionRefused
+                || text.to_ascii_lowercase().contains("connection refused")
+            {
+                ProbeFailure::Unreachable(refused_message(is_app))
             } else {
                 ProbeFailure::Unreachable(text)
             }
@@ -396,7 +420,7 @@ pub(crate) fn classify_transport_failure(error: &ureq::Error) -> ProbeFailure {
             "连接超时，主机未响应；请确认主机在线、处于同一网络或已开启外网穿透".to_owned(),
         ),
         ureq::Error::HostNotFound => ProbeFailure::Unreachable("域名解析失败".to_owned()),
-        ureq::Error::ConnectionFailed => ProbeFailure::Unreachable("连接被拒绝".to_owned()),
+        ureq::Error::ConnectionFailed => ProbeFailure::Unreachable(refused_message(is_app)),
         other => ProbeFailure::Unreachable(other.to_string()),
     }
 }
@@ -558,7 +582,7 @@ fn probe_websocket_within(
             ws_status_outcome(status)
         }
         Err(ureq::Error::StatusCode(status)) => ws_status_outcome(status),
-        Err(error) => match classify_transport_failure(&error) {
+        Err(error) => match classify_transport_failure_for(&error, &url) {
             ProbeFailure::CertificateInvalid(reason) => WsProbeOutcome::CertificateInvalid(reason),
             other => WsProbeOutcome::Unreachable(other.message()),
         },

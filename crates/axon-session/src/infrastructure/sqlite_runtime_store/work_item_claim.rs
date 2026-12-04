@@ -7,6 +7,7 @@
 //! 并发语义由「状态守卫 + 单条 UPDATE」保证：两个 worker 同时领同一条，
 //! 只有一个能把 `status` 从候选状态改成 `running`，另一个的 `changed` 为 0。
 
+use axon_domain::ExecutionRecord;
 use rusqlite::types::ToSql;
 use rusqlite::{Transaction, params, params_from_iter};
 
@@ -119,4 +120,33 @@ pub(super) fn claim_action_item(
         "UPDATE work_items SET status='running',claimed_by=?1,claimed_generation=?2,lease_expires_at_ms=?3,attempt=attempt+1,started_at_ms=COALESCE(started_at_ms,?4),retry_at_ms=NULL,lease_json=json_object('owner',?1,'token',?5,'expires_at_ms',?3) WHERE execution_id=?6 AND (status='queued' OR (status='waiting' AND lease_expires_at_ms <= ?4))",
         params![owner, generation, expires, now, lease_token, action_id],
     )
+}
+
+/// 按状态与退避时间挑选可领取的 Execution 候选。
+///
+/// 领取口径是「排队中、退避已到、目标未取消」，排序口径与外面回报的顺序必须一致：
+/// 调用方只对这批 id 做一次抢占 UPDATE，不再二次排序或裁剪。
+pub(super) fn select_claimable_executions(
+    transaction: &Transaction<'_>,
+    now: i64,
+    limit: i64,
+    columns: &str,
+) -> rusqlite::Result<Vec<ExecutionRecord>> {
+    let mut statement = transaction.prepare(&format!(
+        "SELECT {columns} FROM work_items WHERE status='queued' AND (retry_at_ms IS NULL OR retry_at_ms<=?1) AND EXISTS (SELECT 1 FROM goals WHERE goals.goal_id=work_items.goal_id AND goals.status <> 'cancelled') ORDER BY priority DESC, created_at_ms ASC, execution_id ASC LIMIT ?2"
+    ))?;
+    let mut executions = statement
+        .query_map(
+            params![now, limit],
+            super::execution_repository::read_execution,
+        )?
+        .collect::<Result<Vec<_>, _>>()?;
+    executions.sort_by(|a, b| {
+        b.priority
+            .cmp(&a.priority)
+            .then_with(|| a.created_at_ms.cmp(&b.created_at_ms))
+            .then_with(|| a.execution_id.as_str().cmp(b.execution_id.as_str()))
+    });
+    executions.truncate(usize::try_from(limit).unwrap_or(usize::MAX));
+    Ok(executions)
 }

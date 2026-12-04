@@ -58,7 +58,7 @@ export const HealthTimeline: React.FC<{ rows: HealthRow[] }> = ({ rows }) => {
   return (
     <ChartCard
       title="请求健康时间线"
-      description={`按小时给出的终态分布，最多回看 ${HEALTH_MAX_DAYS} 天`}
+    description={`按小时分布，最多 ${HEALTH_MAX_DAYS} 天`}
       legend={[
         { label: '全部成功', color: STATUS_FILL.healthy },
         { label: '部分失败', color: STATUS_FILL.degraded },

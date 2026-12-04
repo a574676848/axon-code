@@ -4,6 +4,7 @@ import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.view.View
 import android.webkit.ConsoleMessage
@@ -27,6 +28,9 @@ class MainActivity : TauriActivity() {
 
   companion object {
     private const val MEDIA_PERMISSION_REQ_CODE = 4201
+    private const val NOTIFICATION_PERMISSION_REQ_CODE = 4202
+    private const val PERMISSION_PREFS = "axon.permissions"
+    private const val KEY_NOTIFICATION_ASKED = "notification_asked"
   }
 
   override fun onCreate(savedInstanceState: Bundle?) {
@@ -43,6 +47,7 @@ class MainActivity : TauriActivity() {
     }
     AxonDeepLinkBridge.record(intent?.dataString)
     AxonShareBridge.record(this, intent)
+    maybeRequestNotificationPermission()
 
     onBackPressedDispatcher.addCallback(
       this,
@@ -63,6 +68,32 @@ class MainActivity : TauriActivity() {
         }
       },
     )
+  }
+
+  /**
+   * 首次启动申请一次通知权限（Android 13+）。
+   *
+   * 只问一次：之后被拒绝由设置页提示用户去系统设置开启，不在每次启动重复弹窗。
+   */
+  private fun maybeRequestNotificationPermission() {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+      return
+    }
+    if (AxonNotifier.hasPermission(this)) {
+      return
+    }
+    val prefs = getSharedPreferences(PERMISSION_PREFS, MODE_PRIVATE)
+    if (prefs.getBoolean(KEY_NOTIFICATION_ASKED, false)) {
+      return
+    }
+    prefs.edit().putBoolean(KEY_NOTIFICATION_ASKED, true).apply()
+    window.decorView.post {
+      ActivityCompat.requestPermissions(
+        this,
+        arrayOf(Manifest.permission.POST_NOTIFICATIONS),
+        NOTIFICATION_PERMISSION_REQ_CODE,
+      )
+    }
   }
 
   override fun onPause() {

@@ -6,12 +6,12 @@
 
 ### 官方一键安装 (推荐)
 
-**Windows (PowerShell)**:
+**Windows (PowerShell)**：
 ```powershell
 irm https://raw.githubusercontent.com/axoncraft/axon/master/scripts/install.ps1 | iex
 ```
 
-**macOS / Linux**:
+**macOS / Linux**：
 ```bash
 curl -fsSL https://raw.githubusercontent.com/axoncraft/axon/master/scripts/install.sh | sh
 ```
@@ -26,13 +26,13 @@ curl -fsSL https://raw.githubusercontent.com/axoncraft/axon/master/scripts/insta
 
 适用于本地二次开发或定制构建：
 
-**Windows (PowerShell)**:
+**Windows (PowerShell)**：
 ```powershell
 .\scripts\install-from-source.ps1
 axon --version
 ```
 
-**macOS / Linux**:
+**macOS / Linux**：
 ```bash
 ./scripts/install-from-source.sh
 axon --version
@@ -73,7 +73,7 @@ axon setup
 向导将引导你完成：
 - 选择默认大模型 Provider（OpenAI、Anthropic、DeepSeek、Ollama 等）；
 - 配置 API 密钥（安全隔离保存在 `~/.axon/.env` 中）；
-- 自动生成网关通信 Token，用于桌面端与外部系统接入鉴权。
+- 自动生成网关通信 Token，用于桌面端、移动端与外部系统接入鉴权。
 
 详细配置选项请参阅 [配置指南](./configuration.md)。
 
@@ -93,7 +93,19 @@ axon desktop
 
 详见 [Axon Desktop 指南](./desktop.md)。
 
-### 方式 B：终端全屏交互 (TUI)
+### 方式 B：手机与平板 (Axon Mobile)
+
+先在电脑端生成一次性配对二维码：
+
+```bash
+axon gateway pair --label "我的手机"
+```
+
+用 Axon Mobile 扫码或粘贴配对链接，兑换独立设备密钥并完成连通性探测；也可以在「直连地址」页签填写局域网地址或公网加密地址。连接成功后，手机与桌面看到的是同一份会话历史、目标与记忆。宿主启用内网穿透后，配对载荷会带上宿主机公钥指纹与中继地址，没有公网 IP 也能加密接入。
+
+详见 [Axon Mobile 移动端](./mobile.md)。
+
+### 方式 C：终端全屏交互 (TUI)
 
 在沉浸式终端界面中与 AI 协同编程：
 
@@ -103,13 +115,23 @@ axon "分析当前仓库的核心架构与主要依赖"
 
 详见 [终端 TUI 说明](./tui.md)。
 
-### 方式 C：无头命令行 (Headless Run)
+### 方式 D：无头命令行 (Headless Run)
 
 适合快速单次执行、脚本自动化与 CI/CD 流水线：
 
 ```bash
 axon run "检查 Cargo.toml 依赖并报告潜在安全风险"
 ```
+
+### 打开语音
+
+桌面端与移动端都提供连续语音入口。首次使用先在桌面端「设置 › 语音」配置输入设备、前台模型与语音供应商，或运行：
+
+```bash
+axon setup voice
+```
+
+配好 ASR 与 TTS 产品即可使用，没有总开关；保存配置或密钥后即时热生效。详见 [语音能力](./voice.md)。
 
 ## 4. 任务接续与系统自检
 

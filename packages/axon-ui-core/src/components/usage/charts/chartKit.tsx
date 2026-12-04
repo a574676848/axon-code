@@ -83,6 +83,20 @@ export interface ChartCardProps {
   children?: React.ReactNode;
 }
 
+/*
+ * 紧凑模式：移动端只保留标题、图形与读数，不展示图表说明与脚注。
+ * 由使用方（用量看板）按 `mobile` 一次性提供，图表面板自身不需要知道平台。
+ */
+const ChartCompactContext = React.createContext(false);
+
+/** 紧凑模式提供者：移动端看板包一层，图表说明与脚注自动收起。 */
+export const ChartCompactProvider = ChartCompactContext.Provider;
+
+/** 读取当前是否为紧凑模式。 */
+export function useChartCompact(): boolean {
+  return React.useContext(ChartCompactContext);
+}
+
 /** 面板外壳：用量看板的每一张图都是这一个形状。 */
 export const ChartCard: React.FC<ChartCardProps> = ({
   title,
@@ -96,6 +110,7 @@ export const ChartCard: React.FC<ChartCardProps> = ({
   className = '',
   children,
 }) => {
+  const compact = useChartCompact();
   const hasFooter = legend !== undefined || meta !== undefined || footnote !== undefined;
   return (
     /*
@@ -105,7 +120,7 @@ export const ChartCard: React.FC<ChartCardProps> = ({
      * 独立单元，而不是靠留白勉强分开的一片白。
      */
     <Panel className={`flex flex-col min-w-0 shadow-panel ${className}`}>
-      <PanelHeader title={title} description={description} action={action} />
+      <PanelHeader title={title} description={compact ? undefined : description} action={action} />
 
       <div className="flex-1 min-w-0 px-3.5 py-3">
         {empty !== undefined ? (
@@ -123,7 +138,7 @@ export const ChartCard: React.FC<ChartCardProps> = ({
               {meta !== undefined && <div className="shrink-0">{meta}</div>}
             </div>
           )}
-          {footnote !== undefined && (
+          {!compact && footnote !== undefined && (
             <Text tone="tertiary" size="meta" className="block">
               {footnote}
             </Text>

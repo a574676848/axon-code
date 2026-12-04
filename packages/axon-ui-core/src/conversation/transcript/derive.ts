@@ -52,6 +52,58 @@ export function jobRowOf(cell: TurnState['cells'][number]): JobRow | null {
   };
 }
 
+/** 会话级索引补位的作业行前缀：同一个作业在帧与索引里各有一行。 */
+export const SESSION_JOB_ROW_PREFIX = 'session-job:';
+
+/**
+ * 合并作业台账：同一条作业只保留一行。
+ *
+ * 两处来源会给同一条作业各写一行：帧行（按 tool part 标识）带命令与输出，索引行
+ * （`session-job:` 前缀）带后端收口读数。行标识不同，只按标识合并会让列表里出现两条
+ * 同作业的行（一条「运行中」、一条「已结束」），因此这里再按作业标识收敛一次：
+ * 留帧行，状态与实测耗时取索引那份。
+ */
+export function mergeJobRows(current: JobRow[], incoming: readonly JobRow[]): JobRow[] {
+  if (incoming.length === 0) return current;
+  const next = [...current];
+  const byId = new Map(next.map((row, position) => [row.id, position]));
+  for (const row of incoming) {
+    const known = byId.get(row.id);
+    if (known !== undefined) {
+      next[known] = row;
+      continue;
+    }
+    const sameJob =
+      row.jobId === null ? -1 : next.findIndex((candidate) => candidate.jobId === row.jobId);
+    if (sameJob >= 0) {
+      next[sameJob] = foldSameJob(next[sameJob], row);
+      continue;
+    }
+    byId.set(row.id, next.length);
+    next.push(row);
+  }
+  return next;
+}
+
+/**
+ * 同一条作业的两行合成一行。
+ *
+ * 帧行是内容的来源（命令、输出、可展开的终端卡），索引行是收口读数的来源（状态、实测
+ * 耗时、退出码）。合成后沿用帧行的行标识，避免「点开却没有输出」的空壳行。
+ */
+function foldSameJob(left: JobRow, right: JobRow): JobRow {
+  const leftIsIndex = left.id.startsWith(SESSION_JOB_ROW_PREFIX);
+  const frame = leftIsIndex ? right : left;
+  const indexed = leftIsIndex ? left : right;
+  return {
+    ...frame,
+    status: indexed.status,
+    durationMs: indexed.durationMs ?? frame.durationMs,
+    exitCode: indexed.exitCode ?? frame.exitCode,
+    jobStatus: indexed.jobStatus ?? frame.jobStatus,
+  };
+}
+
 /**
  * 后台作业行此刻该显示的耗时。
  *

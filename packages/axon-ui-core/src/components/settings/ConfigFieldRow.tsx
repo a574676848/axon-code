@@ -57,6 +57,8 @@ interface ConfigFieldRowProps {
   onChange: (next: string) => void;
   /** 该行是否正在写入。 */
   busy?: boolean;
+  /** 是否隐藏说明：移动端只留标签与控件，说明仍保留在整行悬浮提示里。 */
+  hideDetail?: boolean;
 }
 
 export const ConfigFieldRow: React.FC<ConfigFieldRowProps> = ({
@@ -66,6 +68,7 @@ export const ConfigFieldRow: React.FC<ConfigFieldRowProps> = ({
   embeddingModelNames = [],
   onChange,
   busy = false,
+  hideDetail = false,
 }) => {
   // 向量模型只能从支持向量检索的模型里选，其余模型引用键列出全部已登记模型。
   const candidateModels = spec.key === EMBEDDING_MODEL_KEY ? embeddingModelNames : modelNames;
@@ -193,7 +196,7 @@ export const ConfigFieldRow: React.FC<ConfigFieldRowProps> = ({
         </Text>
         {secretButton}
       </div>
-      {detail.length > 0 && (
+      {!hideDetail && detail.length > 0 && (
         <Text tone="secondary" size="xs" className="mt-0.5 block">
           {detail}
         </Text>

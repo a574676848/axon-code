@@ -3,6 +3,7 @@ import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
 import { ArrowUpIcon, MicrophoneIcon, PlusIcon, StopIcon } from '../../icons';
 import type { VoicePhase } from '../../speech/voiceProtocol';
 import { ComposerPicker } from './ComposerPicker';
+import type { HoldToTalkHandlers } from './useHoldToTalk';
 
 /*
  * 输入坞底部操作行：附件入口、键盘提示、模型与推理强度选择器、发送/中断主按钮。
@@ -40,6 +41,14 @@ export interface ComposerActionBarProps {
   voiceHolding: boolean;
   /** 点击麦克风开始或结束连续语音对话。 */
   onToggleVoice: () => void;
+  /** 手机端按住说话：提供后麦克风按钮换成手势交互，点击 toggle 不再生效。 */
+  holdToTalk?: {
+    /** 手指正压在按钮上。 */
+    pressing: boolean;
+    /** 已滑入取消区，松手不转写。 */
+    armed: boolean;
+    handlers: HoldToTalkHandlers;
+  };
   onPickAttachment: () => void;
   onModelChange?: (value: string) => void;
   onReasoningEffortChange?: (value: string) => void;
@@ -69,6 +78,7 @@ export const ComposerActionBar: React.FC<ComposerActionBarProps> = ({
   voicePhase,
   voiceHolding,
   onToggleVoice,
+  holdToTalk,
   onPickAttachment,
   onModelChange,
   onReasoningEffortChange,
@@ -128,35 +138,59 @@ export const ComposerActionBar: React.FC<ComposerActionBarProps> = ({
         />
       )}
 
-      {!compact && (
-        <button
-          type="button"
-          aria-label={
-            voicePhase !== 'idle'
-              ? '结束语音对话（Esc 或长按空格 3 秒）'
-              : '开启连续语音对话（长按空格 3 秒）'
-          }
-          aria-pressed={voicePhase !== 'idle'}
-          title={
-            voicePhase !== 'idle'
-              ? '结束语音对话（Esc 或长按空格 3 秒）'
-              : '开启连续语音对话（长按空格 3 秒）'
-          }
-          disabled={!voiceAvailable}
-          onClick={onToggleVoice}
-          className={`shrink-0 rounded-sm flex items-center justify-center transition-colors duration-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-focus active:scale-95 disabled:cursor-not-allowed disabled:opacity-40 ${
-            mobile ? 'w-9 h-9' : 'w-7 h-7'
-          } ${
-            voicePhase === 'speaking'
-              ? 'bg-ok-soft text-ok-ink hairline border-ok/30'
-              : voicePhase !== 'idle' || voiceHolding
-                ? 'bg-focus-soft text-text-link hairline border-focus/30'
-                : 'text-text-secondary hover:bg-hover hover:text-text-primary'
-          }`}
-        >
-          <MicrophoneIcon size={mobile ? 18 : 16} />
-        </button>
-      )}
+      {!compact &&
+        (holdToTalk !== undefined ? (
+          /*
+           * 手机端麦克风是「按住说话」：按下即开录，松手转文字，上滑进取消区。
+           * `touch-none` 把纵向滑动交给手势而不是页面滚动，否则上滑取消永远触发不了。
+           */
+          <button
+            type="button"
+            aria-label="按住说话，松手转文字"
+            title="按住说话，松手转文字"
+            disabled={!voiceAvailable}
+            {...holdToTalk.handlers}
+            className={`shrink-0 touch-none select-none rounded-full flex items-center justify-center transition-colors duration-100 disabled:cursor-not-allowed disabled:opacity-40 ${
+              mobile ? 'w-9 h-9' : 'w-7 h-7'
+            } ${
+              holdToTalk.armed
+                ? 'bg-gold-soft text-gold-ink hairline border-gold/40'
+                : holdToTalk.pressing || voicePhase !== 'idle'
+                  ? 'bg-focus-soft text-text-link hairline border-focus/40'
+                  : 'text-text-secondary hover:bg-hover hover:text-text-primary'
+            }`}
+          >
+            <MicrophoneIcon size={mobile ? 18 : 16} />
+          </button>
+        ) : (
+          <button
+            type="button"
+            aria-label={
+              voicePhase !== 'idle'
+                ? '结束语音对话（Esc 或长按空格 3 秒）'
+                : '开启连续语音对话（长按空格 3 秒）'
+            }
+            aria-pressed={voicePhase !== 'idle'}
+            title={
+              voicePhase !== 'idle'
+                ? '结束语音对话（Esc 或长按空格 3 秒）'
+                : '开启连续语音对话（长按空格 3 秒）'
+            }
+            disabled={!voiceAvailable}
+            onClick={onToggleVoice}
+            className={`shrink-0 rounded-sm flex items-center justify-center transition-colors duration-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-focus active:scale-95 disabled:cursor-not-allowed disabled:opacity-40 ${
+              mobile ? 'w-9 h-9' : 'w-7 h-7'
+            } ${
+              voicePhase === 'speaking'
+                ? 'bg-ok-soft text-ok-ink hairline border-ok/30'
+                : voicePhase !== 'idle' || voiceHolding
+                  ? 'bg-focus-soft text-text-link hairline border-focus/30'
+                  : 'text-text-secondary hover:bg-hover hover:text-text-primary'
+            }`}
+          >
+            <MicrophoneIcon size={mobile ? 18 : 16} />
+          </button>
+        ))}
 
       <button
         type="button"

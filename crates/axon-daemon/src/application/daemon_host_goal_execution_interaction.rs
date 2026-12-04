@@ -92,6 +92,7 @@ where
             prompt,
             now_ms,
         )
+        .map(|_| ())
     }
 
     /// 目标更新后向目标会话投递一笔新要求。
@@ -157,12 +158,15 @@ where
     }
 
     /// 失败重投：把到期重试的执行重新提交成一条新 Interaction。
+    ///
+    /// 返回本轮是否真的新插入了：同一执行同一尝试次数的来源标识固定，重复投递会命中
+    /// 存储层的来源幂等分支（只回执、不写行），所以以 append 回执为准，不把空转计成投递。
     pub(super) fn resubmit_goal_execution(
         &self,
         goal: &GoalRecord,
         execution: &axon_domain::ExecutionRecord,
         now_ms: u64,
-    ) -> Result<(), DaemonHostError> {
+    ) -> Result<bool, DaemonHostError> {
         let payload = execution_payload(&execution.payload_json)?;
         let prompt = payload_prompt(&payload)?;
         let audience = payload_audience(&payload);
@@ -210,10 +214,7 @@ where
             if goal.status == GoalStatus::Cancelled {
                 continue;
             }
-            if self
-                .resubmit_goal_execution(&goal, &execution, now_ms)
-                .is_ok()
-            {
+            if let Ok(true) = self.resubmit_goal_execution(&goal, &execution, now_ms) {
                 redispatched = redispatched.saturating_add(1);
             }
         }
@@ -234,7 +235,7 @@ where
         audience: AudienceContext,
         prompt: String,
         now_ms: u64,
-    ) -> Result<(), DaemonHostError> {
+    ) -> Result<bool, DaemonHostError> {
         let source = InteractionSource::new(AGENT_DISPATCH_SOURCE_CHANNEL, source_id)
             .and_then(|source| source.with_client(ORIGIN_CHANNEL_GOAL))
             .map_err(|error| DaemonHostError::Worker(error.to_string()))?;
@@ -258,8 +259,8 @@ where
         .map_err(|error| DaemonHostError::Worker(error.to_string()))?;
         self.store
             .append(&interaction)
-            .map_err(|error| DaemonHostError::Worker(error.to_string()))?;
-        Ok(())
+            .map(|receipt| receipt.inserted)
+            .map_err(|error| DaemonHostError::Worker(error.to_string()))
     }
 }
 

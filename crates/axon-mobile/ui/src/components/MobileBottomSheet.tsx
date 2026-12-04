@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { IconButton } from '@axon/ui-core/components/ui/controls';
 import { Text } from '@axon/ui-core/components/ui/surfaces';
 import { CloseIcon } from '@axon/ui-core/icons';
@@ -65,8 +66,8 @@ export const MobileBottomSheet: React.FC<MobileBottomSheetProps> = ({
     }
   };
 
-  return (
-    <div className="fixed inset-0 z-50 flex items-end justify-center">
+  const sheetNode = (
+    <div className="fixed inset-0 z-[1000] flex items-end justify-center">
       <div
         aria-hidden="true"
         onClick={onClose}
@@ -109,4 +110,6 @@ export const MobileBottomSheet: React.FC<MobileBottomSheetProps> = ({
       </section>
     </div>
   );
+
+  return typeof document === 'undefined' ? sheetNode : createPortal(sheetNode, document.body);
 };

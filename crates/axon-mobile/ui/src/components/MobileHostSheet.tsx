@@ -1,9 +1,10 @@
 import React from 'react';
 import type { ConnectionSnapshot } from '@axon/ui-core/connectionTypes';
 import { Button, IconButton } from '@axon/ui-core/components/ui/controls';
-import { Chip, ListRow, Panel, StateDot, Text } from '@axon/ui-core/components/ui/surfaces';
+import { Chip, Panel, StateDot, Text } from '@axon/ui-core/components/ui/surfaces';
 import { GlobeIcon, RefreshIcon } from '@axon/ui-core/icons';
 import { MobileBottomSheet } from './MobileBottomSheet';
+import { MobileProfileList } from './MobileProfileList';
 
 export interface MobileHostSheetProps {
   open: boolean;
@@ -66,30 +67,12 @@ export const MobileHostSheet: React.FC<MobileHostSheetProps> = ({
 
         {profiles.length > 0 && (
           <Panel clip>
-            {profiles.map((profile) => {
-              const active = snapshot?.activeId === profile.id;
-              return (
-                <ListRow
-                  key={profile.id}
-                  selected={active}
-                  className={`min-h-[48px] mobile-pressable ${switchingId === profile.id ? 'opacity-60' : ''}`}
-                  onClick={() => {
-                    if (switchingId !== profile.id) onSwitchProfile(profile.id);
-                  }}
-                >
-                  <StateDot state={active ? 'done' : 'idle'} />
-                  <div className="flex-1 min-w-0">
-                    <Text size="sm" strong={active} className="block truncate">
-                      {profile.label}
-                    </Text>
-                    <Text tone="tertiary" size="micro" className="block truncate">
-                      {profile.endpoint}
-                    </Text>
-                  </div>
-                  {active && <Chip tone="accent">当前</Chip>}
-                </ListRow>
-              );
-            })}
+            <MobileProfileList
+              profiles={profiles}
+              activeProfileId={snapshot?.activeId ?? null}
+              switchingId={switchingId}
+              onSwitch={onSwitchProfile}
+            />
           </Panel>
         )}
 

@@ -1,195 +1,192 @@
 # Axon
 
 <p align="center">
-  <img src="docs/images/axon-logo.svg" alt="Axon Logo" width="360">
+  <img src="docs/images/axon-logo.png" alt="Axon Logo" width="220">
 </p>
 
 <p align="center">
   <strong>知你所想，办你所托。</strong><br>
-  <sub>融入你的工作区与工作节奏，在每一次交互中持续深化认知的专属助理。</sub><br>
-  <sub><em>Knowing Your Intent, Delivering Your Outcome - A personal agent deeply woven into your workspace, evolving with every interaction.</em></sub>
+  <sub>一个住进你工作区与生活节奏的专属助理：桌面、手机、终端与脚本，共用同一个大脑。</sub><br>
+  <sub><em>Knowing Your Intent, Delivering Your Outcome.</em></sub>
 </p>
 
 <p align="center">
-  <a href="./LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="License"></a>
-  <a href="https://www.rust-lang.org"><img src="https://img.shields.io/badge/rust-2024%20edition-orange.svg" alt="Rust Edition"></a>
-  <img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey.svg" alt="Platform">
-  <a href="./docs/README.md"><img src="https://img.shields.io/badge/docs-Documentation-green.svg" alt="Documentation"></a>
-  <a href="https://github.com/axoncraft/axon/actions/workflows/ci.yml"><img src="https://github.com/axoncraft/axon/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+  <code>MIT License</code> · <code>Rust 2024</code> · <code>Windows / macOS / Linux</code> · <code>CI</code>
 </p>
 
 ---
 
-Axon 是为个人与工程创造者打造的**专属助理与首席战术副官（Personal Agent & Tactical Aide）**。系统恪守严格的洋葱架构（Onion Architecture），在**跨平台桌面端（Desktop Workbench）**、**终端全屏交互（Terminal TUI）**与**无头命令行（Headless CLI）**之间复用同一套高性能 Agent 运行时、状态机模型、工具权限边界、模型路由以及上下文认知体系。
+Axon 不是又一个聊天窗口。它把**会话、记忆、人格、工具与语音**收进同一套运行时：你在书房开的头，可以在通勤路上接着说；你在手机上说出的一句话，会回到电脑里继续执行。
 
-## 核心特性
+它也不把你锁在某一块屏幕上。桌面工作台、手机与平板、终端全屏界面、无头命令行，只是四个入口，背后是同一个助理、同一份上下文、同一套权限边界。
 
-- **多端统一运行时 (Unified Multi-Interface Runtime)**：无论从现代化桌面窗口、终端全屏 TUI，还是非交互命令行 `axon run`，均运行在同一底层 Agent 运行时上，实现状态与上下文的无缝漫游。
-- **开发者桌面工作台 (Axon Desktop Workbench)**：基于 Tauri 2 构建的工业级桌面端，秉承黑白极简主义设计，支持多工作区与独立任务会话（Lanes）、实时流式 Token 投影、交互式问答卡片（支持单选/多选/输入与自动唤醒）、工作区文件查看器与系统关联应用打开、集成终端和可视化 MCP/模型设置。
-- **终端全屏交互 (Terminal TUI)**：基于 Ratatui 构建的高性能终端界面，具备毫秒级首字极速渲染、多状态仪表盘、转录行折叠与交互式问答面板。
-- **严格洋葱架构与持久化事实 (Onion Architecture & Durable State)**：领域层 `axon-domain` 绝对解耦；系统以原子入账的 `Interaction`、`Goal` 与 `Execution` 作为单一事实来源，支持分布式排他租约、故障自动恢复与历史精准重放。
-- **智能模型路由与容灾 (Model Routing & Failover)**：支持 OpenAI、Anthropic、DeepSeek、Ollama 及兼容 Provider；具备智能负载均衡、自动化 Failover 容灾、流式响应处理与长会话 Prompt Cache 缓存优化。
-- **开放工具与扩展生态 (Extensible Tools, MCP & Skills)**：开箱即用内置文件读写、精准代码编辑（Hashline / Add / PathDiff）、Shell 执行、知识检索；无缝接入 Model Context Protocol (MCP) 标准（含 OAuth 认证）与动态加载的自进化 Skill 系统。
-- **后台常驻与自动化 (Daemon & Agent Automation)**：轻量级常驻守护进程提供标准 HTTP/WebSocket 网关，支持跨工作区并发调度、长周期异步 Goal 执行、Agent Cron 定时自动化任务及 Token 用量成本审计。
-- **不可变发布与平滑升级 (Atomic Upgrades & Zero Degradation)**：采用不可变版本树隔离发布，由稳定 launcher 统一引导启动，保障零停机无痛覆盖升级与服务自愈。
+## 为什么值得深入了解
 
-## 架构概览
+| 常见的割裂 | Axon 的做法 |
+| --- | --- |
+| 换一个设备，就换一个「脑子」 | 会话、记忆、技能与人格跨端同源；换端只换入口，不切割历史 |
+| 语音只能问一句、答一句 | 前台即时口语回应，复杂任务口头接单后转后台执行，回聆听继续聊 |
+| 关掉窗口，任务就断在半路 | 后台守护进程托管执行；界面关了工作继续，回来从上次的位置接着读 |
 
-系统遵循洋葱架构，核心业务模型与基础设施层彻底解耦：
+想先看产品全貌，从[系统概览](./docs/overview.md)开始；想立刻用起来，直接跳[快速开始](#快速开始)。
+
+## 四种形态，一个助理
+
+| 形态 | 适合谁 | 你能做什么 | 进入方式 |
+| --- | --- | --- | --- |
+| **桌面工作台 (Axon Desktop)** | 需要长期开着、边看边改 | 多工作区、独立任务会话、问答卡片、文件预览、集成终端、目标与用量看板 | `axon desktop` |
+| **移动端 (Axon Mobile)** | 在手机或平板上随时巡检与跟进 | 扫码接入、流式阅读、连续语音、图片分享、目标与记忆、通知深链 | App 内扫码配对（`axon gateway pair`） |
+| **终端全屏 (TUI)** | 习惯在终端里连续作业 | 全屏对话、快捷键切会话、状态栏实时读数、斜杠命令 | `axon` 或 `axon "prompt"` |
+| **无头命令 (Run)** | 脚本、自动化、CI/CD | 单次执行、结构化 JSON 输出、把 Axon 接进已有流水线 | `axon run "prompt"` |
+
+> 会话来源只标注在轮次上，不切割会话本身：桌面先聊两轮，手机再接一轮，终端里打开同一条会话，历史都在。
+
+## 核心能力
+
+### 桌面工作台：会话、文件与终端在同一屏
+
+多工作区与独立任务会话，实时流式 Token 投影，交互式问答卡片（超时自动挂起，随时补答唤醒），文件预览与系统应用打开，集成终端，以及目标看板、记忆管理、用量与延迟诊断、模型与 MCP 可视化设置。黑白极简、高信息密度，长时间工作不吵。
+
+### Axon Mobile：把工作台装进口袋
+
+面向 Android 与 iOS/iPadOS 的原生遥控客户端。一次性扫码配对，可切局域网直连、公网 HTTPS 或零配置内网穿透；手机不跑模型推理，也不直连运行数据，全部读写经网关。支持流式阅读、图片分享、连续语音双脑对话、目标与记忆看板、离线系统推送与深链直达，手机、折叠屏与平板三档自适应布局。详见 [Axon Mobile 移动端](./docs/mobile.md)。
+
+### 语音双脑：嘴里说着，后台办着
+
+连续语音对话，16 kHz 双向流式识别、云端合成朗读，内置轻量降噪。前台语音模型只负责即时口语回应与调度，遇到文件读写、命令执行、检索或复杂推理时，先口头接单，再把活交给后台主会话执行；后台进度可追问、可取消，等待作答的提问卡片可以直接嘴上回答。播报时一键打断，打断只停当前播报，不会误杀已经委派的任务。识别与合成支持火山引擎与阿里百炼两家供应商，配置即热生效。详见 [语音能力](./docs/voice.md)。
+
+### 记忆与人格：越用越懂你
+
+记忆分五类、两个作用域（个人与工作区），写入必须同时给出结论与证据；支持替代更新、归档、软遗忘、时间衰减与索引自愈，换会话不串味。人格由 `SOUL.md` 单一来源定义，文字与语音共用同一份性格、称呼与不可违背项；模式、熟悉度与习得风格随使用演进，但不会改写你手写的人设。详见 [记忆管理系统](./docs/memory-management.md) 与 [人格系统](./docs/persona.md)。
+
+### 工具、MCP 与 Skills：能动手，也能接入你的系统
+
+内置文件读写与精确编辑、文本与正则检索、Shell 执行与后台作业、交互式提问与任务计划。MCP 支持 stdio 与 streamable HTTP，含 OAuth 授权与凭据安全存储；Skills 用 Markdown 描述可复用工作流，按需装载，不占常驻上下文。详见 [内置工具契约](./docs/tool-schema.md)、[MCP 协议集成](./docs/mcp.md) 与 [Skill 技能系统](./docs/skills.md)。
+
+### 模型路由与后台常驻：不把鸡蛋放在一个篮子里
+
+支持 OpenAI、Anthropic、DeepSeek、Ollama 及兼容供应商；按优先级、权重、会话亲和与健康状态选路，失败自动切换渠道，并保留本轮已经落地的工具副作用。后台守护进程提供 HTTP 与 WebSocket 单口网关、跨工作区并发、长周期 Goal、Agent Cron 定时任务与 Token 用量审计；不可变版本树加稳定 launcher，支撑零停机覆盖升级。
+
+## 架构全景
 
 <p align="center">
-  <img src="docs/images/axon-crate-layers.svg" alt="Axon Crate Architecture" width="780">
+  <img src="docs/images/axon-architecture.png" alt="Axon 架构全景" width="920">
 </p>
 
-```text
- [桌面工作台 (Desktop)]   [终端 TUI (Ratatui)]   [无头 CLI (Headless)]
-           \                       |                      /
-            \                      |                     /
-             +---------------------+--------------------+
-                                          |
-                                          v
-                            [Axon Daemon 守护进程 / 网关]
-                                  (HTTP / WebSocket)
-                                          |
-                                          v
-                     [Interaction 状态机与持久化队列 (SQLite)]
-                                          |
-                                          v
-                      [PrimaryTurnService / Execution 调度池]
-                                          |
-                                          v
-                      [Agent Runtime (模型调用 / 工具执行循环)]
-                         /                |                \
-                        v                 v                 v
-                  [LLM Provider]     [内置工具集]       [MCP / Skills]
-```
-
-各层的 crate 归位见 [贡献指南](./CONTRIBUTING.md#1-项目架构与-crate-布局)，全景图见下方架构图。
+Axon 以四端为入口、以守护进程为中枢、以同一套 Agent 运行时承接模型、工具、MCP、技能、记忆与人格。严格洋葱架构，依赖方向由外向内，领域层与基础设施彻底解耦。移动端与桌面端不在客户端跑推理：它们经网关读写会话、文件、问答与看板；公网接入走一次性配对签发的独立设备 Key，可选零配置穿透与端到端加密。各层 crate 归位见[贡献指南](./CONTRIBUTING.md#1-项目架构与-crate-布局)。
 
 ## 快速开始
 
-### 环境要求
+### 1. 安装
 
-| 项目 | 要求 |
-|---|---|
-| 操作系统 | Windows、macOS、Linux |
-| 源码构建 | Rust 1.98.1 及以上（Edition 2024） |
-| 桌面端前端构建 | Node.js 22 及以上 |
+**Windows (PowerShell)**：
 
-### 1. 一键安装
-
-**Windows (PowerShell)**:
 ```powershell
 irm https://raw.githubusercontent.com/axoncraft/axon/master/scripts/install.ps1 | iex
 ```
 
-**macOS / Linux**:
+**macOS / Linux**：
+
 ```bash
 curl -fsSL https://raw.githubusercontent.com/axoncraft/axon/master/scripts/install.sh | sh
 ```
 
-> 安装程序将自动部署 CLI、稳定 Launcher 以及后台 Daemon 守护进程，并在 `~/.axon/` 初始化用户环境。安装根可用 `AXON_INSTALL_ROOT` 覆盖，默认为 `~/.axon/bin`。
+安装程序会部署 CLI、稳定 Launcher 与后台 Daemon，并在 `~/.axon/` 初始化用户环境。安装根可用 `AXON_INSTALL_ROOT` 覆盖，默认 `~/.axon/bin`。
 
-### 2. 交互式初始化
-
-初次使用请运行配置向导设置大模型 Provider 与 API 密钥：
+### 2. 初始化
 
 ```bash
 axon setup
 ```
 
-### 3. 执行你的第一个任务
+向导会引导你选择模型供应商、填写 API 密钥，并生成网关通信凭据。密钥保存在 `~/.axon/.env`，不会进入对话或常规状态报告。
 
-**进入交互式终端界面**：
+### 3. 跑第一个任务
+
 ```bash
-axon "分析当前仓库的核心架构与主要依赖"
+axon "分析当前仓库的核心架构与主要依赖"   # 进入终端 TUI
+axon desktop                               # 打开桌面工作台
+axon run "检查依赖并报告潜在安全风险"       # 脚本或 CI 里单次执行
 ```
 
-**启动桌面工作台**：
+### 4. 把手机接上
+
 ```bash
-axon desktop
+axon gateway pair --label "我的手机"
 ```
 
-**非交互命令行执行（适用于脚本与 CI/CD）**：
+用 Axon Mobile 扫描终端或桌面端「设置 › 连接」生成的二维码，即可兑换独立设备密钥并完成连通性探测。启用内网穿透后，配对载荷会带上宿主机公钥指纹与中继地址，没有公网 IP 也能加密接入。
+
+### 5. 打开语音
+
+桌面端在「设置 › 语音」里配置输入设备、前台模型与语音供应商，也可以直接运行：
+
 ```bash
-axon run "检查 Cargo.toml 依赖并报告潜在安全风险"
+axon setup voice
 ```
 
-## 使用形态
-
-| 形态 | 适用场景 | 启动命令 |
-|---|---|---|
-| **桌面端工作台 (Desktop)** | 多任务并行、可视化会话管理、复杂问答卡片交互、工程文件协同 | `axon desktop` |
-| **终端全屏 (TUI)** | 纯命令行环境、沉浸式开发、低资源占用与高频快捷键操作 | `axon` 或 `axon "prompt"` |
-| **无头命令 (Run)** | 单次任务执行、流水线调用、结构化 JSON 输出 | `axon run "prompt"` |
-| **后台常驻 (Daemon)** | 异步长周期任务、定时计划 (Cron)、跨应用网络网关、系统监控 | `axon daemon start` |
-
-> `axon desktop` 由安装根的稳定 launcher 直接转发给桌面端二进制，因此不会出现在 `axon --help` 的子命令列表中。
+配好 ASR 与 TTS 产品即可使用，没有总开关。桌面端点击输入坞麦克风或长按空格 3 秒唤醒；移动端点击输入坞麦克风发起连续语音对话。
 
 ## 常用命令
 
-```bash
-# 执行任务
-axon "解释当前项目的数据结构"                      # 启动 TUI 交互
-axon run "为当前项目添加错误处理"                 # 命令行直接运行
-axon run --format json "分析测试用例覆盖率"        # 结构化 JSON 格式输出
-axon run --continue "继续上一轮未完成的重构"       # 沿用最近一次会话继续执行
+| 我想… | 命令 |
+| --- | --- |
+| 打开桌面工作台 | `axon desktop` |
+| 在终端里继续 | `axon` 或 `axon "prompt"` |
+| 单次执行并拿到 JSON | `axon run --format json "prompt"` |
+| 让手机接入 | `axon gateway pair --label "我的手机"` |
+| 查看移动端推送设备 | `axon gateway push devices` |
+| 配置或检查语音 | `axon setup voice` |
+| 管理定时任务 | `axon cron --help` |
+| 查看 Token 与成本 | `axon usage` |
+| 全链路自检 | `axon doctor` |
+| 平滑升级 | `axon upgrade` |
 
-# 任务接续与停止
-axon stop                                       # 停止当前运行中的任务
-
-# 桌面端
-axon desktop                                    # 启动 Axon Desktop 桌面端
-
-# 模型、扩展与配置
-axon models                                     # 列出可用模型
-axon skills                                     # 查看已加载的 Skill
-axon config --help                              # 配置管理子命令
-axon memory --help                              # 记忆管理子命令
-axon cron --help                                # 用户级 Agent Cron 定时任务
-
-# 系统自检与服务治理
-axon doctor                                     # 全链路环境与健康检查
-axon daemon status                              # 查看后台守护进程状态
-axon daemon restart                             # 重启守护服务
-axon usage                                      # 查看 Token 消耗与成本看板
-```
-
-完整子命令与参数以 `axon --help`、`axon <COMMAND> --help` 的输出为准，参见 [CLI 命令参考](./docs/cli.md)。
+完整子命令与参数以 `axon --help`、`axon <COMMAND> --help` 为准，参见 [CLI 命令参考](./docs/cli.md)。
 
 ## 文档导航
 
-完整的技术文档与参考资料请访问 [Axon 文档中心](./docs/README.md)：
+完整文档请访问 [Axon 文档中心](./docs/README.md)。
 
-- **概念与架构**
-  - [系统概览](./docs/overview.md) - 系统全景与端到端执行流
-  - [核心概念](./docs/concepts.md) - 状态机模型、会话概念与上下文装配
-  - [记忆管理系统](./docs/memory-management.md) - 分层认知模型、检索投影与记忆治理
-  - [人格系统](./docs/persona.md) - 人设格式、模式推导、人格状态与体积预算
-- **使用指南**
-  - [快速上手](./docs/quickstart.md) - 安装、配置向导与环境搭建
-  - [桌面工作台](./docs/desktop.md) - Axon Desktop 完整操作手册
-  - [终端 TUI](./docs/tui.md) - Ratatui 全屏终端操作与按键绑定
-  - [CLI 参考手册](./docs/cli.md) - 完整子命令与参数规范
-  - [配置指南](./docs/configuration.md) - `config.toml` 配置项深度解析
-- **扩展与协同**
-  - [大模型 Provider](./docs/providers.md) - 模型路由、参数映射与 Prompt Cache
-  - [Daemon 守护进程](./docs/daemon.md) - 网关通信、后台作业与平滑升级
-  - [MCP 协议集成](./docs/mcp.md) - Model Context Protocol 服务器接入
-  - [Skill 技能系统](./docs/skills.md) - 自定义技能编写与运行态规范
-  - [内置工具契约](./docs/tool-schema.md) - 工具参数 Schema 与行为规约
-- **运维与贡献**
-  - [使用统计与成本](./docs/usage.md) - 用量查询、成本看板与未定价说明
-  - [故障排查](./docs/troubleshooting.md) - 常见问题诊断与修复建议
-  - [界面设计规范](./docs/design/README.md) - 桌面端视觉、令牌与 UI 任务开工契约
-  - [贡献指南](./CONTRIBUTING.md) - 源码架构分层、规范与开发工作流
+**概念与架构**
+
+- [系统概览](./docs/overview.md)：产品定位、四种形态、一次请求的全过程与能力边界
+- [核心概念](./docs/concepts.md)：会话、轮次、交互、后台工作与工作区
+- [记忆管理系统](./docs/memory-management.md)：分层认知、检索投影与记忆治理
+- [人格系统](./docs/persona.md)：人设格式、模式推导、人格状态与体积预算
+- [语音能力](./docs/voice.md)：双脑协同、交互范式、供应商协议、状态机与排障契约
+
+**使用指南**
+
+- [快速上手](./docs/quickstart.md)：安装、配置向导与环境搭建
+- [Axon Desktop 桌面工作台](./docs/desktop.md)：多会话、问答卡片、目标看板与设置中心
+- [Axon Mobile 移动端](./docs/mobile.md)：扫码配对、触控交互、连续语音与系统通知
+- [终端 TUI](./docs/tui.md)：Ratatui 全屏终端操作与按键绑定
+- [CLI 命令参考](./docs/cli.md)：完整子命令与参数规范
+- [配置指南](./docs/configuration.md)：`config.toml` 配置项深度解析
+
+**扩展与协同**
+
+- [大模型 Provider](./docs/providers.md)：模型路由、参数映射与 Prompt Cache
+- [Daemon 守护进程](./docs/daemon.md)：网关通信、后台作业、内网穿透与平滑升级
+- [MCP 协议集成](./docs/mcp.md)：Model Context Protocol 服务器接入与 OAuth
+- [Skill 技能系统](./docs/skills.md)：自定义技能编写与运行态规范
+- [内置工具契约](./docs/tool-schema.md)：工具参数 Schema 与行为规约
+
+**运维与贡献**
+
+- [使用统计与成本](./docs/usage.md)：用量查询、成本看板与未定价说明
+- [故障排查](./docs/troubleshooting.md)：连接、语音、后台服务与常见异常
+- [安全基线](./docs/security-baseline.md)：连接形态、传输信任、凭据与访问边界
+- [界面设计规范](./docs/design/README.md)：桌面端视觉、令牌与 UI 开工契约
+- [贡献指南](./CONTRIBUTING.md)：源码架构分层、规范与开发工作流
 
 ## 示例与配置样板
 
 仓库内置可直接参照的配置样板与接入样例，避免从零手工拼写：
 
 | 文件 | 用途 |
-|---|---|
+| --- | --- |
 | [`config.example.toml`](./config.example.toml) | 带逐字段注释的完整配置样板，对应用户级配置文件 `~/.axon/config.toml` |
 | [`.env.example`](./.env.example) | 环境变量与 API 密钥模板，复制到用户配置目录并填写真实值 |
 | [`mcp_stdio.example.json`](./mcp_stdio.example.json) | MCP stdio 服务器注册样例 |
@@ -201,7 +198,7 @@ axon usage                                      # 查看 Token 消耗与成本�
 
 ## 本地开发与构建
 
-本项目基于 Rust 2024 Edition 构建，桌面端前端采用 React 19 + Vite + Tailwind CSS。
+本项目基于 Rust 2024 Edition 构建，桌面端前端采用 React 19 + Vite + Tailwind CSS，移动端复用同一套客户端底座。
 
 ```bash
 # 1. 代码格式化校验
@@ -221,7 +218,7 @@ pwsh -File tools/verify-architecture.ps1
 pwsh -File tools/verify-docs.ps1
 ```
 
-改动 `crates/axon-desktop/ui` 或桌面端渲染逻辑时，需在 `crates/axon-desktop/ui` 目录下追加前端门禁：
+改动桌面端界面时，需在 `crates/axon-desktop/ui` 目录下追加前端门禁：
 
 ```bash
 npm ci
@@ -230,19 +227,17 @@ npm run lint
 npm test
 ```
 
-并在仓库根执行 `pwsh -File tools/verify-ui-contract.ps1`。桌面端二进制内嵌 `ui/dist`，必须先构建前端再构建 Rust 产物。
+并在仓库根执行 `pwsh -File tools/verify-ui-contract.ps1`。桌面端二进制内嵌前端产物，必须先构建前端再构建 Rust。详细规范请参阅 [贡献指南](./CONTRIBUTING.md)。
 
-详细规范请参阅 [贡献指南](./CONTRIBUTING.md)。
-
-## 贡献
+## 参与贡献
 
 欢迎提交 Issue 与 Pull Request。参与开发前请阅读：
 
-- [贡献指南](./CONTRIBUTING.md)：架构分层、目录职责、开发工作流与门禁要求。
-- [行为准则](./CODE_OF_CONDUCT.md)：社区协作的期望行为、适用范围与执行方式。
-- [安全策略](./SECURITY.md)：漏洞报告的私密渠道、支持范围与处理流程。
-- [AGENTS.md](./AGENTS.md)：仓库级开发实施准则，包含质量基线、跨平台约定与发布约束。
-- [界面设计规范](./docs/design/README.md)：涉及界面改动时的必读规范。
+- [贡献指南](./CONTRIBUTING.md)：架构分层、目录职责、开发工作流与门禁要求
+- [行为准则](./CODE_OF_CONDUCT.md)：社区协作的期望行为、适用范围与执行方式
+- [安全策略](./SECURITY.md)：漏洞报告的私密渠道、支持范围与处理流程
+- [AGENTS.md](./AGENTS.md)：仓库级开发实施准则，包含质量基线、跨平台约定与发布约束
+- [界面设计规范](./docs/design/README.md)：涉及界面改动时的必读规范
 
 提交前请确认不含本机绝对路径、凭据与运行态产物，并保证文档门禁与架构门禁全部通过。
 

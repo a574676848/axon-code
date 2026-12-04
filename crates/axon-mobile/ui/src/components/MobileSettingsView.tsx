@@ -89,9 +89,6 @@ export const MobileSettingsView: React.FC<MobileSettingsViewProps> = ({
                     <Text size="sm" strong className="block truncate">
                       {spec.label}
                     </Text>
-                    <Text tone="tertiary" size="micro" className="block truncate">
-                      {spec.description}
-                    </Text>
                   </div>
                   <ChevronRightIcon size={15} className="shrink-0 text-text-tertiary" />
                 </ListRow>

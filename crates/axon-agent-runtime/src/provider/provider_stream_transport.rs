@@ -328,7 +328,8 @@ fn overflow_marked_message(error: &crate::ProviderStreamingTransportError) -> St
     }
 }
 
-fn validate_input(input: &ProviderStreamingTransportInput) -> AxonResult<()> {    if input.provider_name.trim().is_empty()
+fn validate_input(input: &ProviderStreamingTransportInput) -> AxonResult<()> {
+    if input.provider_name.trim().is_empty()
         || input.base_url.trim().is_empty()
         || input.model_id.trim().is_empty()
     {

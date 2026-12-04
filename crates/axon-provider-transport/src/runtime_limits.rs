@@ -1,17 +1,10 @@
 //! Provider transport 内部运行限制。
 
-/// Provider 流式响应默认空闲超时：两个流事件之间允许的最长静默。
+/// Provider 流式响应的单次等待上限：两个流事件之间允许的最长静默。
 ///
-/// 该值只覆盖「响应流已经开始」之后的间隔；等响应头/首字节那一段由
-/// [`PROVIDER_CALL_TTFT_TIMEOUT_MS`] 收口。
-pub const PROVIDER_STREAM_IDLE_TIMEOUT_MS: u64 = 120_000;
-/// Provider 调用等待响应首字节（TTFT）的上限。
-///
-/// 覆盖「请求已发出 → 收到响应头」这段：默认 300s 流空闲超时管不到这一段，
-/// 上游零字节静默时调用会一直卡住。
-pub const PROVIDER_CALL_TTFT_TIMEOUT_MS: u64 = 90_000;
-/// Provider 调用上传阶段的上限：请求体交给传输层的时间预算。
-pub const PROVIDER_CALL_UPLOAD_TIMEOUT_MS: u64 = 60_000;
+/// 对齐 DSH 的 `DEFAULT_STREAM_IDLE_TIMEOUT_MS = 300_000`：同一个 deadline 覆盖
+/// 每一次等待，建连、上传、等首字节与流内空闲共用同一预算，不拆分阶段档位。
+pub const PROVIDER_STREAM_IDLE_TIMEOUT_MS: u64 = 300_000;
 /// Provider 调用进度回调的节拍。
 pub const PROVIDER_CALL_PROGRESS_TICK_MS: u64 = 250;
 /// Provider HTTP 建连超时时间。

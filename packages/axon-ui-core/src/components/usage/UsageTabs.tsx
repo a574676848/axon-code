@@ -23,6 +23,8 @@ interface UsageTabStripProps<T extends string> {
   onChange: (value: T) => void;
   /** 右侧操作区：周期与刷新这些跨页签的控件停在这里。 */
   trailing?: React.ReactNode;
+  /** 移动端布局：页签横向滚动，操作区另起一行右对齐。 */
+  mobile?: boolean;
 }
 
 export const UsageTabStrip = <T extends string>({
@@ -31,6 +33,7 @@ export const UsageTabStrip = <T extends string>({
   value,
   onChange,
   trailing,
+  mobile = false,
 }: UsageTabStripProps<T>): React.ReactElement => {
   const handleKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
     const index = tabs.findIndex((tab) => tab.value === value);
@@ -51,9 +54,24 @@ export const UsageTabStrip = <T extends string>({
   };
 
   return (
-    <div className="sticky top-0 z-10 -mx-6 -mt-4 px-6 pt-2.5 pb-2.5 mb-3 bg-surface-sunken/95 backdrop-blur-xs hairline-b border-border-hairline">
-      <div className="flex items-center justify-between gap-3 flex-wrap">
-        <div role="tablist" aria-label={label} className="flex items-center gap-4" onKeyDown={handleKeyDown}>
+    <div
+      className={
+        mobile
+          ? 'sticky top-0 z-10 -mx-3.5 px-3.5 pt-1.5 pb-2 mb-2 bg-surface-sunken/95 backdrop-blur-xs hairline-b border-border-hairline'
+          : 'sticky top-0 z-10 -mx-6 -mt-4 px-6 pt-2.5 pb-2.5 mb-3 bg-surface-sunken/95 backdrop-blur-xs hairline-b border-border-hairline'
+      }
+    >
+      <div className={mobile ? 'flex flex-col gap-2' : 'flex items-center justify-between gap-3 flex-wrap'}>
+        <div
+          role="tablist"
+          aria-label={label}
+          className={
+            mobile
+              ? 'flex items-center gap-3 overflow-x-auto whitespace-nowrap scroll-visible pb-0.5'
+              : 'flex items-center gap-4'
+          }
+          onKeyDown={handleKeyDown}
+        >
           {tabs.map((tab) => {
             const active = tab.value === value;
             return (
@@ -83,7 +101,7 @@ export const UsageTabStrip = <T extends string>({
           })}
         </div>
         {trailing !== undefined && (
-          <div className="flex items-center gap-2 shrink-0">{trailing}</div>
+          <div className={mobile ? 'flex flex-wrap items-center justify-end gap-2' : 'flex items-center gap-2 shrink-0'}>{trailing}</div>
         )}
       </div>
     </div>

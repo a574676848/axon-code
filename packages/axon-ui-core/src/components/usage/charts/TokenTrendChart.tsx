@@ -134,7 +134,7 @@ export const TokenTrendChart: React.FC<TokenTrendChartProps> = ({
   return (
     <ChartCard
       title="用量趋势"
-      description={`${periodLabel}内按时间分桶，缺数据的时段留空档`}
+    description={`${periodLabel}按时间分桶`}
       action={
         <SegmentedControl
           label="趋势指标"

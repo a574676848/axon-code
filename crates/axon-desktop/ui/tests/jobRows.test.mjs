@@ -331,3 +331,38 @@ test('状态点只在作业确实在跑时转圈', () => {
     // 排队与未知状态落在静息灰点。
     assert.equal(jobDotState('pending', { running: false, stopped: false }), 'idle');
 });
+
+test('同一条作业的帧行与索引行收敛成一行，先帧后索引与先索引后帧都成立', () => {
+    // 索引补位的是会话级清单：它按作业标识带一行，与帧里那一行标识不同。
+    const indexRow = {
+        id: 'session-job:2',
+        command: 'shell',
+        status: 'completed',
+        output: '',
+        durationMs: 192_340,
+        startedAtMs: 1_000,
+        exitCode: 0,
+        jobId: '2',
+        jobStatus: 'completed',
+        fullOutputAvailable: false,
+    };
+
+    // 帧先到、索引后到：留帧行（命令与输出挂在它上面），收口读数取索引那份。
+    let framesFirst = conversationReducer(INITIAL_CONVERSATION, { type: 'open-turn', turnId: 'i1', nowMs: 990 });
+    framesFirst = conversationReducer(framesFirst, { type: 'frames', frames: jobTurnFrames(), nowMs: 5_000 });
+    framesFirst = conversationReducer(framesFirst, { type: 'seed-jobs', jobs: [indexRow] });
+    assert.equal(framesFirst.jobs.length, 1, '同一条作业不能出现两行');
+    assert.equal(framesFirst.jobs[0].id, 't1', '行标识沿用帧行：终端卡挂在它上面');
+    assert.equal(framesFirst.jobs[0].command, 'cargo build');
+    assert.equal(framesFirst.jobs[0].status, 'completed');
+    assert.equal(framesFirst.jobs[0].durationMs, 192_340);
+
+    // 索引先到、帧后到：打开会话时清单先落地，随后这一轮的帧只补内容，不再长第二行。
+    let indexFirst = conversationReducer(INITIAL_CONVERSATION, { type: 'seed-jobs', jobs: [indexRow] });
+    indexFirst = conversationReducer(indexFirst, { type: 'open-turn', turnId: 'i1', nowMs: 990 });
+    indexFirst = conversationReducer(indexFirst, { type: 'frames', frames: jobTurnFrames(), nowMs: 5_000 });
+    assert.equal(indexFirst.jobs.length, 1);
+    assert.equal(indexFirst.jobs[0].id, 't1');
+    assert.equal(indexFirst.jobs[0].command, 'cargo build');
+    assert.equal(indexFirst.jobs[0].durationMs, 192_340);
+});

@@ -231,6 +231,7 @@ ASR 与 TTS 统一只走双向流式 WebSocket，不使用单向流式或离线�
 ## 9. 相关文档
 
 - [Axon Desktop 桌面工作台](./desktop.md) - 输入坞语音入口、声学舞台与设置 › 语音页
+- [Axon Mobile 移动端](./mobile.md) - 移动端连续语音入口、手势与媒体权限
 - [配置指南](./configuration.md) - `[voice]` 段字段表与环境变量总览
 - [CLI 命令参考](./cli.md) - `axon setup voice` 命令与参数说明
 - [人格系统](./persona.md) - `SOUL.md` 单源人格格式与约束

@@ -12,6 +12,7 @@ import { applySettledSilentTurn } from './terminal';
 import { INITIAL_CONVERSATION, LOCAL_STEER_PREFIX, type AttachmentRef, type ConversationAction, type ConversationState, type JobRow, type TurnState } from './state';
 import { pruneSettledQuestions, type PendingQuestion } from '../questions';
 import { emptyTurn, absorbClaimedUserCells, detachCells, dropStaleUndelivered, localUserId, openTurn, questionSettled, refreshLiveElapsed, refreshLiveSummary, upsertCell, withTurn } from './turns';
+import { mergeJobRows } from './derive';
 
 /** 归约入口。 */
 export function conversationReducer(
@@ -424,21 +425,9 @@ function unseenTurns(state: ConversationState, incoming: readonly TurnState[]): 
   });
 }
 
-/** 合并一页带来的作业台账：同一条作业只保留一行，后到的覆盖先到的。 */
+/** 合并一页带来的作业台账；同一条作业只留一行（规则见 `mergeJobRows`）。 */
 function mergeJobs(current: JobRow[], incoming: JobRow[] | undefined): JobRow[] {
-  if (incoming === undefined || incoming.length === 0) return current;
-  const index = new Map(current.map((row, position) => [row.id, position]));
-  const next = [...current];
-  for (const row of incoming) {
-    const known = index.get(row.id);
-    if (known === undefined) {
-      index.set(row.id, next.length);
-      next.push(row);
-    } else {
-      next[known] = row;
-    }
-  }
-  return next;
+  return incoming === undefined || incoming.length === 0 ? current : mergeJobRows(current, incoming);
 }
 
 /**

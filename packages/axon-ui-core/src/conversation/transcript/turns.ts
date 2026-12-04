@@ -8,7 +8,7 @@
 
 import { EMPTY_USAGE, LOCAL_STEER_PREFIX, LOCAL_USER_PREFIX, totalTokens, type ConversationState, type TokenUsage, type TranscriptCell, type TurnState } from './state';
 import { EMPTY_TURN_CHANGES } from './changes';
-import { jobRowOf } from './derive';
+import { jobRowOf, mergeJobRows } from './derive';
 
 /** 新建一个空轮次。 */
 export function emptyTurn(turnId: string, nowMs: number): TurnState {
@@ -562,10 +562,7 @@ export function withJobLedger(
   const cell = state.turns[position]?.cells.find((candidate) => candidate.id === partId);
   const row = cell === undefined ? null : jobRowOf(cell);
   if (row === null) return state;
-  const known = state.jobs.findIndex((candidate) => candidate.id === row.id);
-  if (known < 0) return { ...state, jobs: [...state.jobs, row] };
-  return {
-    ...state,
-    jobs: state.jobs.map((candidate, index) => (index === known ? row : candidate)),
-  };
+  // 与索引补位的那一行按作业标识收敛：同一条作业在台账里只能有一行（规则见
+  // `mergeJobRows`），否则标题栏会把一条作业数成两条。
+  return { ...state, jobs: mergeJobRows(state.jobs, [row]) };
 }

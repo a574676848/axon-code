@@ -113,9 +113,16 @@ impl RuntimeStore for SqliteRuntimeStore {
         // 调度器把它当成已收口。
         let requeued = transaction
             .execute(
+                /*
+                 * 目标执行只有「退避到期重投」一条入口：重排时若把 retry_at_ms 清成 NULL，
+                 * 这条执行会停在 queued，主 turn 只领入站工作项，没有任何路径会再投它，
+                 * 表现就是重启之后目标永远不再跑。这里把目标型工作项直接置为「立即到期」，
+                 * 下一拍由 redispatch 重新提交 Interaction，靠 Interaction 幂等键防重复执行。
+                 */
                 "UPDATE work_items SET status='queued',terminal_kind=NULL,committed_at_ms=NULL,\
                  lease_token=NULL,lease_json=NULL,lease_expires_at_ms=NULL,\
-                 claimed_by=NULL,claimed_generation=NULL,retry_at_ms=NULL,updated_at_ms=?1 \
+                 claimed_by=NULL,claimed_generation=NULL,\
+                 retry_at_ms=CASE WHEN goal_id IS NULL THEN NULL ELSE ?1 END,updated_at_ms=?1 \
                  WHERE status='running'",
                 params![now],
             )

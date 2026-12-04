@@ -1,11 +1,12 @@
-//! Provider 调用的阶段化 deadline 看门狗。
+//! Provider 调用的 deadline 看门狗。
 //!
-//! 一次 provider 调用被拆成 `connect` / `upload` / `ttft` / `stream` 四个显式阶段，
-//! 每个阶段有自己的 deadline；所有网络等待都经 [`ProviderCallWatchdog::guard`] 挂到看门狗上。
+//! 语义对齐 DSH 的 `IdleWatchdog`：**一条 deadline 覆盖每一次等待**，建连、上传、
+//! 等首字节与流内空闲共用同一预算（`PROVIDER_STREAM_IDLE_TIMEOUT_MS = 300_000`）。
+//! 阶段名只用于日志与证据，不再各设独立档位。
 //!
-//! 语义对齐 DSH 的 `IdleWatchdog`：deadline 到点必须结束那个 pending demand，
-//! 而不是等被等待方观察到取消信号。`tokio::select!` 在到点后立刻丢弃被等待的 future，
-//! 因此即使底层连接不响应 abort，调用方也能拿到带阶段名的超时结论。
+//! deadline 到点必须结束那个 pending demand，而不是等被等待方观察到取消信号。
+//! `tokio::select!` 在到点后立刻丢弃被等待的 future，因此即使底层连接不响应 abort，
+//! 调用方也能拿到带阶段名的超时结论。
 
 use std::{future::Future, time::Duration};
 
@@ -14,10 +15,7 @@ use tokio::time::{Instant, sleep_until};
 
 use crate::{
     ProviderStreamingTransportError, ProviderStreamingTransportOutcome,
-    runtime_limits::{
-        PROVIDER_CALL_PROGRESS_TICK_MS, PROVIDER_CALL_TTFT_TIMEOUT_MS,
-        PROVIDER_CALL_UPLOAD_TIMEOUT_MS, PROVIDER_HTTP_CONNECT_TIMEOUT_MS,
-    },
+    runtime_limits::PROVIDER_CALL_PROGRESS_TICK_MS,
 };
 
 /// Provider 调用的阶段。
@@ -46,6 +44,8 @@ impl ProviderCallPhase {
 }
 
 /// 各阶段的 deadline 预算。
+///
+/// 照抄 DSH：四个阶段共用同一条预算，阶段只影响日志与证据里的阶段名。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct ProviderCallBudgets {
     /// 建连预算。
@@ -59,13 +59,14 @@ pub(super) struct ProviderCallBudgets {
 }
 
 impl ProviderCallBudgets {
-    /// 用调用方传入的流空闲超时构造预算；其余阶段取集中常量。
+    /// 用调用方传入的等待上限构造预算；四个阶段共用同一值。
     pub(super) fn for_call(stream_idle_ms: u64) -> Self {
+        let budget = Duration::from_millis(stream_idle_ms.max(1));
         Self {
-            connect: Duration::from_millis(PROVIDER_HTTP_CONNECT_TIMEOUT_MS),
-            upload: Duration::from_millis(PROVIDER_CALL_UPLOAD_TIMEOUT_MS),
-            ttft: Duration::from_millis(PROVIDER_CALL_TTFT_TIMEOUT_MS),
-            stream_idle: Duration::from_millis(stream_idle_ms.max(1)),
+            connect: budget,
+            upload: budget,
+            ttft: budget,
+            stream_idle: budget,
         }
     }
 

@@ -45,8 +45,9 @@ use commands::gateway_extra::{
     attachment_pick, config_read, cron_get, input_history_append, input_history_list,
     mcp_runtime_refresh, mcp_runtime_status, memory_archive, memory_forget, memory_get,
     memory_remove, memory_unarchive, memory_write, mobile_consume_deep_link, mobile_consume_share,
-    mobile_haptic, mobile_push_deep_link, mobile_set_foreground, mobile_sync_system_bars,
-    skills_list, usage_diagnostics, usage_distribution, usage_events, workspace_list_entries,
+    mobile_haptic, mobile_notification_prefs, mobile_open_app_settings, mobile_push_deep_link,
+    mobile_set_foreground, mobile_sync_system_bars, skills_list, usage_diagnostics,
+    usage_distribution, usage_events, workspace_list_entries, workspace_read_bytes,
     workspace_read_file, workspace_stat_path,
 };
 use commands::preferences::{
@@ -256,8 +257,11 @@ pub fn run() {
             skills_list,
             workspace_list_entries,
             workspace_read_file,
+            workspace_read_bytes,
             workspace_stat_path,
             mobile_set_foreground,
+            mobile_notification_prefs,
+            mobile_open_app_settings,
             mobile_consume_deep_link,
             mobile_consume_share,
             mobile_push_deep_link,

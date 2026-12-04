@@ -354,3 +354,61 @@ fn updating_a_completed_goal_reactivates_and_runs_again() {
         .expect("目标已存在");
     assert_eq!(finished.status, GoalStatus::Completed);
 }
+
+/// 重投幂等：同一执行同一尝试次数的 Interaction 只写一次。
+///
+/// 已投递的执行如果在队列里多停几拍，重复 append 必然撞主键；第二拍必须直接跳过，
+/// 既不写入也不计入投递数。
+#[test]
+fn redispatch_skips_an_execution_that_is_already_delivered() {
+    let directory = axon_test_support::test_temp_dir();
+    let store = SqliteRuntimeStore::new(directory.path().join("runtime.sqlite3"));
+    let workspace_id = register_workspace(&store, directory.path());
+    let host = start_host(&store, "goal-redispatch-host");
+    let (_, execution_id, _) = create_running_goal(&host, &store, &workspace_id);
+
+    // 模拟一次失败重试：尝试次数已递增、退避时刻已过，本尝试还没有投递过。
+    let connection = rusqlite::Connection::open(store.path()).expect("打开运行态库");
+    connection
+        .busy_timeout(std::time::Duration::from_secs(5))
+        .expect("设置忙等超时");
+    let changed = connection
+        .execute(
+            "UPDATE work_items SET status='queued',attempt=2,retry_at_ms=5,\
+             lease_json=NULL,lease_token=NULL,claimed_by=NULL,claimed_generation=NULL,\
+             lease_expires_at_ms=NULL WHERE execution_id=?1",
+            [execution_id.as_str()],
+        )
+        .expect("构造到期重投态");
+    assert_eq!(changed, 1, "构造到期重投态必须命中目标执行");
+    drop(connection);
+
+    let before = inbox_rows(&store).len();
+    assert_eq!(
+        host.redispatch_goal_executions(TEST_NOW_MS, 10),
+        1,
+        "到期执行必须投递一次"
+    );
+    let delivered = inbox_rows(&store);
+    assert_eq!(
+        delivered.len(),
+        before + 1,
+        "重投必须落一条新 Interaction，实际：{delivered:?}"
+    );
+    assert!(
+        delivered
+            .iter()
+            .any(|row| row.interaction_id == format!("{}-r2", execution_id.as_str())),
+        "重投标识必须带上尝试次数：{delivered:?}"
+    );
+    assert_eq!(
+        host.redispatch_goal_executions(TEST_NOW_MS, 10),
+        0,
+        "已投递过的执行不得重复投递"
+    );
+    assert_eq!(
+        inbox_rows(&store).len(),
+        before + 1,
+        "重复重投不得写入第二条"
+    );
+}

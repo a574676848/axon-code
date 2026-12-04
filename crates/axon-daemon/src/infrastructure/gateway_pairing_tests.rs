@@ -98,4 +98,11 @@ fn lan_ipv4_filter_skips_clash_tun_and_link_local() {
     assert!(!is_usable_lan_ipv4(Ipv4Addr::LOCALHOST));
     assert!(is_usable_lan_ipv4(Ipv4Addr::new(192, 168, 1, 10)));
     assert!(is_usable_lan_ipv4(Ipv4Addr::new(10, 0, 0, 5)));
+
+    let picked = pick_preferred_lan_ipv4(&[
+        Ipv4Addr::new(198, 18, 0, 1),
+        Ipv4Addr::new(172, 20, 96, 1),
+        Ipv4Addr::new(192, 168, 40, 76),
+    ]);
+    assert_eq!(picked, Some(Ipv4Addr::new(192, 168, 40, 76)));
 }

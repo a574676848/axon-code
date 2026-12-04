@@ -34,6 +34,7 @@ import { useExplicitTurnSettings } from '@axon/ui-core/components/conversation/u
 import { useOpeningStage } from '@axon/ui-core/components/conversation/useOpeningStage';
 import { useReflectionNotice } from '@axon/ui-core/components/conversation/useReflectionNotice';
 import { useRuntimeFactsReport } from '@axon/ui-core/components/conversation/useRuntimeFactsReport';
+import { sessionGenerationMetrics } from '@axon/ui-core/conversation/sessionGeneration';
 import { useSessionBootstrap } from '@axon/ui-core/components/conversation/useSessionBootstrap';
 import { useSessionGoals } from '@axon/ui-core/components/conversation/useSessionGoals';
 import { useSettledValue } from '@axon/ui-core/components/conversation/conversationViewUtils';
@@ -41,13 +42,16 @@ import { useExpiringNotice } from '@axon/ui-core/components/conversation/compose
 import { Button } from '@axon/ui-core/components/ui/controls';
 import { Banner, Chip, Panel, Text } from '@axon/ui-core/components/ui/surfaces';
 import { AlertCircleIcon, CloseIcon } from '@axon/ui-core/icons';
+import { MobileAttachSheet } from './MobileAttachSheet';
+import { fileToBase64, MAX_MOBILE_UPLOAD_BYTES } from './mobileUpload';
 import { triggerHaptic } from '../layout/nativeBridge';
+import { MobileFilePreviewSheet } from './MobileFilePreviewSheet';
 import { MobileGoalsSheet } from './MobileGoalsSheet';
+import { MobileMetricsBar } from './MobileMetricsBar';
 import { MobileSubagentsSheet } from './MobileSubagentsSheet';
 
 const CRON_DESTINATION_PREFIX = 'cron-';
 const NO_COMPOSER_MODELS: string[] = [];
-const MAX_MOBILE_UPLOAD_BYTES = 10 * 1024 * 1024;
 
 export interface MobileConversationMeta {
   /** 当前展示模型名。 */
@@ -95,17 +99,6 @@ export interface MobileConversationViewProps {
   onClearIncomingShareAttachment?: () => void;
 }
 
-const fileToBase64 = (file: File): Promise<string> =>
-  new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => {
-      const raw = typeof reader.result === 'string' ? reader.result : '';
-      const comma = raw.indexOf(',');
-      resolve(comma >= 0 ? raw.slice(comma + 1) : raw);
-    };
-    reader.onerror = () => reject(new Error('读取本地图片失败'));
-    reader.readAsDataURL(file);
-  });
 
 /** 移动端实时流式对话视图（覆盖 WBS 6.2.1 与 6.2.2 问题交互卡与子代理抽屉）。 */
 export const MobileConversationView: React.FC<MobileConversationViewProps> = ({
@@ -166,7 +159,7 @@ export const MobileConversationView: React.FC<MobileConversationViewProps> = ({
     effectiveSessionModelHint(conversation.working, conversation.sessionModel),
   );
 
-  const { evidence } = useConversationObservations(
+  const { contextSnapshot, evidence } = useConversationObservations(
     selection?.sessionId ?? null,
     conversation.working,
     conversation.state.turns.length,
@@ -182,7 +175,12 @@ export const MobileConversationView: React.FC<MobileConversationViewProps> = ({
   const [questionReopenToken, setQuestionReopenToken] = useState(0);
   const [stagedAttachments, setStagedAttachments] = useState<AttachmentRef[]>([]);
   const [uploadNotice, setUploadNotice] = useState<string | null>(null);
+  const [previewAddress, setPreviewAddress] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const cameraInputRef = useRef<HTMLInputElement | null>(null);
+  const docInputRef = useRef<HTMLInputElement | null>(null);
+  const [attachSheetOpen, setAttachSheetOpen] = useState(false);
+  const [voiceStartToken, setVoiceStartToken] = useState(0);
 
   useExpiringNotice(uploadNotice, () => setUploadNotice(null));
 
@@ -264,7 +262,7 @@ export const MobileConversationView: React.FC<MobileConversationViewProps> = ({
       unfoldTurn: (interactionId) => conversationRef.current.unfoldTurn(interactionId),
       collapseTurn: (interactionId) => conversationRef.current.collapseTurn(interactionId),
       openResource: (address) => {
-        setUploadNotice(`已记录资源地址：${address}（右侧分栏将在后续工作区查看中展开）`);
+        setPreviewAddress(address);
       },
       openQuestion: () => {
         setQuestionReopenToken((value) => value + 1);
@@ -368,6 +366,38 @@ export const MobileConversationView: React.FC<MobileConversationViewProps> = ({
   const inSessionDetail = selection !== null && !heroVisible;
   const sessionGoals = useSessionGoals(inSessionDetail ? selection.sessionId : null);
   const subagentCount = conversation.state.subagents.length;
+  const sessionGeneration = useMemo(
+    () => sessionGenerationMetrics(conversation.state.turns),
+    [conversation.state.turns],
+  );
+  const headerMetrics = useMemo(
+    () => ({
+      working: conversation.working,
+      animationTick: conversation.state.turns.length,
+      model: effectiveModel.label,
+      reasoningEffort: fixedReasoningEffort ?? config?.reasoningEffort ?? null,
+      inSession: inSessionDetail,
+      contextSnapshot,
+      sessionCumulative: conversation.sessionCumulative,
+      firstTokenAvgMs: sessionGeneration.firstTokenAvgMs,
+      generationTpsX10: sessionGeneration.generationTpsX10,
+      plan: conversation.state.plan,
+      lspActiveCount: conversation.state.lspActiveCount,
+    }),
+    [
+      conversation.working,
+      conversation.state.turns.length,
+      conversation.sessionCumulative,
+      conversation.state.plan,
+      conversation.state.lspActiveCount,
+      effectiveModel.label,
+      fixedReasoningEffort,
+      config?.reasoningEffort,
+      inSessionDetail,
+      contextSnapshot,
+      sessionGeneration,
+    ],
+  );
 
   useEffect(() => {
     onMetaChange?.({
@@ -406,6 +436,14 @@ export const MobileConversationView: React.FC<MobileConversationViewProps> = ({
     <ConversationActionsProvider value={actions}>
       <div className="flex-1 min-w-0 min-h-0 flex flex-col overflow-clip bg-canvas">
         <input
+          ref={cameraInputRef}
+          type="file"
+          accept="image/*"
+          capture="environment"
+          className="hidden"
+          onChange={(event) => void handleFilesSelected(event)}
+        />
+        <input
           ref={fileInputRef}
           type="file"
           accept="image/*"
@@ -413,6 +451,14 @@ export const MobileConversationView: React.FC<MobileConversationViewProps> = ({
           className="hidden"
           onChange={(event) => void handleFilesSelected(event)}
         />
+        <input
+          ref={docInputRef}
+          type="file"
+          className="hidden"
+          onChange={(event) => void handleFilesSelected(event)}
+        />
+
+        <MobileMetricsBar metrics={headerMetrics} />
 
         <ConversationFailureCards conversation={conversation} sessionKey={sessionKey} evidence={evidence} />
 
@@ -533,8 +579,9 @@ export const MobileConversationView: React.FC<MobileConversationViewProps> = ({
                 ),
               }}
               mobile
+              voiceStartToken={voiceStartToken}
               compact={false}
-              onPickAttachment={() => fileInputRef.current?.click()}
+              onPickAttachment={() => setAttachSheetOpen(true)}
               enabled={gate.ready && !gate.readOnly && (workspace !== null || selection !== null)}
               readOnly={gate.readOnly}
               disabledPlaceholder={
@@ -579,6 +626,23 @@ export const MobileConversationView: React.FC<MobileConversationViewProps> = ({
           </div>
         </div>
       </div>
+
+      <MobileAttachSheet
+        open={attachSheetOpen}
+        onClose={() => setAttachSheetOpen(false)}
+        onCamera={() => cameraInputRef.current?.click()}
+        onAlbum={() => fileInputRef.current?.click()}
+        onFile={() => docInputRef.current?.click()}
+        onStartVoice={() => setVoiceStartToken((value) => value + 1)}
+      />
+
+      <MobileFilePreviewSheet
+        address={previewAddress}
+        workspaceRoot={selection?.workspacePath ?? workspace?.path ?? null}
+        turns={conversation.state.turns}
+        onSelectAddress={(nextAddress) => setPreviewAddress(nextAddress)}
+        onClose={() => setPreviewAddress(null)}
+      />
 
       <MobileGoalsSheet
         open={goalsOpen}

@@ -63,7 +63,7 @@ export const TokenCompositionDonut: React.FC<{ report: UsageRealtimeReport | nul
   return (
     <ChartCard
       title="滑窗 Token 构成"
-      description="按未缓存输入、缓存命中、缓存写入、生成与推理拆分"
+    description="按来源拆分"
       empty={
         report === null
           ? '实时滑窗不可用'

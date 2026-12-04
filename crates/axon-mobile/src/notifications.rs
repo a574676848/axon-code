@@ -10,7 +10,9 @@ use std::sync::{Mutex, OnceLock};
 
 use axon_client_core::conversation::wire::StreamEvent;
 use axon_client_core::deep_link::{DeepLinkTarget, build_session_deep_link};
-use axon_client_core::notifications::{NotificationState, notification_copy};
+use axon_client_core::notifications::{
+    NotificationPreview, NotificationState, notification_copy_with_preview,
+};
 use tauri::{AppHandle, Emitter};
 
 /// 与前端 `ipc.ts` 一致的会话活动事件名。
@@ -20,6 +22,8 @@ pub const SESSION_ACTIVITY_EVENT: &str = "axon://session-activity";
 pub const MOBILE_NOTICE_EVENT: &str = "axon://local-notice";
 
 static FOREGROUND: AtomicBool = AtomicBool::new(true);
+/// 网关侧离线推送开关；只用于界面回显与统计，在线通知不依赖它。
+static PUSH_ENABLED: AtomicBool = AtomicBool::new(false);
 
 fn notification_state() -> &'static Mutex<NotificationState> {
     static STATE: OnceLock<Mutex<NotificationState>> = OnceLock::new();
@@ -29,6 +33,43 @@ fn notification_state() -> &'static Mutex<NotificationState> {
 fn active_session_slot() -> &'static Mutex<Option<String>> {
     static SLOT: OnceLock<Mutex<Option<String>>> = OnceLock::new();
     SLOT.get_or_init(|| Mutex::new(None))
+}
+
+fn preview_slot() -> &'static Mutex<NotificationPreview> {
+    static SLOT: OnceLock<Mutex<NotificationPreview>> = OnceLock::new();
+    SLOT.get_or_init(|| Mutex::new(NotificationPreview::default()))
+}
+
+/// 读取网关的推送偏好：是否开启离线推送，以及通知预览策略。
+///
+/// 在线系统通知同样遵守 `remote.push.default_privacy_mode`：设为隐藏正文时，
+/// 锁屏与通知栏只提示「有新回复」，不展示对话内容。
+pub fn refresh_push_preferences() {
+    let Ok(base) = axon_client_core::gateway::base_url() else {
+        return;
+    };
+    let token = axon_client_core::gateway::api_token();
+    match axon_client_core::mobile_push::list_push_devices(&base, token.as_deref()) {
+        Ok(response) => {
+            PUSH_ENABLED.store(response.push_enabled, Ordering::Relaxed);
+            let parsed = NotificationPreview::parse(&response.default_privacy_mode);
+            *preview_slot()
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = parsed;
+        }
+        // 网关不可达时保持上次结论；首次启动按隐私安全的隐藏正文兜底。
+        Err(error) => eprintln!("WARNING: 读取推送偏好失败：{error}"),
+    }
+}
+
+/// 当前推送偏好快照，供界面回显。
+#[must_use]
+pub fn push_preferences() -> (bool, NotificationPreview) {
+    let enabled = PUSH_ENABLED.load(Ordering::Relaxed);
+    let preview = *preview_slot()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    (enabled, preview)
 }
 
 /// 更新移动端前后台可见态。
@@ -174,7 +215,9 @@ pub fn observe_stream_event(app: &AppHandle, event: &StreamEvent) {
     }
 
     let session_title = session_ctx.as_ref().map(|ctx| ctx.title.as_str());
-    let Some((title, body)) = notification_copy(&notice, session_title) else {
+    let (_, preview) = push_preferences();
+    let Some((title, body)) = notification_copy_with_preview(&notice, session_title, preview)
+    else {
         return;
     };
 
@@ -197,6 +240,7 @@ pub fn observe_stream_event(app: &AppHandle, event: &StreamEvent) {
             "status": notice.status,
             "sessionId": target_session_id,
             "deepLink": deep_link,
+            "preview": preview.as_str(),
         }),
     );
 

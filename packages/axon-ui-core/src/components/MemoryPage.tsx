@@ -30,6 +30,8 @@ const STATUS_OPTIONS: Array<{ value: MemoryArchiveStatus; label: string }> = [
 
 interface MemoryPageProps {
   connected: boolean;
+  /** 移动端布局：筛选拆成两行、类型条可横向滚动，窄屏不再挤压。 */
+  mobile?: boolean;
 }
 
 /** 统计条的一格：标签 12/16，数值 18/26，内部只用 0.5px 分隔。 */
@@ -52,7 +54,7 @@ const StatCell: React.FC<{ label: string; value?: number; first: boolean }> = ({
   </div>
 );
 
-export const MemoryPage: React.FC<MemoryPageProps> = ({ connected }) => {
+export const MemoryPage: React.FC<MemoryPageProps> = ({ connected, mobile = false }) => {
   const [kind, setKind] = useState<MemoryKind>('profile');
   const [status, setStatus] = useState<MemoryArchiveStatus>('active');
   const [scope, setScope] = useState<string>(ALL_SCOPES);
@@ -338,15 +340,17 @@ export const MemoryPage: React.FC<MemoryPageProps> = ({ connected }) => {
             <StatCell first={false} label="已归档" value={stats?.archivedRecords} />
           </Panel>
 
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <SegmentedControl
-              label="记忆类型"
-              options={kindOptions}
-              value={kind}
-              onChange={setKind}
-            />
+          <div className={mobile ? 'space-y-2' : 'flex flex-wrap items-center justify-between gap-3'}>
+            <div className={mobile ? '-mx-1 overflow-x-auto px-1 pb-1 scroll-visible' : ''}>
+              <SegmentedControl
+                label="记忆类型"
+                options={kindOptions}
+                value={kind}
+                onChange={setKind}
+              />
+            </div>
             <div className="flex items-center gap-2">
-              <Text tone="caption" size="xs" className="tabular-nums">
+              <Text tone="caption" size="xs" className="shrink-0 tabular-nums">
                 {records.length > 0
                   ? `${activeIndex + 1} / ${records.length}${nextCursor !== null ? '+' : ''}`
                   : ''}
@@ -357,7 +361,7 @@ export const MemoryPage: React.FC<MemoryPageProps> = ({ connected }) => {
                 value={status}
                 onChange={setStatus}
               />
-              <div className="w-64">
+              <div className={mobile ? 'min-w-0 flex-1' : 'w-64'}>
                 <Select
                   label="记忆作用域"
                   value={scope}

@@ -5,29 +5,23 @@ import { createVoiceCapture, type VoiceCapture } from '../../speech/capture';
 import { selectedDeviceId } from '../../speech/devices';
 import { resetLevel } from '../../speech/levelBus';
 import { createVoiceStreamPlayer, type VoiceStreamPlayer } from '../../speech/streamPlayer';
+import { describeVoiceFailure } from '../../speech/voiceComposerHelpers';
 import {
-  describeVoiceFailure,
-  shouldAcceptAudioFrame,
-  shouldAcceptStopAudioFrame,
-} from '../../speech/voiceComposerHelpers';
-import {
-  describeVoiceError,
   joinDraft,
-  phaseFromServerState,
-  resolveVoiceTurnSessionId,
   shouldCloseVoiceOnAvailabilityChange,
   shouldCloseVoiceOnSessionChange,
   type VoicePhase,
-  type VoiceServerFrame,
 } from '../../speech/voiceProtocol';
 import { listenVoiceSession, startVoiceSession, stopVoiceSession } from '../../speech/voiceSession';
 import {
   isBlockedBySystem,
+  prewarmVoiceRuntime,
   readMicrophoneAccess,
-  readVoiceRuntime,
+  readVoiceRuntimeCached,
   VOICE_RUNTIME_MISSING_TEXT,
 } from '../../speech/voicePermission';
 import { useVoicePermission } from './useVoicePermission';
+import { useVoiceFrameHandler } from './useVoiceFrameHandler';
 import type { ComposerVoice, ComposerVoiceOptions, VoiceEntry } from './useComposerVoice.types';
 export type {
   ComposerPermissionPrompt,
@@ -74,6 +68,8 @@ export function useComposerVoice({
   onTurn,
   model,
   reasoningEffort,
+  maxRecordingMs = MAX_RECORDING_MS,
+  autoStartOnConfirm = true,
 }: ComposerVoiceOptions): ComposerVoice {
   const [phase, setPhase] = React.useState<VoicePhase>('idle');
   const [partial, setPartial] = React.useState('');
@@ -96,6 +92,8 @@ export function useComposerVoice({
   const discardRef = React.useRef(false);
   const closeAfterFinalRef = React.useRef(false);
   const startingRef = React.useRef(false);
+  /** 已松手、正在等这一路的定稿；用于拒绝上一路会话的迟到帧。 */
+  const awaitingFinalRef = React.useRef(false);
 
   const textRef = React.useRef(text);
   textRef.current = text;
@@ -122,7 +120,10 @@ export function useComposerVoice({
 
   const access = useVoicePermission({
     mode,
-    onConfirmed: () => startRef.current(),
+    // 听写由「按住」这个手势驱动：授权确认后用再按一次，不由弹窗代开麦克风。
+    onConfirmed: () => {
+      if (autoStartOnConfirm) startRef.current();
+    },
     onError: setError,
   });
 
@@ -152,11 +153,12 @@ export function useComposerVoice({
     elapsedTimer.current = window.setInterval(() => {
       const elapsed = Date.now() - startedAt.current;
       setElapsedMs(elapsed);
-      if (elapsed >= MAX_RECORDING_MS) autoFinishRef.current();
+      if (elapsed >= maxRecordingMs) autoFinishRef.current();
     }, ELAPSED_TICK_MS);
-  }, [stopElapsed]);
+  }, [maxRecordingMs, stopElapsed]);
 
   const stopCapture = React.useCallback(() => {
+    activeRef.current = false;
     captureRef.current?.stop();
     captureRef.current = null;
     resetLevel();
@@ -188,6 +190,7 @@ export function useComposerVoice({
   const settle = React.useCallback(
     (nextPhase: VoicePhase) => {
       deadRef.current = true;
+      awaitingFinalRef.current = false;
       boundSessionIdRef.current = null;
       boundWorkspaceIdRef.current = null;
       boundConfirmedRef.current = false;
@@ -244,170 +247,34 @@ export function useComposerVoice({
     startElapsed();
   }, [mode, startElapsed]);
 
-  const handleFrame = React.useCallback(
-    (frame: VoiceServerFrame) => {
-      if (deadRef.current && frame.type !== 'closed' && frame.type !== 'final') return;
-      switch (frame.type) {
-        case 'ready':
-          setPhase((current) => (current === 'idle' ? 'arming' : current));
-          break;
-        case 'state': {
-          const next = phaseFromServerState(frame.phase);
-          if (next === 'idle') {
-            setPartial('');
-            return;
-          }
-          if (next === 'listening') {
-            if (!activeRef.current) {
-              setPartial('');
-              return;
-            }
-            if (mode === 'conversation') {
-              captureRef.current?.setForwarding(true);
-              startElapsed();
-            }
-          } else if (next === 'thinking' || next === 'speaking') {
-            if (mode === 'conversation') {
-              captureRef.current?.setForwarding(false);
-              stopElapsed();
-            }
-          } else if (next === 'interrupted' && mode === 'conversation' && activeRef.current) {
-            captureRef.current?.setForwarding(true);
-            startElapsed();
-          }
-          setPhase(next);
-          break;
-        }
-        case 'partial':
-          if (
-            phaseRef.current === 'arming' ||
-            phaseRef.current === 'listening' ||
-            phaseRef.current === 'interrupted'
-          ) {
-            setPartial(frame.text ?? '');
-            setPhase('listening');
-          }
-          break;
-        case 'final': {
-          if (discardRef.current) {
-            discardRef.current = false;
-            deadRef.current = true;
-            clearFinalizeTimer();
-            settle('idle');
-            break;
-          }
-          const finalText = (frame.text ?? '').trim();
-          const seq = typeof frame.utteranceSeq === 'number' ? frame.utteranceSeq : null;
-          if (seq !== null && lastFinalSeq.current === seq) break;
-          lastFinalSeq.current = seq;
-          pendingFinal.current = finalText;
-          if (mode === 'dictation') {
-            writeDraft(finalText);
-            settle('idle');
-            closeSession();
-            break;
-          }
-          // 连续对话模式：暂停麦克风上行等待网关提交与回复，保持会话不断开。
-          clearFinalizeTimer();
-          captureRef.current?.setForwarding(false);
-          stopElapsed();
-          setPartial('');
-          setPhase('thinking');
-          break;
-        }
-        case 'turn': {
-          if (mode !== 'conversation') break;
-          const interactionId = frame.interactionId ?? '';
-          const targetSessionId = resolveVoiceTurnSessionId(frame.sessionId, boundSessionIdRef.current);
-          if (targetSessionId === null) break;
-          if (frame.background === true) {
-            if (interactionId.length > 0) {
-              onTurnRef.current?.(interactionId, frame.text ?? '', targetSessionId);
-            }
-            break;
-          }
-          clearFinalizeTimer();
-          playerRef.current?.reset();
-          const nextEpoch = typeof frame.epoch === 'number' ? frame.epoch : 0;
-          epochRef.current = nextEpoch;
-          if (interruptedEpochRef.current === nextEpoch) interruptedEpochRef.current = 0;
-          const utterance =
-            pendingFinal.current.trim().length > 0 ? pendingFinal.current : (frame.text ?? '');
-          pendingFinal.current = '';
-          if (interactionId.length > 0) {
-            setPhase('thinking');
-            onTurnRef.current?.(interactionId, utterance, targetSessionId);
-          }
-          break;
-        }
-        case 'audio': {
-          if (mode !== 'conversation' || frame.pcmBase64 === undefined) break;
-          if (!shouldAcceptAudioFrame(frame.epoch, epochRef.current, interruptedEpochRef.current)) {
-            break;
-          }
-          if (phaseRef.current !== 'speaking') {
-            captureRef.current?.setForwarding(false);
-            setPhase('speaking');
-          }
-          playerRef.current?.push(frame.pcmBase64);
-          break;
-        }
-        case 'stopAudio': {
-          if (mode !== 'conversation') break;
-          if (
-            !shouldAcceptStopAudioFrame(
-              frame.epoch,
-              frame.reason,
-              epochRef.current,
-              interruptedEpochRef.current,
-            )
-          ) {
-            break;
-          }
-          const epoch = typeof frame.epoch === 'number' ? frame.epoch : epochRef.current;
-          if (interruptedEpochRef.current === epoch) interruptedEpochRef.current = 0;
-          if (epoch > 0) drainEpoch.current = epoch;
-          const player = playerRef.current;
-          if (player === null) acknowledgeDrain();
-          else if (frame.reason === 'turn_end') player.endOfStream();
-          else player.stop({ drain: true });
-          break;
-        }
-        case 'error': {
-          if (frame.code === 'backpressure') break;
-          if (frame.code === 'submit_rejected') {
-            if (mode === 'dictation') settle('idle');
-            else {
-              captureRef.current?.setForwarding(true);
-              setPhase('listening');
-              startElapsed();
-            }
-            break;
-          }
-          if (mode === 'dictation') writeDraft(pendingFinal.current);
-          fail(describeVoiceError(frame.code, frame.message ?? '语音输入失败，请重试'));
-          break;
-        }
-        case 'closed':
-          generationRef.current += 1;
-          settle('idle');
-          break;
-        default:
-          break;
-      }
-    },
-    [
-      acknowledgeDrain,
-      clearFinalizeTimer,
-      closeSession,
-      fail,
-      mode,
-      settle,
-      startElapsed,
-      stopElapsed,
-      writeDraft,
-    ],
-  );
+  const handleFrame = useVoiceFrameHandler({
+    activeRef,
+    generationRef,
+    deadRef,
+    discardRef,
+    awaitingFinalRef,
+    lastFinalSeq,
+    pendingFinal,
+    epochRef,
+    interruptedEpochRef,
+    drainEpoch,
+    playerRef,
+    captureRef,
+    phaseRef,
+    boundSessionIdRef,
+    onTurnRef,
+    mode,
+    settle,
+    startElapsed,
+    stopElapsed,
+    clearFinalizeTimer,
+    writeDraft,
+    closeSession,
+    fail,
+    acknowledgeDrain,
+    setPhase,
+    setPartial,
+  });
 
   React.useEffect(() => {
     let disposed = false;
@@ -432,7 +299,14 @@ export function useComposerVoice({
     }
     generationRef.current += 1;
     clearFinalizeTimer();
-    stopCapture();
+    /*
+     * 松手只关麦克风，不交出会话归属：定稿 `final` 还要落进草稿，
+     * `active` 保持到 settle 才结束，浮层也据此显示「正在转写」。
+     */
+    captureRef.current?.stop();
+    captureRef.current = null;
+    resetLevel();
+    awaitingFinalRef.current = true;
     stopElapsed();
     setPartial('');
     setPhase('idle');
@@ -460,10 +334,12 @@ export function useComposerVoice({
       interruptedEpochRef.current = 0;
       deadRef.current = false;
       discardRef.current = false;
+      awaitingFinalRef.current = false;
       boundSessionIdRef.current = session;
       boundWorkspaceIdRef.current = workspace;
       boundConfirmedRef.current = sessionIdRef.current.trim() === session;
       setPhase('arming');
+      activeRef.current = true;
       setActive(true);
       startElapsed();
       let sessionStarted = false;
@@ -477,17 +353,10 @@ export function useComposerVoice({
           });
           playerRef.current.unlock();
         }
-        await startVoiceSession(workspace, destination, session, {
-          tts: readAloudRef.current,
-          submit: mode === 'conversation',
-          model: modelRef.current,
-          reasoningEffort: reasoningEffortRef.current,
-        });
-        sessionStarted = true;
-        if (generationRef.current !== generation) {
-          void ipc.voiceCancel('client_close').catch(() => undefined);
-          return;
-        }
+        /*
+         * 按下即采：麦克风本机采集与网关建连并行。建连完成前音频只落本地
+         * 预缓冲，`flushPreroll` 时一次性补发，建连空窗不再吞掉首句。
+         */
         const capture = createVoiceCapture(
           {
             onError: (message) => {
@@ -497,15 +366,33 @@ export function useComposerVoice({
           { deviceId: selectedDeviceId() },
         );
         captureRef.current = capture;
-        await capture.start();
+        /*
+         * 建连与开麦并行：麦克风启动通常几十毫秒，网关建连与提供方预热要几百毫秒，
+         * 串行会把两段耗时相加。建连失败由下方 `await sessionStart` 统一收口。
+         */
+        const sessionStart = startVoiceSession(workspace, destination, session, {
+          tts: readAloudRef.current,
+          submit: mode === 'conversation',
+          model: modelRef.current,
+          reasoningEffort: reasoningEffortRef.current,
+        });
+        void sessionStart.catch(() => undefined);
+        await capture.start({ preroll: true });
         if (generationRef.current !== generation) {
           capture.stop();
+          void sessionStart
+            .then(() => ipc.voiceCancel('client_close'))
+            .catch(() => undefined);
+          return;
+        }
+        await sessionStart;
+        sessionStarted = true;
+        if (generationRef.current !== generation) {
           void ipc.voiceCancel('client_close').catch(() => undefined);
           return;
         }
-        capture.setForwarding(true);
+        capture.setForwarding(true, { flushPreroll: true });
         setPhase('listening');
-        startElapsed();
       } catch (failure) {
         if (generationRef.current !== generation) return;
         if (sessionStarted && !deadRef.current) {
@@ -552,15 +439,18 @@ export function useComposerVoice({
     [enabled, ensureSession, workspaceId],
   );
 
+  /* 进入可用的空闲态就把就绪探针预热掉，按下麦克风时不再多一个 HTTP 往返。 */
+  React.useEffect(() => {
+    if (available) prewarmVoiceRuntime();
+  }, [available]);
+
   const startListening = React.useCallback(async () => {
-    if (!available || startingRef.current || activeRef.current || phaseRef.current !== 'idle') {
-      return;
-    }
+    if (!available || startingRef.current || phaseRef.current !== 'idle') return;
     startingRef.current = true;
     const initialSession = sessionIdRef.current.trim();
     try {
       if (!(await access.ensureAccess())) return;
-      const runtime = await readVoiceRuntime();
+      const runtime = await readVoiceRuntimeCached();
       if (runtime !== null && !runtime.available) {
         setError(VOICE_RUNTIME_MISSING_TEXT);
         return;
@@ -618,7 +508,7 @@ export function useComposerVoice({
   autoFinishRef.current = () => {
     if (!activeRef.current || phaseRef.current !== 'listening') return;
     shutdown();
-    setError('单轮收音已达 120 秒上限，已自动结束');
+    setError(`单轮收音已达 ${Math.round(maxRecordingMs / 1_000)} 秒上限，已自动结束`);
   };
 
   React.useEffect(() => {

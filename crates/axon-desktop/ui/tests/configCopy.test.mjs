@@ -77,13 +77,13 @@ test('设置下拉枚举项映射为中文展示，未命中时回落原值', ()
   assert.equal(configOptionLabel('agent.reasoning_effort', 'none'), '不开启');
   assert.equal(configOptionLabel('agent.reasoning_effort', 'medium'), '适中');
   assert.equal(configOptionLabel('agent.reasoning_effort', 'max'), '最高');
-  assert.equal(configOptionLabel('agent.log_level', 'trace'), '追踪（最详细）');
-  assert.equal(configOptionLabel('agent.log_level', 'warn'), '警告（默认）');
+  assert.equal(configOptionLabel('agent.log_level', 'trace'), '追踪');
+  assert.equal(configOptionLabel('agent.log_level', 'warn'), '警告');
   assert.equal(
     configOptionLabel('remote.push.default_privacy_mode', 'redacted'),
-    '隐藏正文，仅提示状态',
+    '仅提示状态',
   );
-  assert.equal(configOptionLabel('remote.push.default_privacy_mode', 'summary'), '附带简短摘要');
+  assert.equal(configOptionLabel('remote.push.default_privacy_mode', 'summary'), '显示摘要');
   assert.equal(configOptionLabel('unknown.key', 'raw-value'), 'raw-value');
 });
 
@@ -98,11 +98,11 @@ test('多行长文本输入与固定凭据快捷按钮正确挂载在对应远�
 
   assert.deepEqual(configSecretAction('remote.gateway.http_bind'), {
     envVar: 'AXON_GATEWAY_API_TOKEN',
-    buttonLabel: '配置管理员密钥',
+    buttonLabel: '配置密钥',
   });
   assert.deepEqual(configSecretAction('remote.push.relay_url'), {
     envVar: 'AXON_PUSH_RELAY_TOKEN',
-    buttonLabel: '配置转发密钥',
+    buttonLabel: '转发密钥',
   });
   assert.equal(configSecretAction('remote.tunnel.relay_urls'), null);
 });

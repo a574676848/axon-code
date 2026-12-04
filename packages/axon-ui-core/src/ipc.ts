@@ -657,14 +657,7 @@ export async function listenTerminalExit(
   return listen<TerminalExitFrame>(TERMINAL_EXIT_EVENT, (event) => handler(event.payload));
 }
 
-// ------------------------------------------------------------ 桌面偏好
-
-/** 读取桌面偏好。 */
-export const desktopPreferences = (): Promise<DesktopPreferences> => call('desktop_preferences');
-
-/** 设置是否发送系统通知。 */
-export const desktopSetNotifications = (enabled: boolean): Promise<DesktopPreferences> =>
-  call('desktop_set_notifications', { enabled });
+export * from './ipcPreferences';
 
 /** 设置左侧导航是否折叠。 */
 export const desktopSetSidebarCollapsed = (collapsed: boolean): Promise<DesktopPreferences> =>

@@ -169,7 +169,7 @@ export const RecentRequests: React.FC<{
       {/* 标题层：这张表是什么，以及过滤条件。 */}
       <PanelHeader
         title="请求事件日志"
-        description="单次请求的原样事实，按时间倒序；过滤与分页都由网关执行"
+          description="按时间倒序"
         action={
           <>
             <Select

@@ -32,6 +32,10 @@ export interface ComposerVoiceOptions {
   mode?: VoiceMode;
   /** 连续对话模式下是否让回复由语音流直接朗读。 */
   readAloud?: boolean;
+  /** 单轮收音上限；听写默认 60 秒，连续对话沿用 120 秒。 */
+  maxRecordingMs?: number;
+  /** 首次授权确认后是否自动开麦；听写由按住手势驱动，不需要弹窗代开。 */
+  autoStartOnConfirm?: boolean;
   /** 首屏没有会话时先建一条，返回可用的会话目标。 */
   ensureSession?: () => Promise<VoiceEntry | null>;
   /** 连续对话模式：网关为本轮分配了 Interaction。 */

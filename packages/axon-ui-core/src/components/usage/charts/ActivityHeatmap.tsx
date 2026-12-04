@@ -46,9 +46,7 @@ export const ActivityHeatmap: React.FC<{
   cells: CalendarCell[][];
   /** 分级口径说明，例如「按当日 Token 总量分为 5 档」。 */
   metricLabel: string;
-  /** 每格的无障碍描述前缀，例如「当天」。 */
-  unitLabel?: string;
-}> = ({ cells, metricLabel, unitLabel = '当天' }) => {
+}> = ({ cells, metricLabel }) => {
   const [hover, setHover] = useState<{ cell: CalendarCell; ratio: number } | null>(null);
 
   const stats = useMemo(() => {
@@ -72,7 +70,7 @@ export const ActivityHeatmap: React.FC<{
   return (
     <ChartCard
       title="活动日历"
-      description={`${cells.length} 周内每天的活跃度，浅格是${unitLabel}没有请求`}
+      description="每天一格的活跃度"
       legend={legend}
       meta={
         <Text tone="secondary" size="meta">

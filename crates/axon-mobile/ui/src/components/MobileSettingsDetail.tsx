@@ -35,6 +35,7 @@ import {
 } from '@axon/ui-core/components/ui/surfaces';
 import { AlertCircleIcon, AxonLogo, ChevronLeftIcon, GlobeIcon } from '@axon/ui-core/icons';
 import { registerBackHandler, triggerHaptic } from '../layout/nativeBridge';
+import { MobileProfileList } from './MobileProfileList';
 
 export interface MobileSettingsDetailProps {
   /** 当前打开的设置分区。 */
@@ -79,6 +80,10 @@ export const MobileSettingsDetail: React.FC<MobileSettingsDetailProps> = ({
   const [error, setError] = useState<string | null>(null);
   const [actionSlot, setActionSlot] = useState<HTMLElement | null>(null);
   const [statusSlot, setStatusSlot] = useState<HTMLElement | null>(null);
+  /** 系统通知权限：打开「系统」分区时读取，回到前台再核一次。 */
+  const [notificationPermission, setNotificationPermission] = useState<
+    'granted' | 'denied' | undefined
+  >(undefined);
 
   useEffect(() => {
     return registerBackHandler(() => {
@@ -119,6 +124,22 @@ export const MobileSettingsDetail: React.FC<MobileSettingsDetailProps> = ({
       setError(null);
     }
   }, [needsConfig, section, loadConfig]);
+
+  useEffect(() => {
+    if (section !== 'system') return undefined;
+    const load = (): void => {
+      void ipc
+        .mobileNotificationPrefs()
+        .then((prefs) => setNotificationPermission(prefs.permission))
+        .catch(() => setNotificationPermission(undefined));
+    };
+    load();
+    const onVisible = (): void => {
+      if (document.visibilityState === 'visible') load();
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => document.removeEventListener('visibilitychange', onVisible);
+  }, [section]);
 
   const fields = useMemo(() => {
     if (config === null) return [];
@@ -210,45 +231,66 @@ export const MobileSettingsDetail: React.FC<MobileSettingsDetailProps> = ({
           ) : (
             <>
               {section === 'connection' && (
-                <Panel clip className="p-4 space-y-3">
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-2 min-w-0">
-                      <StateDot state={snapshot?.health.dot ?? 'idle'} />
-                      <Text size="sm" strong className="truncate">
-                        {snapshot?.activeLabel ?? '未连接主机'}
-                      </Text>
+                <div className="space-y-3">
+                  <Panel clip className="p-4 space-y-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <StateDot state={snapshot?.health.dot ?? 'idle'} />
+                        <Text size="sm" strong className="truncate">
+                          {snapshot?.activeLabel ?? '未连接主机'}
+                        </Text>
+                      </div>
+                      <Chip>{snapshot?.mode ?? '未建档'}</Chip>
                     </div>
-                    <Chip>{snapshot?.mode ?? '未建档'}</Chip>
-                  </div>
-                  <Text tone="secondary" size="xs" className="block">
-                    {snapshot?.health.detail ?? '尚未选择宿主网关档案'}
-                    {latency !== null ? ` · 往返延迟 ${latency}` : ''}
-                  </Text>
-                  {activeProfile !== null && (
-                    <Text tone="tertiary" size="micro" className="block break-all">
-                      目标地址：{activeProfile.endpoint}
+                    <Text tone="secondary" size="xs" className="block">
+                      {snapshot?.health.detail ?? '尚未选择宿主网关档案'}
+                      {latency !== null ? ` · 往返延迟 ${latency}` : ''}
                     </Text>
+                    {activeProfile !== null && (
+                      <Text tone="tertiary" size="micro" className="block break-all">
+                        目标地址：{activeProfile.endpoint}
+                      </Text>
+                    )}
+                    <div className="flex flex-wrap gap-2 pt-1">
+                      <Button
+                        variant="outline"
+                        size="md"
+                        className="flex-1 min-h-[44px] mobile-pressable"
+                        onClick={onOpenHostSheet}
+                      >
+                        切换主机档案
+                      </Button>
+                      <Button
+                        variant="primary"
+                        size="md"
+                        className="flex-1 min-h-[44px] mobile-pressable"
+                        onClick={onOpenConnect}
+                      >
+                        <GlobeIcon size={14} />
+                        添加或配对主机
+                      </Button>
+                    </div>
+                  </Panel>
+
+                  {(snapshot?.profiles.length ?? 0) > 0 && (
+                    <Panel clip className="p-3 space-y-2">
+                      <div className="flex items-center justify-between gap-2 px-1">
+                        <Text size="xs" strong>
+                          已保存的连接档案 ({snapshot?.profiles.length ?? 0})
+                        </Text>
+                        <Text tone="tertiary" size="micro">
+                          非当前档案可直接删除
+                        </Text>
+                      </div>
+                      <MobileProfileList
+                        profiles={snapshot?.profiles ?? []}
+                        activeProfileId={snapshot?.activeId ?? null}
+                        switchingId={null}
+                        onSwitch={onOpenHostSheet}
+                      />
+                    </Panel>
                   )}
-                  <div className="flex flex-wrap gap-2 pt-1">
-                    <Button
-                      variant="outline"
-                      size="md"
-                      className="flex-1 min-h-[44px] mobile-pressable"
-                      onClick={onOpenHostSheet}
-                    >
-                      切换主机档案
-                    </Button>
-                    <Button
-                      variant="primary"
-                      size="md"
-                      className="flex-1 min-h-[44px] mobile-pressable"
-                      onClick={onOpenConnect}
-                    >
-                      <GlobeIcon size={14} />
-                      添加或配对主机
-                    </Button>
-                  </div>
-                </Panel>
+                </div>
               )}
 
               {section === 'models' && config !== null && (
@@ -320,7 +362,7 @@ export const MobileSettingsDetail: React.FC<MobileSettingsDetailProps> = ({
                   <Panel clip className="p-4">
                     <ToggleField
                       label="后台回复与提问提醒"
-                      description="应用位于后台或浏览其他会话时，收到完成回复或提问请求后发送系统通知"
+                      description="后台收到回复或提问时提醒"
                       control={
                         <Switch
                           checked={notificationsEnabled}
@@ -329,6 +371,20 @@ export const MobileSettingsDetail: React.FC<MobileSettingsDetailProps> = ({
                         />
                       }
                     />
+                    {notificationPermission === 'denied' && (
+                      <div className="mt-2 flex items-center justify-between gap-2">
+                        <Text tone="secondary" size="xs">
+                          系统通知未授权
+                        </Text>
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          onClick={() => void ipc.mobileOpenAppSettings().catch(() => undefined)}
+                        >
+                          去开启
+                        </Button>
+                      </div>
+                    )}
                   </Panel>
                 </div>
               )}
@@ -349,11 +405,6 @@ export const MobileSettingsDetail: React.FC<MobileSettingsDetailProps> = ({
                       客户端版本 {sysInfo?.app_version ?? '未知'}
                       {sysInfo?.github ? ` · ${sysInfo.github.license}` : ''}
                     </Text>
-                    {snapshot?.activeLabel && (
-                      <Text tone="tertiary" size="micro" className="block">
-                        当前远端宿主机：{snapshot.activeLabel}
-                      </Text>
-                    )}
                   </div>
                 </div>
               )}
@@ -374,6 +425,7 @@ export const MobileSettingsDetail: React.FC<MobileSettingsDetailProps> = ({
                         modelNames={modelNames}
                         embeddingModelNames={embeddingModelNames}
                         busy={busyKey !== null}
+                        hideDetail
                         onChange={(next) => void applyValue(item.key, next)}
                       />
                     ))}

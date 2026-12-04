@@ -169,9 +169,17 @@ impl ExecutionStore for SqliteRuntimeStore {
         let connection = self.connection().map_err(runtime_error)?;
         let mut statement = connection
             .prepare(&format!(
+                /*
+                 * 两类「到期」都要算：显式退避到期（retry_at_ms 已到），以及重启重排后
+                 * 被清掉时刻的旧执行（attempt>0 说明派发过）。后者若漏掉，重启后目标
+                 * 就永远停在 queued：主 turn 不领目标执行，只有这里会重新投递。
+                 * 重复投递由 Interaction 幂等键（execution_id + attempt）吸收。
+                 */
                 "SELECT {EXECUTION_COLUMNS} FROM work_items_all \
-                 WHERE status='queued' AND retry_at_ms IS NOT NULL AND retry_at_ms<=?1 \
-                 ORDER BY retry_at_ms ASC, execution_id ASC LIMIT ?2"
+                 WHERE status='queued' AND goal_id IS NOT NULL \
+                   AND ((retry_at_ms IS NOT NULL AND retry_at_ms<=?1) \
+                        OR (retry_at_ms IS NULL AND attempt>0)) \
+                 ORDER BY COALESCE(retry_at_ms,0) ASC, execution_id ASC LIMIT ?2"
             ))
             .map_err(storage_error)?;
         statement
@@ -310,27 +318,14 @@ impl ExecutionStore for SqliteRuntimeStore {
         let now = i64_value(now_ms).map_err(runtime_error)?;
         let expires = i64_value(now_ms.saturating_add(lease_duration_ms)).map_err(runtime_error)?;
         let batch_limit = i64::from(limit.min(MAX_EXECUTION_CLAIM_BATCH));
-        let mut queued_stmt = transaction
-            .prepare(&format!("SELECT {EXECUTION_COLUMNS} FROM work_items WHERE status='queued' AND (retry_at_ms IS NULL OR retry_at_ms<=?1) AND EXISTS (SELECT 1 FROM goals WHERE goals.goal_id=work_items.goal_id AND goals.status <> 'cancelled') ORDER BY priority DESC, created_at_ms ASC, execution_id ASC LIMIT ?2"))
-            .map_err(storage_error)?;
-        let queued_executions = queued_stmt
-            .query_map(params![now, batch_limit], read_execution)
-            .map_err(storage_error)?
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(storage_error)?;
-        drop(queued_stmt);
-
         // 租约失效的 running Execution 不在此处重新领取，由中断隔离路径收敛为 uncertain。
-        let mut all = Vec::with_capacity(queued_executions.len());
-        all.extend(queued_executions);
-        all.sort_by(|a, b| {
-            b.priority
-                .cmp(&a.priority)
-                .then_with(|| a.created_at_ms.cmp(&b.created_at_ms))
-                .then_with(|| a.execution_id.as_str().cmp(b.execution_id.as_str()))
-        });
-        all.truncate(limit.min(MAX_EXECUTION_CLAIM_BATCH) as usize);
-        let mut executions = all;
+        let mut executions = super::work_item_claim::select_claimable_executions(
+            &transaction,
+            now,
+            batch_limit,
+            EXECUTION_COLUMNS,
+        )
+        .map_err(storage_error)?;
         if executions.is_empty() {
             transaction.commit().map_err(storage_error)?;
             return Ok(executions);
@@ -557,7 +552,7 @@ impl ExecutionStore for SqliteRuntimeStore {
     }
 }
 
-fn read_execution(row: &Row<'_>) -> rusqlite::Result<ExecutionRecord> {
+pub(super) fn read_execution(row: &Row<'_>) -> rusqlite::Result<ExecutionRecord> {
     let execution_id = ExecutionId::new(row.get::<_, String>(0)?)
         .map_err(|error| decode_error("executions", error))?;
     // `work_items.goal_id` 对无目标执行（入站领取的会话轮次）是 NULL。写入侧对这类执行

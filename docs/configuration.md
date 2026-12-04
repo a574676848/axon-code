@@ -2,7 +2,7 @@
 
 `axon setup` 通过交互式向导收集配置，并在确认后以受锁事务写入本机配置文件。
 
-![Axon Setup 交互与配置提交](./images/axon-setup-ui-flow.svg)
+![Axon Setup 交互与配置提交](./images/axon-setup-flow.png)
 
 本章介绍 Axon 的配置系统，覆盖 Provider、模型、环境变量、MCP、Skills、网关与 Memory 等配置项。
 

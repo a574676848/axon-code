@@ -10,7 +10,7 @@
 use std::collections::HashSet;
 use std::fs::{self, File};
 use std::io::Read as _;
-use std::net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, ToSocketAddrs, UdpSocket};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 
@@ -469,27 +469,61 @@ pub fn is_usable_lan_ipv4(ip: Ipv4Addr) -> bool {
         && !is_benchmark_or_tun
 }
 
-/// 探测本机主出接口的局域网非回环 IPv4（通过 UDP `connect` 获取系统选路结果，不发真实网络包）。
+/// 探测本机主出接口的局域网非回环 IPv4（先经 UDP 选路；若被 TUN 虚拟网卡接管，则回退主机名地址解析并优先选出真实私网 LAN 地址）。
 #[must_use]
 pub fn detect_primary_lan_ipv4() -> Option<Ipv4Addr> {
-    let socket = UdpSocket::bind("0.0.0.0:0").ok()?;
-    for target in [
-        "192.168.1.1:80",
-        "192.168.0.1:80",
-        "10.255.255.254:80",
-        "172.16.0.1:80",
-        "192.0.2.1:80",
-    ] {
-        if socket.connect(target).is_ok()
-            && let Ok(SocketAddr::V4(local)) = socket.local_addr()
-        {
-            let ip = *local.ip();
-            if is_usable_lan_ipv4(ip) {
-                return Some(ip);
+    if let Ok(socket) = UdpSocket::bind("0.0.0.0:0") {
+        for target in [
+            "192.168.1.1:80",
+            "192.168.0.1:80",
+            "10.255.255.254:80",
+            "172.16.0.1:80",
+            "192.0.2.1:80",
+        ] {
+            if socket.connect(target).is_ok()
+                && let Ok(SocketAddr::V4(local)) = socket.local_addr()
+            {
+                let ip = *local.ip();
+                if is_usable_lan_ipv4(ip) {
+                    return Some(ip);
+                }
             }
         }
     }
-    None
+    let host = std::env::var("COMPUTERNAME")
+        .or_else(|_| std::env::var("HOSTNAME"))
+        .ok();
+    let host_name = host.filter(|name| !name.trim().is_empty())?;
+    let addrs = (host_name.trim(), 0).to_socket_addrs().ok()?;
+    let candidates: Vec<Ipv4Addr> = addrs
+        .filter_map(|addr| match addr {
+            SocketAddr::V4(v4) => Some(*v4.ip()),
+            SocketAddr::V6(_) => None,
+        })
+        .collect();
+    pick_preferred_lan_ipv4(&candidates)
+}
+
+/// 从一组候选 IPv4 中选出最适合移动端局域网直连的地址：排除 TUN/链路本地段，优先 `192.168.*` 与 `10.*`。
+#[must_use]
+pub fn pick_preferred_lan_ipv4(candidates: &[Ipv4Addr]) -> Option<Ipv4Addr> {
+    let rank = |ip: Ipv4Addr| -> u8 {
+        let [a, b, _, _] = ip.octets();
+        if a == 192 && b == 168 {
+            0
+        } else if a == 10 {
+            1
+        } else if a == 172 && (16..=31).contains(&b) {
+            2
+        } else {
+            3
+        }
+    };
+    candidates
+        .iter()
+        .copied()
+        .filter(|ip| is_usable_lan_ipv4(*ip))
+        .min_by_key(|ip| rank(*ip))
 }
 
 #[cfg(test)]

@@ -179,12 +179,16 @@ export function useSessionPaging(options: SessionPagingOptions): SessionPaging {
       // 基线把车道标识一起钉住：这一页属于哪条会话，就只在哪条会话上成立。
       const baseline = sessionBaselineOf(laneId, page);
       if (baseline !== null) setSessionBaseline(baseline);
-      // 会话级后台作业清单随索引一起回来：作业属于整条会话，不能只靠本轮回放。
+      /*
+       * 会话级后台作业清单随索引一起交给调用方，不在这里落库。
+       *
+       * 打开会话时紧接着就是一次 `reset`，在这里先 seed 会被那一刀原样抹掉，标题栏的
+       * 作业清单于是永远为空（计划快照踩过同一个坑，落地顺序见 `openSession`）。
+       */
       const jobs = sessionJobRows(page.jobs);
-      if (jobs.length > 0) dispatch({ type: 'seed-jobs', jobs });
-      return { entries: page.interactions as HistoryEntry[], plan };
+      return { entries: page.interactions as HistoryEntry[], plan, jobs };
     },
-    [dispatch, onEffectiveModel, onReflectionNotice, onSessionFacts],
+    [onEffectiveModel, onReflectionNotice, onSessionFacts],
   );
 
   /*
@@ -216,7 +220,7 @@ export function useSessionPaging(options: SessionPagingOptions): SessionPaging {
       const generation = generationRef.current;
       setPageLoading(true);
       try {
-        const { entries, plan } = await fetchNewestPage(laneId);
+        const { entries, plan, jobs } = await fetchNewestPage(laneId);
         if (generation !== generationRef.current) return;
         factsRef.current = new Map();
         readingsRef.current = new Map();
@@ -224,6 +228,8 @@ export function useSessionPaging(options: SessionPagingOptions): SessionPaging {
         newestReceivedAtRef.current = newestReceivedAtMs(entries);
         rememberOldest(entries[0], entries.length >= HISTORY_PAGE_SIZE);
         dispatch({ type: 'reset' });
+        // 作业清单与计划同一条纪律：重置之后才落地，先 reset 再 seed 才留得住。
+        if (jobs.length > 0) dispatch({ type: 'seed-jobs', jobs });
         // 快照在重置之后才落地：先 reset 再 seed，首屏就有当前计划，且不会被抹掉。
         if (plan !== null) dispatch({ type: 'plan-seed', plan });
         if (entries.length > 0) {
@@ -369,11 +375,16 @@ export function useSessionPaging(options: SessionPagingOptions): SessionPaging {
     if (sessionId === null || workspaceId === null) return;
     const generation = generationRef.current;
     try {
-      const { entries, plan } = await fetchNewestPage(sessionId);
+      const { entries, plan, jobs } = await fetchNewestPage(sessionId);
       if (generation !== generationRef.current) return;
       seedHistoryFacts(entries);
       // 计划坞为空时用这份快照补上；已有计划（回放或实时帧给过）时归约器会忽略它。
       if (plan !== null) dispatch({ type: 'plan-seed', plan });
+      /*
+       * 外部唤醒轮顺带补齐会话级作业清单：投影重建之后台账是空的，这里不补就再也回不来。
+       * 归约器按行标识合并，帧里已有的行不会被这份索引覆盖。
+       */
+      if (jobs.length > 0) dispatch({ type: 'seed-jobs', jobs });
       const known = new Set(knownTurnIds());
       // 审计轮不进投影，也就不该触发读帧：它们只有一句系统说明，没有 durable 事件，
       // 去读只会换来一条「交互记录不存在」的错误卡。

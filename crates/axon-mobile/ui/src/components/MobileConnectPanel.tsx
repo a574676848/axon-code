@@ -162,13 +162,13 @@ export const MobileConnectPanel: React.FC<MobileConnectPanelProps> = ({
             ) : (
               <span className="inline-flex items-center gap-2.5">
                 <AxonLogo size={36} className="shrink-0 rounded-md" />
-                <span className="text-body font-semibold text-text-primary">连接 Axon 后端</span>
+                <span className="text-body font-semibold text-text-primary">连接 Axon</span>
               </span>
             )}
           </div>
 
           <Text tone="secondary" size="meta" className="block">
-            通过局域网地址、公网加密域名或一次性配对链接接入您电脑上的 Axon 网关。
+            输入地址或扫码配对，随时连接你的电脑工作台。
           </Text>
 
           <SegmentedControl

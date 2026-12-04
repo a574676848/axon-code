@@ -126,6 +126,8 @@ export interface InputDockProps {
   onDismissQuestionError?: () => void;
   /** 移动端触控模式：Enter 换行、隐藏桌面热麦与右键菜单并放大按钮触控面积。 */
   mobile?: boolean;
+  /** 外部入口（附件面板的「打电话」）请求切换连续语音：每次自增触发一次。 */
+  voiceStartToken?: number;
   /** 自定义附件选择回调；未传时回退桌面内置 picker。 */
   onPickAttachment?: () => void;
 }

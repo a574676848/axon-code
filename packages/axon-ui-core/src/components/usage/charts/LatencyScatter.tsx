@@ -33,7 +33,7 @@ export const LatencyScatter: React.FC<{
   return (
     <ChartCard
       title="延迟散点"
-      description="横轴首字延迟、纵轴总耗时，点面积随 Token 体量增长"
+    description="首字延迟 × 总耗时"
       legend={[
         { label: '一次请求', color: DOT_COLOR },
         { label: 'p95 参考线', color: 'var(--color-danger)' },

@@ -7,6 +7,7 @@
 //! 模型才可能在 `spawn_agent` 上显式选型；清单与工具实际接受的值域由同一个
 //! 来源生成，避免通告一套、执行另一套。
 
+use axon_client_identity::ClientChannel;
 use chrono::Local;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -36,6 +37,10 @@ pub(super) fn cli_environment_context(
     });
     let local_now: chrono::DateTime<Local> = now.into();
     let timezone_name = local_now.format("%Z").to_string();
+
+    // 移动端判定只看本轮来源：同一条会话被 App 续聊时，这一轮就该按手机屏幕约束。
+    let origin_channel = field("originChannel").or_else(|| field("channel"));
+    let app_mode = ClientChannel::parse(origin_channel.as_deref()) == ClientChannel::App;
     axon_agent_runtime::EnvironmentContext {
         utc_now_ms,
         local_time: Some(local_now.format("%Y-%m-%d %H:%M:%S").to_string()),
@@ -50,7 +55,7 @@ pub(super) fn cli_environment_context(
          * 算出的轮次事实，与 `turn_metrics.origin_channel` 同一个口径。旧载荷没有该键时
          * 退回车道渠道，行为与改造前一致。
          */
-        origin_channel: field("originChannel").or_else(|| field("channel")),
+        origin_channel,
         /*
          * 会话车道标识：与客户端订阅、查询与作答校验用的是同一个串。
          *
@@ -74,6 +79,7 @@ pub(super) fn cli_environment_context(
             .and_then(|value| value.get("voice"))
             .and_then(serde_json::Value::as_bool)
             .unwrap_or(false),
+        app_mode,
     }
 }
 
@@ -99,5 +105,20 @@ mod tests {
         let on = cli_environment_context(Some(&on_ctx), None, &[]);
         assert!(on.voice_mode);
         assert!(on.render().contains("voice_mode: true"));
+    }
+
+    #[test]
+    fn app_origin_channel_drives_app_mode_in_environment_context() {
+        let ctx = serde_json::json!({ "originChannel": "app", "channel": "desktop" });
+        let context = cli_environment_context(Some(&ctx), None, &[]);
+        assert!(context.app_mode);
+        assert!(context.render().contains("app_mode: true"));
+    }
+
+    #[test]
+    fn desktop_origin_keeps_app_mode_off_even_on_app_lane() {
+        let ctx = serde_json::json!({ "originChannel": "desktop", "channel": "app" });
+        let context = cli_environment_context(Some(&ctx), None, &[]);
+        assert!(!context.app_mode, "判定看本轮来源，不看车道渠道");
     }
 }

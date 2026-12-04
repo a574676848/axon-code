@@ -75,6 +75,21 @@ fn certificate_failures_are_never_reported_as_unreachable() {
     // 明确是 DNS 失败时仍然算连不上，不能被证书关键词兜走。
     let failure = super::classify_transport_failure(&ureq::Error::HostNotFound);
     assert!(matches!(failure, ProbeFailure::Unreachable(_)));
+
+    let refused = std::io::Error::new(
+        std::io::ErrorKind::ConnectionRefused,
+        "Connection refused (os error 111)",
+    );
+    let refused_failure = super::classify_transport_failure_for(
+        &ureq::Error::Io(refused),
+        "http://192.168.1.50:3143",
+    );
+    assert!(
+        refused_failure
+            .message()
+            .contains("请确认电脑上的 Axon 服务已启动"),
+        "{refused_failure:?}"
+    );
 }
 
 #[test]

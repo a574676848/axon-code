@@ -34,7 +34,7 @@ export const RankingBars: React.FC<{
   return (
     <ChartCard
       title={`${dimensionLabel}用量排行`}
-      description={`${periodLabel}内按 Token 总量排序，条长表示占比`}
+    description={`${periodLabel}按 Token 排序`}
       action={action}
       empty={items.length === 0 ? '这一周期还没有用量记录' : undefined}
       emptyHeight={180}

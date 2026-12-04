@@ -426,6 +426,24 @@ INFO [tools] Tool call 'shell_exec' rejected by user
 
 遇到 429 时检查响应中的 `Retry-After`、`x-ratelimit-remaining-requests` 或 `ratelimit-remaining`。Axon 按 provider endpoint 的 origin 独立限流，一个上游耗尽配额不会阻塞其他域名。错误日志中的 `request_id` 可来自 `x-request-id`、`openai-request-id`、`request-id` 或 `cf-ray`，应优先用它与供应商日志关联。
 
+## 移动端与语音
+
+**移动端连接正常但收不到流式回复**：确认反向代理或网关同时转发 HTTP 与 `/gateway/v1/ws` 事件流；只转发 HTTP 会出现「能发消息、收不到增量」。
+
+**重启应用后要求重新输入密钥**：设备未开放或停用了系统 Keystore / Keychain，凭据只保留在当前会话内存里。开启锁屏密码或系统凭据保护后重新配对。
+
+**扫码或语音没有反应**：检查系统是否授予相机与麦克风权限；无二维码硬件解码能力时，可从相册识别截图或粘贴配对链接。
+
+**语音刚开口就被断开**：连接后长时间没有有效音频输入会触发空闲超时，重新发起一次语音会话即可。
+
+**单轮收音自动结束**：单轮收音上限为 120 秒，连续对话在每轮结束后自动重置计时。
+
+**提示「正在准备」后失败**：提供方预热超时为 10 秒，稍后重试并检查网络与供应商状态。
+
+**同一工作区提示 voice_busy**：同一工作区同一时刻只允许一路语音会话，关闭另一端后重试。
+
+语音运行态、延迟分位与错误码统一看 `GET /api/v1/voice/status` 与[语音能力](./voice.md)；移动端连接细节见 [Axon Mobile 移动端](./mobile.md)。
+
 ## 获取帮助
 
 如果以上方法无法解决问题：
@@ -439,3 +457,5 @@ INFO [tools] Tool call 'shell_exec' rejected by user
 - [快速开始](./quickstart.md)
 - [配置指南](./configuration.md)
 - [MCP 集成](./mcp.md)
+- [Axon Mobile 移动端](./mobile.md)
+- [语音能力](./voice.md)

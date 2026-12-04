@@ -55,7 +55,9 @@ export function useInputHistory(): InputHistoryController {
       // 翻到一半就按内存里的快照走：同一次导航里不该被磁盘变化打断。
       if (navigation.index !== null) {
         const step = historyPrevious(history, navigation, draft);
-        return Promise.resolve(step === null ? null : step.text);
+        if (step === null) return Promise.resolve(null);
+        setNavigation(step.navigation);
+        return Promise.resolve(step.text);
       }
       /*
        * 重新开始一次导航时先把磁盘上的历史读一遍。

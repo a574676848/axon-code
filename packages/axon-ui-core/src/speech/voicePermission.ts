@@ -110,6 +110,35 @@ export async function readVoiceRuntime(): Promise<VoiceRuntime | null> {
   }
 }
 
+/** 就绪探针的短缓存：按下麦克风的热路径上不再多打一次 HTTP 往返。 */
+const VOICE_RUNTIME_TTL_MS = 30_000;
+let runtimeCache: { at: number; value: VoiceRuntime } | null = null;
+
+/**
+ * 读取语音提供方就绪状态（带短缓存）。
+ *
+ * 按下即采要求热路径足够短：进入输入坞时先预热一次，按下时直接命中；
+ * 网关不可达（`null`）不缓存，下一次仍会重新确认。
+ */
+export async function readVoiceRuntimeCached(): Promise<VoiceRuntime | null> {
+  const now = Date.now();
+  if (runtimeCache !== null && now - runtimeCache.at < VOICE_RUNTIME_TTL_MS) {
+    return runtimeCache.value;
+  }
+  const value = await readVoiceRuntime();
+  if (value !== null) runtimeCache = { at: Date.now(), value };
+  return value;
+}
+
+/** 空闲预热：把就绪结论提前取回来，不阻塞界面、失败静默。 */
+export function prewarmVoiceRuntime(): void {
+  const now = Date.now();
+  if (runtimeCache !== null && now - runtimeCache.at < VOICE_RUNTIME_TTL_MS) return;
+  void readVoiceRuntime().then((value) => {
+    if (value !== null) runtimeCache = { at: Date.now(), value };
+  });
+}
+
 /** 提供方不可用时的可执行结论。 */
 export const VOICE_RUNTIME_MISSING_TEXT =
   '语音提供方尚未接入：配置阿里百炼或火山引擎的 ASR 与 TTS 后再用语音输入';

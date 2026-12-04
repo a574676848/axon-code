@@ -70,6 +70,11 @@ pub struct EnvironmentContext {
     pub reasoning_effort_tiers: Vec<String>,
     /// 本轮是否源自语音对话链路；为 `true` 时注入精简口语表达约束。
     pub voice_mode: bool,
+    /// 本轮是否源自移动端 App；为 `true` 时注入手机屏幕阅读约束。
+    ///
+    /// 与 `voice_mode` 互斥：语音链路本身已经约束了口语与篇幅，两端同时成立时
+    /// 只注入语音约束，同一层要求不写两遍。
+    pub app_mode: bool,
 }
 
 /// 模型清单的用途说明。
@@ -126,6 +131,12 @@ impl EnvironmentContext {
             append_complete_line(
                 &mut lines,
                 Some(axon_prompts::render_voice_mode_environment_hint()),
+                footer,
+            );
+        } else if self.app_mode {
+            append_complete_line(
+                &mut lines,
+                Some(axon_prompts::render_app_mode_environment_hint()),
                 footer,
             );
         }
@@ -380,6 +391,7 @@ mod tests {
                 "max".to_owned(),
             ],
             voice_mode: false,
+            app_mode: false,
         }
     }
 
@@ -574,6 +586,7 @@ mod tests {
             delegatable_models: Vec::new(),
             reasoning_effort_tiers: Vec::new(),
             voice_mode: false,
+            app_mode: false,
         };
         let rendered = value.render();
 
@@ -602,6 +615,30 @@ mod tests {
         ctx.voice_mode = true;
         let rendered = ctx.render();
         assert!(rendered.contains("voice_mode: true"));
+    }
+
+    #[test]
+    fn app_mode_adds_mobile_reading_constraint_only_when_enabled() {
+        let mut ctx = context();
+        assert!(!ctx.render().contains("app_mode: true"));
+        ctx.app_mode = true;
+        let rendered = ctx.render();
+        assert!(rendered.contains("app_mode: true"));
+        assert!(rendered.contains(&axon_prompts::render_app_mode_environment_hint()));
+    }
+
+    /// 语音轮已经约束了口语与篇幅，移动端约束不得重复注入。
+    #[test]
+    fn voice_mode_takes_precedence_over_app_mode() {
+        let mut ctx = context();
+        ctx.voice_mode = true;
+        ctx.app_mode = true;
+        let rendered = ctx.render();
+        assert!(rendered.contains("voice_mode: true"));
+        assert!(
+            !rendered.contains("app_mode: true"),
+            "同一层要求只写一遍：{rendered}"
+        );
     }
 
     #[test]

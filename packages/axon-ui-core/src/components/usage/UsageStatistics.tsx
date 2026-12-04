@@ -12,6 +12,7 @@ import {
   trendBuckets,
 } from './usageBuckets';
 import { UsageTabStrip } from './UsageTabs';
+import { ChartCompactProvider } from './charts/chartKit';
 import { UsageKpiStrip } from './charts/UsageKpiStrip';
 import { TokenTrendChart, type TrendMode } from './charts/TokenTrendChart';
 import { ThroughputChart, RealtimeWindows } from './charts/ThroughputChart';
@@ -74,7 +75,7 @@ const WEEKS_BY_PERIOD: Record<UsagePeriod, number> = {
 };
 
 /** 用量统计看板：按概览、实时、活动、诊断与请求日志分屏展示。 */
-export const UsageStatistics: React.FC = () => {
+export const UsageStatistics: React.FC<{ mobile?: boolean }> = ({ mobile = false }) => {
   const [tab, setTab] = useState<UsageTab>('overview');
   const [period, setPeriod] = useState<UsagePeriod>('7d');
   const [dimension, setDimension] = useState<UsageDimension>('model');
@@ -119,6 +120,7 @@ export const UsageStatistics: React.FC = () => {
         tabs={TABS}
         value={tab}
         onChange={setTab}
+        mobile={mobile}
         trailing={
           <>
             <SegmentedControl
@@ -157,11 +159,12 @@ export const UsageStatistics: React.FC = () => {
       {firstLoad ? (
         <LoadingState label="正在读取用量数据" />
       ) : (
-        <div
-          role="tabpanel"
-          aria-label={TABS.find((item) => item.value === tab)?.label}
-          className="@container"
-        >
+        <ChartCompactProvider value={mobile}>
+          <div
+            role="tabpanel"
+            aria-label={TABS.find((item) => item.value === tab)?.label}
+            className="@container"
+          >
           {tab === 'overview' && (
             <div className="space-y-3">
               <UsageKpiStrip overview={data.overview} />
@@ -211,7 +214,7 @@ export const UsageStatistics: React.FC = () => {
             <div className="grid grid-cols-1 @[900px]:grid-cols-2 gap-3">
               <ActivityHeatmap
                 cells={derived.calendar}
-                metricLabel={`口径：按当天的 Token 总量（输入、输出与推理之和）分为 5 档，档位由网关按窗口内最大值计算，当前度量 ${data.overview?.activityHeatmap.metric ?? 'tokens'}`}
+                metricLabel={`按当日 Token 总量分 5 档（当前度量 ${data.overview?.activityHeatmap.metric ?? 'tokens'}）`}
               />
               <HealthTimeline rows={derived.health} />
             </div>
@@ -245,14 +248,16 @@ export const UsageStatistics: React.FC = () => {
             />
           )}
 
-          <Text tone="tertiary" size="meta" className="block pt-3 pb-1">
-            数据来自 Daemon 的用量投影库，后台每 60 秒增量投影一次；诊断窗口上限为 7 天，
-            实时读数来自进程内的滑动窗口，窗口随 Daemon 重启清空。
-            {data.diagnostics?.sampling !== undefined &&
-              ` 诊断样本抽稀：从 ${data.diagnostics.sampling.sampledOf} 条中采纳 ${data.diagnostics.sampling.sampleCount} 条。`}
-            {` 页面数据取于 ${formatDateTime(derived.now)}。`}
-          </Text>
-        </div>
+            {!mobile && (
+              <Text tone="tertiary" size="meta" className="block pt-3 pb-1">
+                数据经网关投影；诊断保留 7 天，实时窗口随 Daemon 重启清空。
+                {data.diagnostics?.sampling !== undefined &&
+                  ` 抽稀 ${data.diagnostics.sampling.sampleCount}/${data.diagnostics.sampling.sampledOf}。`}
+                {` 取数于 ${formatDateTime(derived.now)}。`}
+              </Text>
+            )}
+          </div>
+        </ChartCompactProvider>
       )}
     </div>
   );

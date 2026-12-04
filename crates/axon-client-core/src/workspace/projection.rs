@@ -14,17 +14,17 @@ use crate::state::{directory_label, load_state};
 use super::model::{SessionDto, WorkspaceDto, is_draft_id, normalize, runtime_workspace_dir};
 
 /// 工作区在界面上的登记项。
-struct WorkspaceEntry {
+pub(super) struct WorkspaceEntry {
     /// 工作区稳定标识。
-    id: String,
+    pub(super) id: String,
     /// 显示名称。
-    name: String,
+    pub(super) name: String,
     /// 物理路径。
-    path: String,
+    pub(super) path: String,
     /// 是否为当前运行工作区。
-    active: bool,
+    pub(super) active: bool,
     /// 是否可移除。
-    removable: bool,
+    pub(super) removable: bool,
 }
 
 /// 按置顶块与手动顺序排列一个工作区下的车道。
@@ -61,9 +61,12 @@ fn order_sessions(sessions: &mut [SessionDto], pinned: &[String], manual: Option
 
 /// 组装工作区登记项。
 ///
-/// 只列出用户在应用内显式添加的工作区：运行态注册表里的历史记录、
-/// 当前进程工作目录与 Axon 家目录都不自动出现在侧栏。
-fn workspace_entries(source: &dyn SessionSource) -> Result<Vec<WorkspaceEntry>, String> {
+/// 桌面端只列出用户在应用内显式添加的工作区；移动端与云端档案下同时合并网关
+/// 已经登记的远端工作区，避免手机端因本机清单为空而看不到宿主机工作区与会话。
+fn workspace_entries(
+    source: &dyn SessionSource,
+    discover_remote: bool,
+) -> Result<(Vec<WorkspaceEntry>, bool), String> {
     let state = load_state();
     let active_path = normalize(&runtime_workspace_dir());
 
@@ -72,6 +75,26 @@ fn workspace_entries(source: &dyn SessionSource) -> Result<Vec<WorkspaceEntry>, 
     // 否则它派生出的车道会带上路径字符串当工作区标识，既无法与其它渠道对齐，
     // 也会在提交时被注册校验拒绝。
     let mut records = source.workspaces()?;
+    let entries = merge_workspace_entries(
+        &state.workspaces,
+        &mut records,
+        &active_path,
+        discover_remote,
+        |path| source.ensure_workspace(path),
+    )?;
+    Ok((entries, state.workspaces.is_empty()))
+}
+
+pub(super) fn merge_workspace_entries<F>(
+    registered_local: &[crate::state::RegisteredWorkspace],
+    records: &mut Vec<crate::session_source::WorkspaceEntry>,
+    active_path: &str,
+    discover_remote: bool,
+    mut ensure_remote: F,
+) -> Result<Vec<WorkspaceEntry>, String>
+where
+    F: FnMut(&str) -> Result<crate::session_source::WorkspaceEntry, String>,
+{
     let mut resolve_id = |path: &str| -> Result<String, String> {
         if let Some(record) = records
             .iter()
@@ -79,14 +102,14 @@ fn workspace_entries(source: &dyn SessionSource) -> Result<Vec<WorkspaceEntry>, 
         {
             return Ok(record.workspace_id.clone());
         }
-        let registered = source.ensure_workspace(path)?;
+        let registered = ensure_remote(path)?;
         let workspace_id = registered.workspace_id.clone();
         records.push(registered);
         Ok(workspace_id)
     };
 
     let mut entries: Vec<WorkspaceEntry> = Vec::new();
-    for registered in &state.workspaces {
+    for registered in registered_local {
         if registered.path.is_empty() {
             continue;
         }
@@ -102,6 +125,31 @@ fn workspace_entries(source: &dyn SessionSource) -> Result<Vec<WorkspaceEntry>, 
             active: path == active_path,
             removable: true,
         });
+    }
+
+    if discover_remote {
+        for record in records.iter() {
+            let root = normalize(Path::new(&record.workspace_root));
+            if root.is_empty()
+                || entries
+                    .iter()
+                    .any(|entry| entry.id == record.workspace_id || entry.path == root)
+            {
+                continue;
+            }
+            let name = if record.display_name.trim().is_empty() {
+                directory_label(&root)
+            } else {
+                record.display_name.trim().to_owned()
+            };
+            entries.push(WorkspaceEntry {
+                id: record.workspace_id.clone(),
+                name,
+                path: root.clone(),
+                active: root == active_path,
+                removable: false,
+            });
+        }
     }
 
     entries.sort_by_key(|entry| std::cmp::Reverse(entry.active));
@@ -159,8 +207,10 @@ pub(super) fn apply_session_facts(
 
 /// 组装全部工作区及其车道。
 pub(super) fn build_workspaces(source: &dyn SessionSource) -> Result<Vec<WorkspaceDto>, String> {
+    let discover_remote =
+        client_identity().session_channel == "app" || crate::connection::active_is_cloud();
     let state = load_state();
-    let entries = workspace_entries(source)?;
+    let (mut entries, _) = workspace_entries(source, discover_remote)?;
     /*
      * 会话清单只读一次：它同时决定置顶、归档、标题与次序。按工作区分别再取会把同一份
      * 事实读多遍，两次之间还可能被另一端改写。
@@ -279,7 +329,25 @@ pub(super) fn build_workspaces(source: &dyn SessionSource) -> Result<Vec<Workspa
             });
     }
 
-    // 未被用户添加的工作区下的车道一律不展示，因此桶里剩余的分组整体丢弃。
+    // 未被用户添加的工作区下的车道一律不展示（桌面本机口径）；
+    // 移动端/远端自动发现模式下，若仍存在带 workspace_id 但未进入 workspaces 的历史会话，兜底补齐。
+    if discover_remote && entries.is_empty() {
+        let mut extra_ids: Vec<String> = buckets
+            .keys()
+            .filter(|id| !id.trim().is_empty())
+            .cloned()
+            .collect();
+        extra_ids.sort();
+        for workspace_id in extra_ids {
+            entries.push(WorkspaceEntry {
+                id: workspace_id.clone(),
+                name: "默认工作区".to_owned(),
+                path: String::new(),
+                active: false,
+                removable: false,
+            });
+        }
+    }
     let workspaces: Vec<WorkspaceDto> = entries
         .into_iter()
         .map(|entry| {

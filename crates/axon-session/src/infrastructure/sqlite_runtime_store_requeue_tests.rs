@@ -201,6 +201,34 @@ fn restart_requeues_running_execution_instead_of_settling_uncertain() {
         "重排是幂等的"
     );
 
+    // 目标执行只有「退避到期重投」一条生产入口：重排必须留一个立即到期的时刻，
+    // 否则它会停在 queued、主 turn 不领、重投通道也选不到（线上重启后不再跑的根因）。
+    assert_eq!(
+        execution.retry_at_ms,
+        Some(40),
+        "目标执行必须带立即到期时刻"
+    );
+    let due = store.due_execution_retries(40, 10).expect("到期重投");
+    assert_eq!(due.len(), 1, "重排后的目标执行必须进入重投通道");
+
+    // 兜底：历史行即使时刻为空，只要派发过（attempt>0），仍必须被重投通道捞起。
+    let connection = rusqlite::Connection::open(store.path()).expect("打开数据库");
+    connection
+        .execute(
+            "UPDATE work_items SET retry_at_ms=NULL WHERE execution_id=?1",
+            [execution_id.as_str()],
+        )
+        .expect("模拟历史空时刻");
+    assert_eq!(
+        store
+            .due_execution_retries(40, 10)
+            .expect("空时刻兜底")
+            .len(),
+        1,
+        "曾派发过的目标执行不得因时刻为空而静默滞留"
+    );
+
+    // 领走断言放在最后：领取会把执行改成 running，重投通道就查不到它了。
     assert!(
         !store
             .claim_executions(1, "worker-next", 50, 10_000)

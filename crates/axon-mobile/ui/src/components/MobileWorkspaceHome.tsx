@@ -10,23 +10,18 @@ import {
 import type { SessionSelection } from '@axon/ui-core/conversation/useConversation';
 import type { AttachmentRef } from '@axon/ui-core/conversation/transcript';
 import { useWorkspacesFeed } from '@axon/ui-core/useWorkspacesFeed';
-import { goalSessionSelection } from '@axon/ui-core/sessionOpening';
+import { goalSessionSelection, originBarFor } from '@axon/ui-core/sessionOpening';
 import * as ipc from '@axon/ui-core/ipc';
 import { applyTheme, currentTheme } from '@axon/ui-core/theme';
 import type { CronJob, SessionItem, ThemeId, WorkspaceItem } from '@axon/ui-core/types';
 import { AutomationPage } from '@axon/ui-core/components/AutomationPage';
 import { GoalsPage, type GoalSessionTarget } from '@axon/ui-core/components/goals/GoalsPage';
 import { MemoryPage } from '@axon/ui-core/components/MemoryPage';
+import { SessionOriginBar } from '@axon/ui-core/components/conversation/SessionOriginBar';
+import { useExpiringNotice } from '@axon/ui-core/components/conversation/composerNotice';
 import { UsageStatistics } from '@axon/ui-core/components/usage/UsageStatistics';
-import { Button, IconButton } from '@axon/ui-core/components/ui/controls';
-import { Banner, Text } from '@axon/ui-core/components/ui/surfaces';
-import {
-  AlertCircleIcon,
-  ClockIcon,
-  IconPanelLeft,
-  PlusIcon,
-  SettingsIcon,
-} from '@axon/ui-core/icons';
+import { Banner, LoadingState } from '@axon/ui-core/components/ui/surfaces';
+import { AlertCircleIcon } from '@axon/ui-core/icons';
 import {
   registerBackHandler,
   registerNewIntentHandler,
@@ -36,9 +31,20 @@ import {
 import type { MobileWindowClass } from '../layout/windowClass';
 import { useViewportInsets } from '../layout/useViewportInsets';
 import { useMobileShortcuts } from '../layout/useMobileShortcuts';
-import { MobileHostSheet } from './MobileHostSheet';
 import { MobileConversationView, type MobileConversationMeta } from './MobileConversationView';
 import { MobileNavDrawer, type MobileNavSection } from './MobileNavDrawer';
+import {
+  findSessionIn,
+  MOBILE_SECTION_TITLE,
+  MobileDrawerOverlay,
+  MobileLocalNoticeBanner,
+  MobileMediumRail,
+  MobileWorkspaceOverlays,
+  selectionOf,
+  type DeepLinkTargetDto,
+  type LocalNoticePayload,
+  type SharedPayloadDto,
+} from './MobileNavigationShell';
 import { MobileOfflinePanel } from './MobileOfflinePanel';
 import { MobileSettingsView } from './MobileSettingsView';
 import { MobileTopBar } from './MobileTopBar';
@@ -52,53 +58,6 @@ export interface MobileWorkspaceHomeProps {
   onOpenConnect: () => void;
 }
 
-interface DeepLinkTargetDto {
-  sessionId: string;
-}
-
-interface SharedPayloadDto {
-  kind: string;
-  text?: string | null;
-  name?: string | null;
-  dataBase64?: string | null;
-}
-
-interface LocalNoticePayload {
-  title: string;
-  body: string;
-  sessionId: string;
-}
-
-const SECTION_TITLE: Record<Exclude<MobileNavSection, 'chat'>, string> = {
-  automation: '自动化任务',
-  goals: '目标看板',
-  memory: '长期记忆',
-  usage: '用量统计',
-  settings: '设置',
-};
-
-const selectionOf = (ws: WorkspaceItem, session: SessionItem): SessionSelection => ({
-  workspaceId: ws.id,
-  workspacePath: ws.path,
-  sessionId: session.id,
-  destination: session.destination,
-  title: session.title,
-  channel: session.channel,
-  pending: session.pending,
-  draft: session.draft,
-});
-
-const findSessionIn = (
-  workspaces: WorkspaceItem[],
-  sessionId: string,
-): { ws: WorkspaceItem; session: SessionItem } | null => {
-  for (const ws of workspaces) {
-    const found = ws.sessions.find((item) => item.id === sessionId);
-    if (found !== undefined) return { ws, session: found };
-  }
-  return null;
-};
-
 /** 移动端原生体验主工作台（统一顶栏、边缘手势抽屉、原生底部表单与系统返回栈）。 */
 export const MobileWorkspaceHome: React.FC<MobileWorkspaceHomeProps> = ({
   fact,
@@ -108,6 +67,7 @@ export const MobileWorkspaceHome: React.FC<MobileWorkspaceHomeProps> = ({
   const [section, setSection] = useState<MobileNavSection>('chat');
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [hostSheetOpen, setHostSheetOpen] = useState(false);
+  const [searchOpen, setSearchOpen] = useState(false);
   const [goalsOpen, setGoalsOpen] = useState(false);
   const [subagentsOpen, setSubagentsOpen] = useState(false);
   const [railExpanded, setRailExpanded] = useState(false);
@@ -116,7 +76,9 @@ export const MobileWorkspaceHome: React.FC<MobileWorkspaceHomeProps> = ({
   const [incomingShareText, setIncomingShareText] = useState<string | null>(null);
   const [incomingShareAttachment, setIncomingShareAttachment] = useState<AttachmentRef | null>(null);
   const [localNotice, setLocalNotice] = useState<LocalNoticePayload | null>(null);
+  const [actionNotice, setActionNotice] = useState<string | null>(null);
   const [theme, setTheme] = useState<ThemeId>(() => currentTheme());
+  useExpiringNotice(actionNotice, () => setActionNotice(null));
   const [notificationsEnabled, setNotificationsEnabled] = useState(true);
   const [switchingId, setSwitchingId] = useState<string | null>(null);
   const [configRevision, setConfigRevision] = useState(0);
@@ -136,7 +98,7 @@ export const MobileWorkspaceHome: React.FC<MobileWorkspaceHomeProps> = ({
   const { imeComposing } = useViewportInsets();
   const { workspaces, setWorkspaces, retry: retryWorkspaces } = useWorkspacesFeed({
     connected: () => isConnected,
-    refreshOn: selection?.sessionId ?? snapshot?.activeId ?? '',
+    refreshOn: `${isConnected ? '1' : '0'}:${snapshot?.activeId ?? ''}:${selection?.sessionId ?? ''}`,
     intervalMs: isConnected ? 15000 : 0,
   });
 
@@ -166,10 +128,34 @@ export const MobileWorkspaceHome: React.FC<MobileWorkspaceHomeProps> = ({
     });
   }, [drawerOpen]);
 
+  const originBar = useMemo(() => {
+    if (section !== 'chat' || selection === null) return null;
+    const base = originBarFor(
+      selection,
+      (tab) => {
+        setSelection(null);
+        setSection(tab);
+      },
+      (prev) => {
+        setSelection(prev);
+        setSection('chat');
+      },
+    );
+    if (base !== null) return base;
+    if (selection.channel === 'agent' || selection.channel === 'subagent') {
+      return { backLabel: '返回会话', title: selection.title, onBack: () => setSelection(null) };
+    }
+    return null;
+  }, [section, selection]);
+
   useEffect(() => {
     return registerBackHandler(() => {
-      if (section === 'chat' && selection?.backTo !== undefined && selection.backTo !== null) {
-        setSelection(selection.backTo);
+      if (searchOpen) {
+        setSearchOpen(false);
+        return true;
+      }
+      if (section === 'chat' && originBar !== null) {
+        originBar.onBack();
         return true;
       }
       if (section !== 'chat') {
@@ -178,7 +164,7 @@ export const MobileWorkspaceHome: React.FC<MobileWorkspaceHomeProps> = ({
       }
       return false;
     });
-  }, [section, selection]);
+  }, [searchOpen, section, originBar]);
 
   const openSessionById = useCallback(
     (sessionId: string) => {
@@ -233,7 +219,8 @@ export const MobileWorkspaceHome: React.FC<MobileWorkspaceHomeProps> = ({
     const onVisibility = (): void => {
       if (document.visibilityState === 'visible') {
         consumeDeepLink();
-        void retryWorkspaces();
+        if (!isConnected && snapshot?.activeId && !fact.busy) void retryProbe();
+        else void retryWorkspaces();
       }
     };
     document.addEventListener('visibilitychange', onVisibility);
@@ -242,7 +229,7 @@ export const MobileWorkspaceHome: React.FC<MobileWorkspaceHomeProps> = ({
       document.removeEventListener('visibilitychange', onVisibility);
       offNewIntent();
     };
-  }, [consumeDeepLink, retryWorkspaces]);
+  }, [consumeDeepLink, retryWorkspaces, isConnected, snapshot?.activeId, fact.busy]);
 
   useEffect(() => {
     let active = true;
@@ -272,19 +259,9 @@ export const MobileWorkspaceHome: React.FC<MobileWorkspaceHomeProps> = ({
         setSelection(selectionOf(matched.ws, matched.session));
         setSection('chat');
         setPendingDeepLinkSession(null);
-        return;
       }
     }
-    if (selection === null && workspaces.length > 0) {
-      for (const ws of workspaces) {
-        const firstActive = ws.sessions.find((item) => !item.archived);
-        if (firstActive !== undefined) {
-          setSelection(selectionOf(ws, firstActive));
-          break;
-        }
-      }
-    }
-  }, [workspaces, selection, pendingDeepLinkSession]);
+  }, [workspaces, pendingDeepLinkSession]);
 
   useEffect(() => {
     void ipc
@@ -340,16 +317,29 @@ export const MobileWorkspaceHome: React.FC<MobileWorkspaceHomeProps> = ({
   };
 
   const handleCreateDraft = useCallback(async () => {
-    const targetWs = activeWorkspace ?? workspaces[0];
-    if (targetWs === undefined) return;
     triggerHaptic('selection');
-    const updated = await ipc.createSessionDraft(targetWs.id);
-    setWorkspaces(updated);
-    const nextWs = updated.find((item) => item.id === targetWs.id);
-    const draft = nextWs?.sessions.find((item) => item.draft) ?? nextWs?.sessions[0];
-    if (nextWs !== undefined && draft !== undefined) {
-      setSelection(selectionOf(nextWs, draft));
-      setSection('chat');
+    setActionNotice(null);
+    try {
+      let targetWs = activeWorkspace ?? workspaces[0];
+      if (targetWs === undefined) {
+        const refreshed = await ipc.fetchWorkspaces();
+        setWorkspaces(refreshed);
+        targetWs = refreshed[0];
+      }
+      if (targetWs === undefined) {
+        setActionNotice('远端主机暂未配置工作区，请先添加或同步工作区后再新建会话');
+        return;
+      }
+      const updated = await ipc.createSessionDraft(targetWs.id);
+      setWorkspaces(updated);
+      const nextWs = updated.find((item) => item.id === targetWs.id);
+      const draft = nextWs?.sessions.find((item) => item.draft) ?? nextWs?.sessions[0];
+      if (nextWs !== undefined && draft !== undefined) {
+        setSelection(selectionOf(nextWs, draft));
+        setSection('chat');
+      }
+    } catch (caught: unknown) {
+      setActionNotice(caught instanceof Error ? caught.message : '新建会话失败');
     }
   }, [activeWorkspace, workspaces, setWorkspaces]);
 
@@ -412,6 +402,11 @@ export const MobileWorkspaceHome: React.FC<MobileWorkspaceHomeProps> = ({
     }
   };
 
+  const handleGoHome = useCallback(() => {
+    setSelection(null);
+    setSection('chat');
+  }, []);
+
   const drawerProps = {
     profiles: snapshot?.profiles ?? [],
     activeProfileId: snapshot?.activeId ?? null,
@@ -420,18 +415,37 @@ export const MobileWorkspaceHome: React.FC<MobileWorkspaceHomeProps> = ({
     onOpenConnect,
     section,
     onSelectSection: setSection,
+    onGoHome: handleGoHome,
+    onOpenSearch: () => setSearchOpen(true),
+    onClearSelection: handleGoHome,
     workspaces,
     selectedSessionId: selection?.sessionId ?? null,
     onSelectSession: (ws: WorkspaceItem, session: SessionItem) =>
       setSelection(selectionOf(ws, session)),
     onWorkspacesUpdated: setWorkspaces,
+    onRefreshWorkspaces: () => void retryWorkspaces(),
   };
+
+  const isSecondarySession =
+    originBar !== null ||
+    (selection !== null &&
+      (selection.channel === 'goal' ||
+        selection.channel === 'cron' ||
+        selection.channel === 'agent' ||
+        selection.channel === 'subagent'));
+  const autoConnecting =
+    !isConnected &&
+    snapshot !== null &&
+    snapshot.activeId !== null &&
+    snapshot.profiles.length > 0 &&
+    fact.busy &&
+    (health?.dot === 'idle' || health?.dot === 'ongoing');
 
   const connectionKey = `${snapshot?.activeId ?? ''}:${isConnected ? '1' : '0'}:${configRevision}`;
   const headerTitle =
     section === 'chat'
       ? (selection?.title ?? activeWorkspace?.name ?? '新对话')
-      : SECTION_TITLE[section];
+      : MOBILE_SECTION_TITLE[section];
   const headerDot =
     fact.busy || (section === 'chat' && chatMeta.working) ? 'ongoing' : (health?.dot ?? 'idle');
 
@@ -454,46 +468,16 @@ export const MobileWorkspaceHome: React.FC<MobileWorkspaceHomeProps> = ({
       )}
 
       {windowClass === 'medium' && (
-        <aside className="w-14 shrink-0 h-full bg-sidebar hairline-r border-border-hairline flex flex-col items-center py-2.5 gap-2">
-          <IconButton
-            label="展开导航抽屉"
-            className="min-w-[44px] min-h-[44px] mobile-pressable"
-            onClick={() => {
-              triggerHaptic('selection');
-              setDrawerOpen((open) => !open);
-            }}
-          >
-            <IconPanelLeft size={18} />
-          </IconButton>
-          <IconButton
-            label="新增远端主机"
-            className="min-w-[44px] min-h-[44px] mobile-pressable"
-            onClick={onOpenConnect}
-          >
-            <PlusIcon size={18} />
-          </IconButton>
-          <IconButton
-            label="自动化任务"
-            className="min-w-[44px] min-h-[44px] mobile-pressable"
-            onClick={() => setSection('automation')}
-          >
-            <ClockIcon size={18} />
-          </IconButton>
-          <IconButton
-            label="设置"
-            className="min-w-[44px] min-h-[44px] mobile-pressable mt-auto"
-            onClick={() => setSection('settings')}
-          >
-            <SettingsIcon size={18} />
-          </IconButton>
-        </aside>
+        <MobileMediumRail
+          onToggleDrawer={() => setDrawerOpen((open) => !open)}
+          onOpenConnect={onOpenConnect}
+          onSelectSection={setSection}
+        />
       )}
 
       <main className="flex-1 min-w-0 min-h-0 flex flex-col bg-canvas">
         <MobileTopBar
           windowClass={windowClass}
-          hasBack={section === 'chat' && selection?.backTo !== undefined && selection.backTo !== null}
-          onBack={() => setSelection(selection?.backTo as SessionSelection)}
           onToggleNav={() => {
             if (windowClass === 'expanded') setRailExpanded((open) => !open);
             else setDrawerOpen(true);
@@ -501,7 +485,11 @@ export const MobileWorkspaceHome: React.FC<MobileWorkspaceHomeProps> = ({
           title={headerTitle}
           statusDot={headerDot}
           onOpenHostSheet={() => setHostSheetOpen(true)}
-          showChatActions={section === 'chat' && isConnected}
+          showBack={section !== 'chat'}
+          onBack={() => setSection('chat')}
+          showNewChat={section === 'chat' && isConnected && !isSecondarySession}
+          showSessionBadges={section === 'chat' && isConnected}
+          showRefresh={!isConnected || (section !== 'chat' && section !== 'settings')}
           inSessionDetail={chatMeta.inSessionDetail}
           goalCount={chatMeta.goalCount}
           subagentCount={chatMeta.subagentCount}
@@ -515,44 +503,40 @@ export const MobileWorkspaceHome: React.FC<MobileWorkspaceHomeProps> = ({
           }}
         />
 
-        {(fact.error !== null || localNotice !== null) && (
+        {isConnected && section === 'chat' && originBar !== null && (
+          <SessionOriginBar
+            backLabel={originBar.backLabel}
+            title={originBar.title}
+            onBack={originBar.onBack}
+          />
+        )}
+
+        {(fact.error !== null || actionNotice !== null || localNotice !== null) && (
           <div className="px-3.5 pt-2 space-y-2 shrink-0">
             {fact.error !== null && (
               <Banner tone="danger" icon={<AlertCircleIcon size={14} />} title={fact.error} />
             )}
+            {actionNotice !== null && (
+              <Banner tone="danger" icon={<AlertCircleIcon size={14} />} title={actionNotice} />
+            )}
             {localNotice !== null && (
-              <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-lg bg-surface hairline border-border-hairline">
-                <button
-                  type="button"
-                  className="flex-1 min-w-0 text-left min-h-[44px] mobile-pressable"
-                  onClick={() => {
-                    const sid = localNotice.sessionId;
-                    setLocalNotice(null);
-                    if (sid.trim().length > 0) openSessionById(sid.trim());
-                  }}
-                >
-                  <Text size="xs" strong className="block truncate">
-                    {localNotice.title}
-                  </Text>
-                  <Text tone="secondary" size="micro" className="block truncate">
-                    {localNotice.body}
-                  </Text>
-                </button>
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  className="min-h-[44px]"
-                  onClick={() => setLocalNotice(null)}
-                >
-                  关闭
-                </Button>
-              </div>
+              <MobileLocalNoticeBanner
+                notice={localNotice}
+                onOpenSession={openSessionById}
+                onDismiss={() => setLocalNotice(null)}
+              />
             )}
           </div>
         )}
 
         {!isConnected && section !== 'settings' && snapshot !== null && health !== undefined && (
-          <MobileOfflinePanel snapshot={snapshot} busy={fact.busy} onOpenConnect={onOpenConnect} />
+          autoConnecting ? (
+            <div className="flex-1 min-h-0 flex items-center justify-center">
+              <LoadingState label="正在自动连接主机…" />
+            </div>
+          ) : (
+            <MobileOfflinePanel snapshot={snapshot} busy={fact.busy} onOpenConnect={onOpenConnect} />
+          )
         )}
 
         {(isConnected || section === 'settings') && (
@@ -608,12 +592,12 @@ export const MobileWorkspaceHome: React.FC<MobileWorkspaceHomeProps> = ({
             )}
             {isConnected && section === 'memory' && (
               <div className="mobile-board-host flex-1 min-h-0 flex flex-col">
-                <MemoryPage connected={isConnected} />
+                <MemoryPage connected={isConnected} mobile />
               </div>
             )}
             {isConnected && section === 'usage' && (
               <div className="flex-1 min-h-0 overflow-y-auto px-3.5 py-3">
-                <UsageStatistics />
+                <UsageStatistics mobile />
               </div>
             )}
             {section === 'settings' && (
@@ -633,40 +617,31 @@ export const MobileWorkspaceHome: React.FC<MobileWorkspaceHomeProps> = ({
       </main>
 
       {windowClass !== 'expanded' && (
-        <div
-          aria-hidden={!drawerOpen}
-          className={`fixed inset-0 z-40 flex ${drawerOpen ? '' : 'pointer-events-none'}`}
-        >
-          <div
-            className={`mobile-backdrop fixed inset-0 bg-scrim ${
-              drawerOpen ? 'opacity-100' : 'opacity-0'
-            }`}
-            onClick={() => setDrawerOpen(false)}
-            aria-hidden="true"
-          />
-          <aside
-            style={{
-              paddingTop: 'var(--safe-top)',
-              paddingBottom: 'var(--safe-bottom)',
-            }}
-            className={`mobile-drawer-panel relative z-10 w-[290px] max-w-[85vw] h-full bg-sidebar shadow-panel ${
-              drawerOpen ? 'translate-x-0' : '-translate-x-full'
-            }`}
-          >
-            <MobileNavDrawer {...drawerProps} onCloseDrawer={() => setDrawerOpen(false)} />
-          </aside>
-        </div>
+        <MobileDrawerOverlay
+          open={drawerOpen}
+          onClose={() => setDrawerOpen(false)}
+          drawerProps={drawerProps}
+        />
       )}
 
-      <MobileHostSheet
-        open={hostSheetOpen}
-        onClose={() => setHostSheetOpen(false)}
+      <MobileWorkspaceOverlays
+        hostSheetOpen={hostSheetOpen}
+        onCloseHostSheet={() => setHostSheetOpen(false)}
         snapshot={snapshot}
         busy={fact.busy}
         switchingId={switchingId}
         onRetryProbe={() => void retryProbe()}
         onSwitchProfile={(id) => void handleSwitchProfile(id)}
         onOpenConnect={onOpenConnect}
+        searchOpen={searchOpen}
+        onCloseSearch={() => setSearchOpen(false)}
+        workspaces={workspaces}
+        selectedSessionId={selection?.sessionId ?? null}
+        onSelectSession={(ws, session) => {
+          setSelection(selectionOf(ws, session));
+          setSection('chat');
+        }}
+        onCreateNew={() => void handleCreateDraft()}
       />
     </div>
   );
