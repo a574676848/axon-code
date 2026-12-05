@@ -82,6 +82,12 @@ test('还没有阶段事实时写中性句，不伪造供应商', () => {
     assert.ok(!state.line.includes('/'), '没有事实时不能出现任何供应商/模型名');
 });
 
+test('等过阈值还没有任何阶段事实时写出等待时长，而不是停在中性准备句', () => {
+    const turn = { activity: null, cells: [], elapsedMs: 12_400 };
+    assert.equal(workingStatusPrimary(turn, false, 8), '第 8 轮 · 已等待 12 秒，尚未收到首字节');
+    assert.equal(workingStatusPrimary({ activity: null, cells: [], elapsedMs: 3_000 }, false), '正在准备本轮…');
+});
+
 test('正文装载中写加载句，装载完成才认供应商阶段', () => {
     const generating = { activity: 'sensenova/sensenova-6.8-flash-lite 生成中', cells: [] };
     assert.equal(workingStatusPrimary(null, true, 3), '正在加载会话…');
@@ -279,4 +285,26 @@ test('一条供应商流收口后仍保留真实渠道，不退回配置路由',
     const turn = settled.turns[settled.turns.length - 1];
     assert.equal(turn.activity, 'amd/Qwen3.8-27B 生成中');
     assert.equal(workingStatusPrimary(turn), 'amd/Qwen3.8-27B 生成中');
+});
+test('服务端轮次头宣告完成后，本地运行卡按这一份事实收口', () => {
+    const opened = advance(openTurn(), 'userMessage', {
+        partId: 'user:external-interaction-1',
+        messageId: 'user-message:external-interaction-1',
+        content: '继续',
+        localFiles: [],
+    }).state;
+    const bound = conversationReducer(opened, {
+        type: 'bind',
+        turnId: 'turn-1',
+        interactionId: 'external-interaction-1',
+    });
+    const settled = conversationReducer(bound, {
+        type: 'server-turn-settled',
+        interactionId: 'external-interaction-1',
+        status: 'completed',
+        nowMs: 9_000,
+    });
+    const turn = settled.turns[settled.turns.length - 1];
+    assert.equal(turn.status, 'completed', '后台委派的终态必须由服务端事实回写，界面不再停在运行中');
+    assert.notEqual(turn.elapsedMs, null, '收口要把计时停下，读数落在这一轮上');
 });

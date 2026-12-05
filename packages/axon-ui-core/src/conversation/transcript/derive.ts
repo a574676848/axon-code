@@ -181,6 +181,14 @@ export function workingStatusPrimary(
 /** 一个阶段事实都没有时的中性句：这一段里做的是本轮准备，一个请求都还没发出。 */
 const PREPARING_PHASE = '正在准备本轮…';
 
+/**
+ * 还没有任何阶段事实时，等待超过这个时长就改写等待读数。
+ *
+ * 五秒是一次供应商请求的正常首字节区间：在此之前界面停在中性准备句上是准确的，
+ * 过了这个点还在等，就该把「已经等了多久」说出来。
+ */
+const WAIT_HINT_MS = 5_000;
+
 /** 工具行「还在跑」的判据：与时间线上那一行同源（见 `Transcript` 的 `ToolBlock`）。 */
 const TOOL_IN_FLIGHT: ReadonlySet<string> = new Set(['running', 'started', 'waiting']);
 
@@ -214,6 +222,14 @@ function turnPhase(turn: TurnState | null): string {
   const activity = turn.activity;
   if (activity !== null && activity.trim().length > 0) return activity;
   if (streaming) return '生成中';
+  /*
+   * 一个阶段事实都没有、但这一轮已经等过阈值：写等待时长，而不是让界面停在中性的
+   * 准备句上。供应商首字节超时与随后重试有时只在后台日志里发生，界面这一行是用户
+   * 唯一能看见「还在等」的地方，因此至少要如实写出已经等了多久。
+   */
+  if (turn.elapsedMs !== null && turn.elapsedMs >= WAIT_HINT_MS) {
+    return `已等待 ${Math.floor(turn.elapsedMs / 1000)} 秒，尚未收到首字节`;
+  }
   return PREPARING_PHASE;
 }
 

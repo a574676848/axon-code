@@ -21,12 +21,30 @@ export function turnHeadInteractionId(payloadJson: string): string {
   }
 }
 
+/** 轮次头帧里的终态；载荷不可解析或没有状态时返回空串。 */
+export function turnHeadStatus(payloadJson: string): string {
+  try {
+    const value = JSON.parse(payloadJson) as { status?: unknown };
+    return typeof value.status === 'string' ? value.status : '';
+  } catch {
+    return '';
+  }
+}
+
 /** 轮次头消费之后的副作用出口。 */
 export interface TurnsFrameHooks {
   /** 补读一次索引：出现本视图还不认识的轮次时调用。 */
   requestRefresh: () => void;
   /** 轮次头订阅断开：由调用方决定重试或把事实亮出来。 */
   onFailure: () => void;
+  /**
+   * 本视图已经认识的一轮，服务端宣告了终态：按服务端事实收口。
+   *
+   * 后台委派（语音 handoff 一类）的正文订阅偶尔收不到最后一道帧，此时若继续只认
+   * 正文帧，运行卡会永远停在「正在准备本轮…」。轮次头是同一份服务端事实的独立通道，
+   * 因此它到达终态时界面必须跟着收口。
+   */
+  onSettled?: (interactionId: string, status: string) => void;
 }
 
 /**
@@ -58,7 +76,12 @@ export function handleTurnsFrame(
     (event.eventType === 'interaction.created' || event.eventType === 'interaction.settled')
   ) {
     const interactionId = turnHeadInteractionId(event.payloadJson);
-    if (interactionId.length > 0 && knownTurnIds.includes(interactionId)) return true;
+    if (interactionId.length > 0 && knownTurnIds.includes(interactionId)) {
+      if (event.eventType === 'interaction.settled') {
+        hooks.onSettled?.(interactionId, turnHeadStatus(event.payloadJson));
+      }
+      return true;
+    }
     hooks.requestRefresh();
   }
   return true;

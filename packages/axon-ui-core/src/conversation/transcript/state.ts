@@ -578,6 +578,10 @@ export type ConversationAction =
    */
   | { type: 'settle-silent-turn'; interactionId: string; verdict: string; nowMs: number }
   /**
+   * 服务端轮次头宣告终态：界面按这一份事实收口，不依赖正文通道的最后一道帧。
+   */
+  | { type: 'server-turn-settled'; interactionId: string; status: string; nowMs: number }
+  /**
    * 用服务端权威记录对账本地待答状态。
    *
    * `authoritative` 为真表示这一批就是服务端当前的全部问答记录：本地还在等回答、

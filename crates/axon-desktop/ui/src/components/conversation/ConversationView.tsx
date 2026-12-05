@@ -14,7 +14,6 @@ import { useRuntimeFactsReport } from '@axon/ui-core/components/conversation/use
 import { goalSessionSelection } from '@axon/ui-core/sessionOpening';
 import { ConversationStream } from '@axon/ui-core/components/conversation/ConversationStream';
 import { ConversationCover } from '@axon/ui-core/components/conversation/ConversationCover';
-import { ConversationFailureCards } from '@axon/ui-core/components/conversation/ConversationFailureCards';
 import { InputDock } from '@axon/ui-core/components/conversation/InputDock';
 import { PlanDock } from '@axon/ui-core/components/conversation/PlanDock';
 import { SidebarRight } from '../../sidebarRight/SidebarRight';
@@ -482,8 +481,6 @@ export const ConversationView: React.FC<ConversationViewProps> = ({
             }
           />
           {originBar !== null && <SessionOriginBar {...originBar} />}
-
-          <ConversationFailureCards conversation={conversation} sessionKey={sessionKey} evidence={evidence} />
 
           <div className="flex-1 min-h-0 flex flex-col relative">
                         <>

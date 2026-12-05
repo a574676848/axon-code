@@ -23,7 +23,6 @@ import * as ipc from '@axon/ui-core/ipc';
 import type { CronJob, WorkspaceItem } from '@axon/ui-core/types';
 import { ConversationActionsProvider, UnfoldingProvider } from '@axon/ui-core/components/conversation/actions';
 import { ConversationCover } from '@axon/ui-core/components/conversation/ConversationCover';
-import { ConversationFailureCards } from '@axon/ui-core/components/conversation/ConversationFailureCards';
 import { ConversationStream } from '@axon/ui-core/components/conversation/ConversationStream';
 import { InputDock } from '@axon/ui-core/components/conversation/InputDock';
 import { PlanDock } from '@axon/ui-core/components/conversation/PlanDock';
@@ -459,8 +458,6 @@ export const MobileConversationView: React.FC<MobileConversationViewProps> = ({
         />
 
         <MobileMetricsBar metrics={headerMetrics} />
-
-        <ConversationFailureCards conversation={conversation} sessionKey={sessionKey} evidence={evidence} />
 
         {uploadNotice !== null && (
           <div className="px-3 pt-2 shrink-0">

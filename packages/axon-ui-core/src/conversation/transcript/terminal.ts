@@ -324,3 +324,36 @@ export function withGenerationMetrics(
     ),
   };
 }
+/** 服务端轮次头给出的终态到本地轮次状态。 */
+function settledStatusOf(status: string): TurnState['status'] {
+  switch (status) {
+    case 'completed':
+      return 'completed';
+    case 'failed':
+      return 'failed';
+    default:
+      return 'interrupted';
+  }
+}
+
+/**
+ * 服务端轮次头宣告终态：按这一份事实收口本地轮次。
+ *
+ * 后台委派（语音 handoff 一类）的正文订阅偶尔收不到最后一道帧，只认正文帧时运行卡
+ * 会永远停在「正在准备本轮…」。轮次头与正文是同一份服务端事实的两条通道，因此它
+ * 宣告终态时按同一套幂等规则收口：只对还没收口的轮次生效，已收口的读数一个字不改。
+ */
+export function applyServerTurnSettled(
+  state: ConversationState,
+  interactionId: string,
+  status: string,
+  nowMs: number,
+): ConversationState {
+  const position = targetTurnIndex(state, interactionId);
+  if (position < 0) return state;
+  return withTurn(state, position, (turn) => {
+    if (!isOpenTurn(turn)) return turn;
+    const elapsed = turn.elapsedMs ?? durationFromEvents(turn, nowMs);
+    return appendTurnSummary(settleTurn(turn, settledStatusOf(status), elapsed), elapsed);
+  });
+}

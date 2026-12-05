@@ -41,12 +41,13 @@ const headFrame = (eventType, interactionId) => ({
 });
 
 const hooks = () => {
-    const calls = { refresh: 0, failure: 0 };
+    const calls = { refresh: 0, failure: 0, settled: [] };
     return {
         calls,
         hooks: {
             requestRefresh: () => { calls.refresh += 1; },
             onFailure: () => { calls.failure += 1; },
+            onSettled: (interactionId, status) => { calls.settled.push([interactionId, status]); },
         },
     };
 };
@@ -56,6 +57,14 @@ test('已认识的轮次不再整页重读索引', () => {
     assert.equal(handleTurnsFrame(headFrame('interaction.created', 'turn-1'), ['turn-1'], spy.hooks), true);
     assert.equal(handleTurnsFrame(headFrame('interaction.settled', 'turn-1'), ['turn-1'], spy.hooks), true);
     assert.equal(spy.calls.refresh, 0, '自己的轮次正文与收口都由正文订阅推进');
+});
+
+test('已认识轮次的终态由服务端事实回写，不另读索引', () => {
+    const spy = hooks();
+    const settled = { ...headFrame('interaction.settled', 'turn-1'), payloadJson: JSON.stringify({ interactionId: 'turn-1', status: 'completed' }) };
+    assert.equal(handleTurnsFrame(settled, ['turn-1'], spy.hooks), true);
+    assert.deepEqual(spy.calls.settled, [['turn-1', 'completed']]);
+    assert.equal(spy.calls.refresh, 0);
 });
 
 test('外部新轮才触发一次索引重读', () => {

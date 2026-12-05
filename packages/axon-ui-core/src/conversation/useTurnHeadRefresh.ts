@@ -101,8 +101,16 @@ export function useTurnHeadRefresh(options: TurnHeadRefreshOptions): TurnHeadRef
       handleTurnsFrame(event, knownRef.current(), {
         requestRefresh,
         onFailure: scheduleRetry,
+        onSettled: (interactionId, status) => {
+          dispatch({
+            type: 'server-turn-settled',
+            interactionId,
+            status,
+            nowMs: Date.now(),
+          });
+        },
       }),
-    [requestRefresh, scheduleRetry],
+    [dispatch, requestRefresh, scheduleRetry],
   );
 
   const reset = useCallback(() => {
