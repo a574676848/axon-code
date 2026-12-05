@@ -136,6 +136,7 @@ const UserBubble: React.FC<{
       )}
       {text.trim().length > 0 && (
         <div
+          data-copyable=""
           className="max-w-[75%] px-4 py-2.5 bg-bubble hairline border-border-hairline shadow-card text-content text-text-primary whitespace-pre-wrap break-words"
           style={{ borderRadius: BUBBLE_RADIUS }}
         >

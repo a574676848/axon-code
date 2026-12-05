@@ -111,6 +111,18 @@ export interface KeyView {
   /** 从未用于鉴权时为 null。 */
   lastUsedAtMs: number | null;
   fingerprint: string;
+  /** 配对签发时客户端上报的设备信息；CLI 签发时为 null。 */
+  client?: KeyClientView | null;
+}
+
+/** 配对签发时客户端上报的设备信息；字段都可能缺省。 */
+export interface KeyClientView {
+  /** 平台标识（android / ios / 桌面平台）。 */
+  platform?: string | null;
+  /** 系统版本号。 */
+  osVersion?: string | null;
+  /** App 版本号。 */
+  appVersion?: string | null;
 }
 
 /**

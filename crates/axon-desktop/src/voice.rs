@@ -64,10 +64,14 @@ pub async fn voice_start(
 /// 请求不是二进制、帧为空或当前没有语音会话。
 #[tauri::command]
 pub async fn voice_audio(request: tauri::ipc::Request<'_>) -> Result<(), String> {
-    let tauri::ipc::InvokeBody::Raw(bytes) = request.body() else {
-        return Err("语音上行只接受二进制帧".to_owned());
-    };
-    voice::voice_audio(bytes)
+    match request.body() {
+        tauri::ipc::InvokeBody::Raw(bytes) => voice::voice_audio(bytes),
+        // 自定义协议不可用时 Tauri 会回落到 postMessage IPC，二进制同样被 JSON 化。
+        tauri::ipc::InvokeBody::Json(value) => {
+            let bytes = voice::voice_audio_bytes_from_json(value)?;
+            voice::voice_audio(&bytes)
+        }
+    }
 }
 
 /// 结束当前句：会话保持，服务端回 `final` 后前端把定稿写入正文。

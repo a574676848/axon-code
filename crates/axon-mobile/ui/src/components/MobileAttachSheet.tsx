@@ -1,6 +1,7 @@
 import React from 'react';
 import { Text } from '@axon/ui-core/components/ui/surfaces';
-import { MicrophoneIcon, PlusIcon } from '@axon/ui-core/icons';
+import { CameraIcon, FileIcon, ImageIcon } from '@axon/ui-core/icons';
+import { PhoneHandsetIcon } from './MobileIncomingCall';
 import { triggerHaptic } from '../layout/nativeBridge';
 import { MobileBottomSheet } from './MobileBottomSheet';
 
@@ -55,7 +56,10 @@ export const MobileAttachSheet: React.FC<MobileAttachSheetProps> = ({
             }}
           >
             <span className="flex h-9 w-9 items-center justify-center rounded-full bg-surface hairline border-border-hairline text-text-primary">
-              {item.key === 'call' ? <MicrophoneIcon size={16} /> : <PlusIcon size={16} />}
+              {item.key === 'camera' && <CameraIcon size={16} />}
+              {item.key === 'album' && <ImageIcon size={16} />}
+              {item.key === 'file' && <FileIcon size={16} />}
+              {item.key === 'call' && <PhoneHandsetIcon size={16} />}
             </span>
             <span>{item.label}</span>
           </button>

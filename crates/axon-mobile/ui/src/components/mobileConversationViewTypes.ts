@@ -1,0 +1,63 @@
+import type { SessionSelection } from '@axon/ui-core/conversation/useConversation';
+import type { SessionRuntimeFacts } from '@axon/ui-core/conversation/runtimeFacts';
+import type { AttachmentRef } from '@axon/ui-core/conversation/transcript';
+import type { WorkspaceItem } from '@axon/ui-core/types';
+
+/*
+ * 移动端会话视图的对外契约：属性与「向原生顶栏回传的元数据」。
+ *
+ * 单独成篇的理由与视图本身无关：这两个类型是宿主（移动壳、首屏）与视图之间的
+ * 唯一接口，抽出来后视图只剩下布局与提交链路，改动接口时也不必翻过整段 JSX。
+ */
+
+export interface MobileConversationMeta {
+  /** 当前展示模型名。 */
+  modelLabel: string;
+  /** 本会话是否正在生成或运行中。 */
+  working: boolean;
+  /** 是否已进入具体会话详情（首屏或空白草稿为 false）。 */
+  inSessionDetail: boolean;
+  /** 本会话产生的目标数量。 */
+  goalCount: number;
+  /** 已派生的子代理数量。 */
+  subagentCount: number;
+}
+
+export interface MobileConversationViewProps {
+  /** 当前选中的会话；为空时进入首屏提问引导。 */
+  selection: SessionSelection | null;
+  /** 当前所属工作区。 */
+  workspace: WorkspaceItem | null;
+  /** 主机连接标识，连接切换或重连时刷新远端配置。 */
+  connectionKey: string;
+  /** 配置变更序号，变化时重读模型目录。 */
+  configRevision: number;
+  /** 切换会话回调。 */
+  onSelectSession: (selection: SessionSelection) => void;
+  /** 上报当前会话运行态事实。 */
+  onRuntimeFacts?: (facts: SessionRuntimeFacts) => void;
+  /** 把「开始语音」暴露给宿主：首屏顶栏的电话按钮用它触发同一条链路。 */
+  voiceStartHook?: (start: () => void) => void;
+  /** 宿主请求收线（挂断电话）：令牌交给输入坞，与 Esc 走同一条 closeToIdle。 */
+  voiceStopHook?: (stop: () => void) => void;
+  /** 输入坞里的「打电话」：宿主负责把界面切到通话页，语音链路仍由输入坞启动。 */
+  onStartCall?: () => void;
+  /** 顶部应用栏控制的目标表单开关。 */
+  goalsOpen: boolean;
+  /** 关闭目标表单回调。 */
+  onCloseGoals: () => void;
+  /** 顶部应用栏控制的子代理表单开关。 */
+  subagentsOpen: boolean;
+  /** 关闭子代理表单回调。 */
+  onCloseSubagents: () => void;
+  /** 向单一原生顶栏回传模型与运行态元数据。 */
+  onMetaChange?: (meta: MobileConversationMeta) => void;
+  /** 来自系统 Share Sheet 的待确认文本。 */
+  incomingShareText?: string | null;
+  /** 来自系统 Share Sheet 的已暂存图片附件。 */
+  incomingShareAttachment?: AttachmentRef | null;
+  /** 消费系统分享文本回调。 */
+  onClearIncomingShareText?: () => void;
+  /** 消费系统分享图片回调。 */
+  onClearIncomingShareAttachment?: () => void;
+}

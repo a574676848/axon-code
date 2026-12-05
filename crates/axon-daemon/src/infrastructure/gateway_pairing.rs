@@ -17,6 +17,8 @@ use std::sync::{Arc, RwLock};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
+use super::gateway_keys::KeyClientInfo;
+
 use super::gateway_keys::gateway_keys_primitives::{
     base64_decode, base64_encode, base64_encode_url, enforce_private_permissions, now_ms,
     pbkdf2_hmac_sha256, write_private_file,
@@ -191,9 +193,10 @@ impl GatewayPairingStore {
         pair_token: &str,
         key_store: &GatewayKeyStore,
         device_name: Option<&str>,
+        client: Option<&KeyClientInfo>,
         peer: Option<&str>,
     ) -> Result<IssuedKey, GatewayPairingError> {
-        self.redeem_at(pair_token, key_store, device_name, peer, now_ms())
+        self.redeem_at(pair_token, key_store, device_name, client, peer, now_ms())
     }
 
     /// 按显式当前时间执行一次性配对核销，供精确边界测试与生产入口共用。
@@ -202,6 +205,7 @@ impl GatewayPairingStore {
         pair_token: &str,
         key_store: &GatewayKeyStore,
         device_name: Option<&str>,
+        client: Option<&KeyClientInfo>,
         peer: Option<&str>,
         now: u64,
     ) -> Result<IssuedKey, GatewayPairingError> {
@@ -252,7 +256,7 @@ impl GatewayPairingStore {
         write_pairing_file(&self.path, &guard)?;
 
         let origin = KeyOrigin::http(&format!("pairing:{id}"), peer);
-        let issued = key_store.create_as(&key_label, &origin)?;
+        let issued = key_store.create_as_with_client(&key_label, &origin, client)?;
         if let Some(slot) = guard.iter_mut().find(|slot| slot.id == id) {
             slot.issued_key_id = Some(issued.id.clone());
             let _ = write_pairing_file(&self.path, &guard);
@@ -262,12 +266,12 @@ impl GatewayPairingStore {
 }
 
 fn resolve_issued_key_label(preset_label: &str, device_name: Option<&str>) -> String {
-    let device = device_name.map(str::trim).filter(|value| !value.is_empty());
-    match device {
-        Some(name) if name.starts_with("axon-app-") => name.to_owned(),
-        Some(name) => format!("axon-app-{name}"),
-        None => preset_label.to_owned(),
-    }
+    // 客户端上报的设备名就是最终标签：不再加 `axon-app-` 之类的前缀，
+    // 否则同一台设备会在密钥列表里出现两套名字。
+    device_name
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map_or_else(|| preset_label.to_owned(), str::to_owned)
 }
 
 fn prune_records(records: &mut Vec<PairingRecord>, now: u64) {

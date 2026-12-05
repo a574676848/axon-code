@@ -15,6 +15,7 @@ use super::{
     BlockingClass, GatewayHttpState, MAX_HEADER_BYTES, SATURATION_WAIT, SLOW_REQUEST_MS,
     WsSessionGuard,
 };
+use crate::infrastructure::gateway_auth::KeyClientInfo;
 use crate::infrastructure::gateway_kernel::GatewayKernelError;
 use crate::infrastructure::gateway_websocket::{
     GatewayWsSocket, MAX_WS_FRAME_BYTES, MAX_WS_MESSAGE_BYTES, serve_ws_session,
@@ -159,6 +160,12 @@ struct PairRedeemBody {
     pair_token: Option<String>,
     #[serde(default)]
     device_name: Option<String>,
+    #[serde(default)]
+    platform: Option<String>,
+    #[serde(default)]
+    os_version: Option<String>,
+    #[serde(default)]
+    app_version: Option<String>,
 }
 
 fn unix_now_ms() -> u64 {
@@ -243,10 +250,17 @@ async fn pair_redeem(State(state): State<Arc<GatewayHttpState>>, request: Reques
         else {
             return json_error(401, "pairing_token_invalid");
         };
+        let client_info = KeyClientInfo {
+            platform: parsed.platform,
+            os_version: parsed.os_version,
+            app_version: parsed.app_version,
+        };
+        let client_info = (!client_info.is_empty()).then_some(&client_info);
         match pairing_store.redeem(
             &token,
             &key_store,
             parsed.device_name.as_deref(),
+            client_info,
             peer.as_deref(),
         ) {
             Ok(issued) => json_ok(&serde_json::json!({

@@ -74,7 +74,7 @@ export const AssistantBlock: React.FC<{
   };
 
   return (
-    <div className="group w-full">
+    <div data-copyable="" className="group w-full">
       {/* 流式期间的“还在生成”提示由 Markdown 内部新增块的块级淡入承担，正文不再画光标。 */}
       <Markdown source={text} streaming={streaming} />
       {footer && !streaming && text.trim().length > 0 && (

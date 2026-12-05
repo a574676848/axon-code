@@ -144,6 +144,8 @@ export const RecentRequests: React.FC<{
   onFilterChange: (filter: UsageEventFilter) => void;
   /** 模型候选来自同一份分布数据，避免再取一次全量模型清单。 */
   modelOptions: string[];
+  /** 窄屏改用卡片列表：12 列固定宽表格在手机上只能横向溢出。 */
+  mobile?: boolean;
 }> = ({
   events,
   totalCount,
@@ -158,6 +160,7 @@ export const RecentRequests: React.FC<{
   filter,
   onFilterChange,
   modelOptions,
+  mobile = false,
 }) => {
   const rows = events ?? [];
   const none = rows.length === 0;
@@ -170,12 +173,13 @@ export const RecentRequests: React.FC<{
       <PanelHeader
         title="请求事件日志"
           description="按时间倒序"
+        className={mobile ? 'panel-header-stacked' : ''}
         action={
           <>
             <Select
               label="按模型过滤"
               value={filter.model ?? ''}
-              className="w-[168px]"
+              className={mobile ? 'w-full' : 'w-[168px]'}
               options={[
                 { value: '', label: '全部模型' },
                 ...modelOptions.map((model) => ({ value: model, label: model })),
@@ -187,7 +191,7 @@ export const RecentRequests: React.FC<{
             <Select
               label="按来源过滤"
               value={filter.source ?? ''}
-              className="w-[120px]"
+              className={mobile ? 'w-full' : 'w-[120px]'}
               options={[
                 { value: '', label: '全部来源' },
                 { value: 'primary', label: '主会话' },
@@ -202,7 +206,7 @@ export const RecentRequests: React.FC<{
             <Select
               label="按结果过滤"
               value={filter.status ?? ''}
-              className="w-[120px]"
+              className={mobile ? 'w-full' : 'w-[120px]'}
               options={[
                 { value: '', label: '全部结果' },
                 { value: 'completed', label: '成功' },
@@ -233,6 +237,46 @@ export const RecentRequests: React.FC<{
             title="没有匹配的请求事件"
             description="换一个过滤条件，或等下一批请求写入后再看"
           />
+        ) : mobile ? (
+          <div className="space-y-2">
+            {rows.map((event, index) => (
+              <div
+                key={eventRowKey(event, index)}
+                className="rounded-md bg-surface-sunken/60 hairline border-border-hairline p-2.5 space-y-1.5"
+              >
+                <div className="flex items-center gap-2 min-w-0">
+                  <StateDot state={EVENT_DOT[statusTone(event.status)]} />
+                  <Text size="row" truncate className="min-w-0 flex-1">
+                    {event.model}
+                  </Text>
+                  <Text tone="tertiary" size="2xs" className="shrink-0 tabular-nums">
+                    {formatDateTime(event.recordedAtMs)}
+                  </Text>
+                </div>
+                <div className="grid grid-cols-3 gap-x-2 gap-y-1">
+                  {(
+                    [
+                      ['输入', formatTokens(event.inputTokens)],
+                      ['输出', formatTokens(event.outputTokens)],
+                      ['推理', formatTokens(event.reasoningTokens)],
+                      ['缓存', formatPercent(event.cacheHitRateBasisPoints, 0)],
+                      ['耗时', formatLatency(event.totalDurationMs)],
+                      ['成本', costLabel(event.costMicros ?? 0, 1)],
+                    ] as const
+                  ).map(([label, value]) => (
+                    <div key={label} className="min-w-0">
+                      <Text tone="tertiary" size="2xs" className="block">
+                        {label}
+                      </Text>
+                      <Text size="row" mono>
+                        {value}
+                      </Text>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            ))}
+          </div>
         ) : (
           <div className="overflow-x-auto">
             <table className="w-full border-collapse">

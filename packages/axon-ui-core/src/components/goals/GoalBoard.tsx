@@ -39,6 +39,7 @@ export const GoalBoard: React.FC<GoalBoardProps> = ({
           <section
             key={column.id}
             aria-label={`${column.label}，${column.total} 个目标`}
+            data-goal-column=""
             className="h-full min-h-[360px] rounded-md bg-surface-sunken/80 hairline border-border-hairline p-3.5 flex flex-col gap-3 min-w-0 overflow-y-auto scroll-visible"
           >
             <header className="shrink-0 flex items-center gap-2 px-0.5">

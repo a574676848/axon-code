@@ -12,6 +12,7 @@ test('已知渠道给出界面标签', () => {
     assert.equal(turnChannelLabel('cli'), 'CLI');
     assert.equal(turnChannelLabel('desktop'), '桌面');
     assert.equal(turnChannelLabel('app'), '移动端');
+    assert.equal(turnChannelLabel('voice'), '语音');
     assert.equal(turnChannelLabel('tui'), 'TUI');
     assert.equal(turnChannelLabel('cron'), '定时');
     assert.equal(turnChannelLabel('webhook'), 'Webhook');

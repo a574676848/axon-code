@@ -17,6 +17,7 @@ import { ComposerTextArea } from './ComposerTextArea';
 import { ComposerVoiceBar, ComposerVoiceLayer } from './ComposerVoiceLayer';
 import { VoiceHoldProgress } from './VoiceHoldProgress';
 import { useComposerVoice } from './useComposerVoice';
+import { useVoiceDockBridge } from './useVoiceDockBridge';
 import { useHoldToTalk } from './useHoldToTalk';
 import { VoiceHoldToTalkLayer } from './VoiceHoldToTalkLayer';
 import { useExpiringNotice } from './composerNotice';
@@ -56,6 +57,7 @@ export const InputDock: React.FC<InputDockProps> = ({
   replyDestination = '',
   sessionId = '',
   voiceTarget,
+  voiceCaptionSink,
   enabled,
   busy,
   compact = false,
@@ -85,6 +87,7 @@ export const InputDock: React.FC<InputDockProps> = ({
   mobile = false,
   onPickAttachment: onPickAttachmentProp,
   voiceStartToken = 0,
+  voiceStopToken = 0,
 }) => {
   /*
    * 问答占座卡：何时占位、草稿存在哪、外部入口怎么叫回来，与输入和提交无关，
@@ -171,6 +174,7 @@ export const InputDock: React.FC<InputDockProps> = ({
     model,
     reasoningEffort,
   });
+
   /*
    * 听写控制器：手机端「按住说话」用它。`mode: 'dictation'` 下网关只做识别不提交，
    * 定稿由控制器自己并进草稿，因此用户拿到的是可编辑、可撤回的文字，而不是已发送消息。
@@ -190,6 +194,7 @@ export const InputDock: React.FC<InputDockProps> = ({
     maxRecordingMs: DOCK.DICTATION_LIMIT_MS,
     autoStartOnConfirm: false,
   });
+  useVoiceDockBridge({ partial: voice.partial, cancel: voice.cancel, captionSink: voiceCaptionSink, stopToken: voiceStopToken });
   /* 按下即开录、松手转写、上滑放弃；连续对话在跑时不让按住说话抢通道。 */
   const hold = useHoldToTalk({
     enabled: dictation.available && voice.phase === 'idle',
@@ -239,6 +244,7 @@ export const InputDock: React.FC<InputDockProps> = ({
     voiceStartTokenRef.current = voiceStartToken;
     voice.toggle();
   }, [voiceStartToken, voice]);
+
 
   const hasText = text.trim().length > 0;
   /** 有内容待发：运行中也照样成立；那时这条消息进入排队，由后端在安全边界插入。 */
@@ -585,7 +591,7 @@ export const InputDock: React.FC<InputDockProps> = ({
                   }}
                   onKeyDown={onKeyDown}
                   onContextMenu={
-                    mobile ? () => {} : (event) => menu.open(event, editing.buildMenu())
+                    mobile ? undefined : (event) => menu.open(event, editing.buildMenu())
                   }
                   ariaExpanded={openCandidates !== null}
                   ariaControls={openCandidates?.listId}

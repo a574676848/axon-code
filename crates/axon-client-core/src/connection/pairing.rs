@@ -273,6 +273,29 @@ fn redeem_and_probe_direct(
     })
 }
 
+/// 把客户端身份与应用信息写进配对请求体。
+///
+/// 设备名优先取调用方显式值（界面可覆盖），否则回落到宿主注入的真实机型；
+/// 平台固定取宿主操作系统标识，供密钥列表展示来源。
+fn attach_client_fields(body: &mut serde_json::Value, device_name: Option<&str>) {
+    let identity = crate::identity::client_identity();
+    let device = device_name
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned)
+        .or(identity.device_model);
+    if let Some(device) = device {
+        body["deviceName"] = serde_json::Value::String(device);
+    }
+    body["platform"] = serde_json::Value::String(std::env::consts::OS.to_owned());
+    if let Some(version) = identity.os_version {
+        body["osVersion"] = serde_json::Value::String(version);
+    }
+    if let Some(version) = identity.app_version {
+        body["appVersion"] = serde_json::Value::String(version);
+    }
+}
+
 fn redeem_via_tunnel(
     tunnel: &TunnelPairingInfo,
     pair_token: &str,
@@ -283,9 +306,7 @@ fn redeem_via_tunnel(
 ) -> Result<RedeemedPairing, String> {
     let validated = validate_tunnel_pairing_info(tunnel.clone())?;
     let mut body = serde_json::json!({ "pairToken": pair_token });
-    if let Some(device) = device_name.map(str::trim).filter(|value| !value.is_empty()) {
-        body["deviceName"] = serde_json::Value::String(device.to_owned());
-    }
+    attach_client_fields(&mut body, device_name);
     let body_json = body.to_string();
     let client = TunnelTransport::new(TunnelClientConfig {
         host_public_key: validated.host_public_key.clone(),
@@ -348,9 +369,7 @@ fn redeem_across_candidates(
     deadline: Deadline,
 ) -> Result<(CloudAddress, PendingCredential), DirectRedeemError> {
     let mut body = serde_json::json!({ "pairToken": pair_token });
-    if let Some(device) = device_name.map(str::trim).filter(|value| !value.is_empty()) {
-        body["deviceName"] = serde_json::Value::String(device.to_owned());
-    }
+    attach_client_fields(&mut body, device_name);
     let body_bytes = serde_json::to_vec(&body)
         .map_err(|error| DirectRedeemError::Terminal(format!("构造配对请求失败：{error}")))?;
 

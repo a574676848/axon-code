@@ -358,7 +358,16 @@ impl Runtime {
         };
         match source {
             CredentialSource::LocalEnvFile => None,
-            CredentialSource::Keychain { key_id } => secret_store::load(&key_id).ok().flatten(),
+            // 读凭据库失败时不能静默吞掉：那样上层只会看到「没带 token」的 401，
+            // 分不清是凭据库没就绪、条目被清掉还是解密失败。这里留一条不含明文的
+            // 告警，真机上经 logcat 就能定位。
+            CredentialSource::Keychain { key_id } => match secret_store::load(&key_id) {
+                Ok(value) => value,
+                Err(reason) => {
+                    eprintln!("WARNING: 读取系统凭据库失败（{key_id}）：{reason}");
+                    None
+                }
+            },
             CredentialSource::SessionOnly => session,
         }
     }

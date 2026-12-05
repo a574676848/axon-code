@@ -22,8 +22,11 @@
 #[path = "gateway_keys_primitives.rs"]
 pub(super) mod gateway_keys_primitives;
 
+#[path = "gateway_keys_audit.rs"]
+mod gateway_keys_audit;
+
 use std::fs::{self, File};
-use std::io::{Read, Write};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, RwLock, RwLockReadGuard, RwLockWriteGuard};
@@ -31,7 +34,7 @@ use std::time::UNIX_EPOCH;
 
 use gateway_keys_primitives::{
     base64_decode, base64_encode, base64_encode_url, enforce_private_permissions, fingerprint,
-    now_ms, open_append_private, pbkdf2_hmac_sha256, write_private_file,
+    now_ms, pbkdf2_hmac_sha256, write_private_file,
 };
 use serde::{Deserialize, Serialize};
 
@@ -156,6 +159,8 @@ pub struct KeySummary {
     pub last_used_at_ms: Option<u64>,
     /// 指纹前 6 位十六进制字符。
     pub fingerprint: String,
+    /// 客户端信息；CLI 签发或客户端未上报时为 `None`。
+    pub client: Option<KeyClientInfo>,
 }
 
 /// 校验命中的 Key 身份；不含明文与摘要。
@@ -165,6 +170,29 @@ pub struct KeyIdentity {
     pub id: String,
     /// Key 标签。
     pub label: String,
+}
+
+/// 客户端信息：配对签发时由客户端上报，用于在密钥列表里识别来源设备。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KeyClientInfo {
+    /// 平台标识（`android` / `ios` / 桌面平台）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub platform: Option<String>,
+    /// 系统版本号。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub os_version: Option<String>,
+    /// App 版本号。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app_version: Option<String>,
+}
+
+impl KeyClientInfo {
+    /// 三个字段都没有时视为「客户端未上报」。
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.platform.is_none() && self.os_version.is_none() && self.app_version.is_none()
+    }
 }
 
 /// 一条 Key 记录；字段名按 `camelCase` 落盘。
@@ -191,6 +219,9 @@ struct KeyRecord {
     /// 吊销时间（毫秒）；吊销后不再参与鉴权。
     #[serde(default)]
     revoked_at_ms: Option<u64>,
+    /// 客户端信息（配对签发时记录）。
+    #[serde(default)]
+    client: Option<KeyClientInfo>,
 }
 
 /// 存储文件。
@@ -371,6 +402,20 @@ impl GatewayKeyStore {
     ///
     /// 顺序固定为「先审计、后改状态」：审计写不进去就不签发，避免出现「已生效但无审计」。
     pub fn create_as(&self, label: &str, origin: &KeyOrigin) -> Result<IssuedKey, GatewayKeyError> {
+        self.create_as_with_client(label, origin, None)
+    }
+
+    /// 同 [`Self::create_as`]，额外记录客户端信息。
+    ///
+    /// # Errors
+    ///
+    /// 与 `create_as` 相同。
+    pub fn create_as_with_client(
+        &self,
+        label: &str,
+        origin: &KeyOrigin,
+        client: Option<&KeyClientInfo>,
+    ) -> Result<IssuedKey, GatewayKeyError> {
         let label = label.trim();
         if label.is_empty() {
             return Err(GatewayKeyError::EmptyLabel);
@@ -398,6 +443,7 @@ impl GatewayKeyStore {
             created_at_ms: now_ms(),
             last_used_at_ms: None,
             revoked_at_ms: None,
+            client: client.cloned(),
         };
         self.append_audit("create", &id, label, origin)?;
         let mut store = self.write_store();
@@ -459,6 +505,7 @@ impl GatewayKeyStore {
                 created_at_ms: record.created_at_ms,
                 last_used_at_ms: record.last_used_at_ms,
                 fingerprint: fingerprint(&record.id, &record.hash),
+                client: record.client.clone(),
             })
             .collect()
     }
@@ -602,42 +649,6 @@ impl GatewayKeyStore {
             return Err(GatewayKeyError::Malformed);
         }
         Ok(KeyStore { records: file.keys })
-    }
-
-    /// 追加一行审计；不写明文也不写摘要。
-    fn append_audit(
-        &self,
-        action: &str,
-        id: &str,
-        label: &str,
-        origin: &KeyOrigin,
-    ) -> Result<(), GatewayKeyError> {
-        if let Some(parent) = self.audit_path.parent() {
-            fs::create_dir_all(parent).map_err(|error| {
-                GatewayKeyError::Audit(format!("{}：{error}", parent.display()))
-            })?;
-        }
-        let line = serde_json::json!({
-            "time": chrono::Utc::now().to_rfc3339(),
-            "timeMs": now_ms(),
-            "action": action,
-            "id": id,
-            "label": label,
-            "source": origin.source,
-            "actor": origin.actor,
-            // 对端地址尽力而为：拿不到就是 null，不猜、不填占位。
-            "peer": origin.peer,
-        });
-        let mut text = serde_json::to_string(&line)
-            .map_err(|_error| GatewayKeyError::Audit("序列化失败".to_owned()))?;
-        text.push('\n');
-        let mut file = open_append_private(&self.audit_path).map_err(|error| {
-            GatewayKeyError::Audit(format!("{}：{error}", self.audit_path.display()))
-        })?;
-        file.write_all(text.as_bytes()).map_err(|error| {
-            GatewayKeyError::Audit(format!("{}：{error}", self.audit_path.display()))
-        })?;
-        Ok(())
     }
 
     fn read_store(&self) -> RwLockReadGuard<'_, KeyStore> {

@@ -12,6 +12,7 @@ import {
 } from '@axon/ui-core/icons';
 import type { MobileWindowClass } from '../layout/windowClass';
 import { triggerHaptic } from '../layout/nativeBridge';
+import { PhoneHandsetIcon } from './MobileIncomingCall';
 
 export interface MobileTopBarProps {
   windowClass: MobileWindowClass;
@@ -28,6 +29,8 @@ export interface MobileTopBarProps {
   /** 二级页面（设置、用量、记忆等）：左侧换成返回，标题点击也返回，不再弹主机面板。 */
   showBack?: boolean;
   onBack?: () => void;
+  /** 首屏打电话：从顶栏直接发起语音通话，与输入坞里的「打电话」同一动作。 */
+  onStartCall?: () => void;
   inSessionDetail: boolean;
   goalCount: number;
   subagentCount: number;
@@ -50,6 +53,7 @@ export const MobileTopBar: React.FC<MobileTopBarProps> = ({
   showRefresh,
   showBack = false,
   onBack,
+  onStartCall,
   inSessionDetail,
   goalCount,
   subagentCount,
@@ -118,6 +122,18 @@ export const MobileTopBar: React.FC<MobileTopBarProps> = ({
     </div>
 
     <div className="flex items-center gap-0.5 shrink-0">
+      {onStartCall !== undefined && (
+        <IconButton
+          label="打电话"
+          className="min-w-[44px] min-h-[44px] mobile-pressable"
+          onClick={() => {
+            triggerHaptic('selection');
+            onStartCall();
+          }}
+        >
+          <PhoneHandsetIcon size={18} />
+        </IconButton>
+      )}
       {showSessionBadges && inSessionDetail && goalCount > 0 && (
         <IconButton
           label="目标"

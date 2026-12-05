@@ -174,7 +174,14 @@ fn plaintext_appears_only_in_the_issue_receipt() {
     fields.sort_unstable();
     assert_eq!(
         fields,
-        vec!["createdAtMs", "fingerprint", "id", "label", "lastUsedAtMs"]
+        vec![
+            "client",
+            "createdAtMs",
+            "fingerprint",
+            "id",
+            "label",
+            "lastUsedAtMs"
+        ]
     );
     assert!(!text.contains("salt"), "列表不得回盐");
     assert!(!text.contains("hash"), "列表不得回摘要");

@@ -38,6 +38,24 @@ pub struct KeyView {
     pub last_used_at_ms: Option<u64>,
     /// 指纹前 6 位十六进制字符。
     pub fingerprint: String,
+    /// 客户端信息；CLI 签发或客户端未上报时为 `None`。
+    #[serde(default)]
+    pub client: Option<KeyClientView>,
+}
+
+/// 配对签发时客户端上报的设备信息；三个字段都可能缺省。
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct KeyClientView {
+    /// 平台标识（`android` / `ios` / 桌面平台）。
+    #[serde(default)]
+    pub platform: Option<String>,
+    /// 系统版本号。
+    #[serde(default)]
+    pub os_version: Option<String>,
+    /// App 版本号。
+    #[serde(default)]
+    pub app_version: Option<String>,
 }
 
 /// 签发回执：明文只在这一份回执里出现一次。

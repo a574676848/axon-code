@@ -41,7 +41,7 @@ interface ComposerTextAreaProps {
   onCompositionStart: () => void;
   onCompositionEnd: (event: React.CompositionEvent<HTMLTextAreaElement>) => void;
   onKeyDown: (event: React.KeyboardEvent<HTMLTextAreaElement>) => void;
-  onContextMenu: (event: React.MouseEvent<HTMLTextAreaElement>) => void;
+  onContextMenu?: (event: React.MouseEvent<HTMLTextAreaElement>) => void;
   /** 候选浮层的无障碍状态，直接透传给输入框。 */
   ariaExpanded: boolean;
   ariaControls?: string;

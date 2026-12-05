@@ -116,10 +116,15 @@ pub async fn voice_start(
 /// 推入一帧 16kHz PCM 语音数据。
 #[tauri::command]
 pub async fn voice_audio(request: tauri::ipc::Request<'_>) -> Result<(), String> {
-    let tauri::ipc::InvokeBody::Raw(bytes) = request.body() else {
-        return Err("语音上行只接受二进制帧".to_owned());
-    };
-    voice::voice_audio(bytes)
+    match request.body() {
+        tauri::ipc::InvokeBody::Raw(bytes) => voice::voice_audio(bytes),
+        // Android WebView 走 postMessage IPC，二进制会被 JSON 化成数字数组，
+        // 这里还原后交给同一条上行通道。
+        tauri::ipc::InvokeBody::Json(value) => {
+            let bytes = voice::voice_audio_bytes_from_json(value)?;
+            voice::voice_audio(&bytes)
+        }
+    }
 }
 
 /// 结束当前句发言，等待服务端回传定稿与播报。

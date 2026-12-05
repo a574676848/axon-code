@@ -27,6 +27,21 @@ const SHORT_METRIC_LABELS: Record<string, string> = {
   lsp: 'LSP',
 };
 
+/**
+ * 卡片标题已经写了指标名，值只保留数值本身。
+ *
+ * segment 的 text 是「标签 + 数值」的紧凑串（`耗时 5.95s`、`累计耗时 · 9`、
+ * `工具调用 · 成功率 · 0%`）。明细卡里标题已经点明是哪一项，再整串显示等于
+ * 把标签念两遍，所以这里按最后一个分隔符切开，只留右侧的数值。
+ */
+function metricValueOnly(text: string): string {
+  const dot = text.lastIndexOf('·');
+  if (dot >= 0) return text.slice(dot + 1).trim();
+  const space = text.lastIndexOf(' ');
+  if (space >= 0) return text.slice(space + 1).trim();
+  return text;
+}
+
 function usageBuckets(cumulative: SessionCumulative) {
   return [
     { key: 'cacheRead', label: '缓存读取', tokens: cumulative.cacheReadTokens, color: 'var(--color-chart-cache-read)' },
@@ -193,7 +208,7 @@ export const MobileMetricsBar: React.FC<MobileMetricsBarProps> = ({ metrics }) =
                         : 'text-text-primary'
                   }`}
                 >
-                  {seg.text}
+                  {metricValueOnly(seg.text)}
                 </Text>
               </Panel>
             ))}

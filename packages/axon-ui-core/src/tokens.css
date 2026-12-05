@@ -391,6 +391,11 @@ html[data-theme='obsidian'] {
     user-select: text;
     cursor: text;
   }
+
+  [data-copyable] {
+    -webkit-user-select: text;
+    user-select: text;
+  }
 }
 
 /*

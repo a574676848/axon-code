@@ -438,6 +438,34 @@ pub fn upload_attachment(file_name: &str, body: UploadBody<'_>) -> Result<Upload
         .saturating_add(tail.len() as u64);
 
     let url = crate::gateway::endpoint_at(ATTACHMENTS_PATH)?;
+    let content_type = format!("multipart/form-data; boundary={boundary}");
+    // 穿透档案的地址是 `axon-tunnel://`：裸 ureq 不认这个协议，会直接把
+    // `bad uri: unknown scheme` 抛给用户。这一支把整份 multipart 打平成字节体，
+    // 交给统一传输端口按 scheme 分流；直连仍走下面的流式路径，几十 MiB 不会
+    // 整份驻留内存。
+    if url.starts_with(endpoint::TUNNEL_SCHEME_PREFIX) {
+        let mut packed: Vec<u8> = Vec::with_capacity(usize::try_from(total).unwrap_or(0));
+        packed.extend_from_slice(&head);
+        match body {
+            UploadBody::Memory(bytes) => packed.extend_from_slice(bytes),
+            UploadBody::Disk { file, len } => {
+                let mut limited = file.take(len);
+                std::io::copy(&mut limited, &mut packed)
+                    .map_err(|error| format!("读取文件失败：{error}"))?;
+            }
+        }
+        packed.extend_from_slice(&tail);
+        let (status, text) = crate::gateway::post_bytes_at(
+            ATTACHMENTS_PATH,
+            &content_type,
+            &packed,
+            UPLOAD_TIMEOUT,
+        )?;
+        if !(200..300).contains(&status) {
+            return Err(failure_message(status, &text));
+        }
+        return crate::config_gateway::decode(parse_reply(&text)?);
+    }
     let agent = endpoint::http_agent(UPLOAD_TIMEOUT);
     let mut request = agent
         .post(&url)

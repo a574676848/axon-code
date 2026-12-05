@@ -2,7 +2,6 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   targetOfSession,
   useConversation,
-  type SessionSelection,
 } from '@axon/ui-core/conversation/useConversation';
 import { useConversationObservations } from '@axon/ui-core/conversation/useConversationObservations';
 import { reflectionNoticeText } from '@axon/ui-core/conversation/reflectionNotice';
@@ -10,7 +9,6 @@ import { lastRunningTurnIndex, workingLineOf, type AttachmentRef } from '@axon/u
 import { coverFace, showsHero, type StageFrame } from '@axon/ui-core/conversation/stage';
 import { useConversationMcp } from '@axon/ui-core/conversation/useConversationMcp';
 import { effectiveSessionModelHint, resolveConfig, resolveEffectiveModel, type ResolvedConfig } from '@axon/ui-core/conversation/viewConfig';
-import type { SessionRuntimeFacts } from '@axon/ui-core/conversation/runtimeFacts';
 import {
   CAPABILITY_PENDING_PLACEHOLDER,
   goalSessionSelection,
@@ -20,7 +18,7 @@ import {
   voiceCapabilityPending,
 } from '@axon/ui-core/sessionOpening';
 import * as ipc from '@axon/ui-core/ipc';
-import type { CronJob, WorkspaceItem } from '@axon/ui-core/types';
+import type { CronJob } from '@axon/ui-core/types';
 import { ConversationActionsProvider, UnfoldingProvider } from '@axon/ui-core/components/conversation/actions';
 import { ConversationCover } from '@axon/ui-core/components/conversation/ConversationCover';
 import { ConversationStream } from '@axon/ui-core/components/conversation/ConversationStream';
@@ -28,6 +26,8 @@ import { InputDock } from '@axon/ui-core/components/conversation/InputDock';
 import { PlanDock } from '@axon/ui-core/components/conversation/PlanDock';
 import { sessionReferenceIndex } from '@axon/ui-core/components/conversation/referenceAnchors';
 import { useComposerPick } from '@axon/ui-core/components/conversation/useComposerPick';
+import { commitCallLine, setCallDraft } from './callStream';
+import { useVoiceCallBridge } from './useVoiceCallBridge';
 import { useConversationActionsValue } from '@axon/ui-core/components/conversation/useConversationActionsValue';
 import { useExplicitTurnSettings } from '@axon/ui-core/components/conversation/useExplicitTurnSettings';
 import { useOpeningStage } from '@axon/ui-core/components/conversation/useOpeningStage';
@@ -52,54 +52,12 @@ import { MobileSubagentsSheet } from './MobileSubagentsSheet';
 const CRON_DESTINATION_PREFIX = 'cron-';
 const NO_COMPOSER_MODELS: string[] = [];
 
-export interface MobileConversationMeta {
-  /** 当前展示模型名。 */
-  modelLabel: string;
-  /** 本会话是否正在生成或运行中。 */
-  working: boolean;
-  /** 是否已进入具体会话详情（首屏或空白草稿为 false）。 */
-  inSessionDetail: boolean;
-  /** 本会话产生的目标数量。 */
-  goalCount: number;
-  /** 已派生的子代理数量。 */
-  subagentCount: number;
-}
+import type { MobileConversationViewProps } from './mobileConversationViewTypes';
+export type {
+  MobileConversationMeta,
+  MobileConversationViewProps,
+} from './mobileConversationViewTypes';
 
-export interface MobileConversationViewProps {
-  /** 当前选中的会话；为空时进入首屏提问引导。 */
-  selection: SessionSelection | null;
-  /** 当前所属工作区。 */
-  workspace: WorkspaceItem | null;
-  /** 主机连接标识，连接切换或重连时刷新远端配置。 */
-  connectionKey: string;
-  /** 配置变更序号，变化时重读模型目录。 */
-  configRevision: number;
-  /** 切换会话回调。 */
-  onSelectSession: (selection: SessionSelection) => void;
-  /** 上报当前会话运行态事实。 */
-  onRuntimeFacts?: (facts: SessionRuntimeFacts) => void;
-  /** 顶部应用栏控制的目标表单开关。 */
-  goalsOpen: boolean;
-  /** 关闭目标表单回调。 */
-  onCloseGoals: () => void;
-  /** 顶部应用栏控制的子代理表单开关。 */
-  subagentsOpen: boolean;
-  /** 关闭子代理表单回调。 */
-  onCloseSubagents: () => void;
-  /** 向单一原生顶栏回传模型与运行态元数据。 */
-  onMetaChange?: (meta: MobileConversationMeta) => void;
-  /** 来自系统 Share Sheet 的待确认文本。 */
-  incomingShareText?: string | null;
-  /** 来自系统 Share Sheet 的已暂存图片附件。 */
-  incomingShareAttachment?: AttachmentRef | null;
-  /** 消费系统分享文本回调。 */
-  onClearIncomingShareText?: () => void;
-  /** 消费系统分享图片回调。 */
-  onClearIncomingShareAttachment?: () => void;
-}
-
-
-/** 移动端实时流式对话视图（覆盖 WBS 6.2.1 与 6.2.2 问题交互卡与子代理抽屉）。 */
 export const MobileConversationView: React.FC<MobileConversationViewProps> = ({
   selection,
   workspace,
@@ -116,6 +74,9 @@ export const MobileConversationView: React.FC<MobileConversationViewProps> = ({
   incomingShareAttachment = null,
   onClearIncomingShareText,
   onClearIncomingShareAttachment,
+  voiceStartHook,
+  voiceStopHook,
+  onStartCall,
 }) => {
   const target = useMemo(() => (selection === null ? null : targetOfSession(selection)), [selection]);
   const snapshotSessionId = selection?.sessionId ?? null;
@@ -179,7 +140,11 @@ export const MobileConversationView: React.FC<MobileConversationViewProps> = ({
   const cameraInputRef = useRef<HTMLInputElement | null>(null);
   const docInputRef = useRef<HTMLInputElement | null>(null);
   const [attachSheetOpen, setAttachSheetOpen] = useState(false);
-  const [voiceStartToken, setVoiceStartToken] = useState(0);
+  const { voiceStartToken, voiceStopToken, startVoice } = useVoiceCallBridge({
+    turns: conversation.state.turns,
+    voiceStartHook,
+    voiceStopHook,
+  });
 
   useExpiringNotice(uploadNotice, () => setUploadNotice(null));
 
@@ -566,6 +531,8 @@ export const MobileConversationView: React.FC<MobileConversationViewProps> = ({
               voiceTarget={{
                 ensureSession: ensureVoiceSession,
                 onTurn: (interactionId, utterance, targetSessionId) => {
+                  commitCallLine('user', utterance);
+                  setCallDraft('user', '');
                   setFollowToken((value) => value + 1);
                   void conversation.attachVoiceTurn(interactionId, utterance, targetSessionId);
                 },
@@ -575,8 +542,10 @@ export const MobileConversationView: React.FC<MobileConversationViewProps> = ({
                   workspace !== null || selection !== null,
                 ),
               }}
+              voiceCaptionSink={(text) => setCallDraft('user', text)}
               mobile
               voiceStartToken={voiceStartToken}
+              voiceStopToken={voiceStopToken}
               compact={false}
               onPickAttachment={() => setAttachSheetOpen(true)}
               enabled={gate.ready && !gate.readOnly && (workspace !== null || selection !== null)}
@@ -630,7 +599,10 @@ export const MobileConversationView: React.FC<MobileConversationViewProps> = ({
         onCamera={() => cameraInputRef.current?.click()}
         onAlbum={() => fileInputRef.current?.click()}
         onFile={() => docInputRef.current?.click()}
-        onStartVoice={() => setVoiceStartToken((value) => value + 1)}
+        onStartVoice={() => {
+          onStartCall?.();
+          startVoice();
+        }}
       />
 
       <MobileFilePreviewSheet

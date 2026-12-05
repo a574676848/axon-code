@@ -55,7 +55,7 @@ export const App: React.FC = () => {
     const target = event.target as HTMLElement | null;
     const tag = target?.tagName ?? '';
     const insideSelectable =
-      target?.closest("pre, code, [data-selectable='true'], .selectable-text") !== null;
+      target?.closest("pre, code, [data-selectable='true'], .selectable-text, [data-copyable]") !== null;
     if (shouldSuppressContextMenu(tag, insideSelectable)) {
       event.preventDefault();
     }

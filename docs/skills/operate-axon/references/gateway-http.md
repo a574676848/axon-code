@@ -36,7 +36,7 @@ Authorization: Bearer <token>
 | `POST /gateway/v1/events/<provider>` | 已完成归一化的 provider 信封，报文体即解析脚本的输出契约 |
 | `POST /gateway/v1/events/<provider>/raw` | provider 原生报文，交给该 provider 的解析脚本归一化 |
 | `GET /gateway/v1/interactions/<interactionId>` | 查询指定交互的处理结果 |
-| `POST /gateway/v1/pair/redeem` | 凭一次性 `pairToken`（可选 `deviceName`）兑换普通 Key（`id`、`label`、`plaintext`、`createdAtMs`），免预先 Bearer Token，单次核销即失效 |
+| `POST /gateway/v1/pair/redeem` | 凭一次性 `pairToken`（可选 `deviceName`、`platform`、`osVersion`、`appVersion`）兑换普通 Key（`id`、`label`、`plaintext`、`createdAtMs`），免预先 Bearer Token，单次核销即失效；`label` 直接取 `deviceName`（不再加前缀），客户端信息随 Key 落盘 |
 | `/api/v1/...` | 扩展路由族，见下节 |
 
 `POST` 的硬性要求：
@@ -129,7 +129,7 @@ Authorization: Bearer <token>
 
 | 方法与路径 | 用途 |
 |---|---|
-| `GET /api/v1/keys` | `keys`：`id`、`label`、`createdAtMs`、`lastUsedAtMs`、`fingerprint`（前 6 位），不含明文与哈希 |
+| `GET /api/v1/keys` | `keys`：`id`、`label`、`createdAtMs`、`lastUsedAtMs`、`fingerprint`（前 6 位）、`client`（配对签发时含 `platform`/`osVersion`/`appVersion`），不含明文与哈希 |
 | `POST /api/v1/keys` | 体 `{"label":"..."}`，回执 `id`、`label`、`plaintext`、`createdAtMs`；明文只出现一次 |
 | `POST /api/v1/keys/pair` | 创建一次性扫码配对会话（可选 `label`、`ttlSecs`、`endpoints`、`hostName`），返回 `pairId`、`pairToken`、`expiresAtMs`、`endpoints`、`qrUri`；启用穿透时另含 `tunnel` |
 | `DELETE /api/v1/keys/{id}` | 吊销该 Key；不存在 404 `key_not_found` |

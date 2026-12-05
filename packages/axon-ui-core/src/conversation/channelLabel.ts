@@ -10,6 +10,7 @@ const CHANNEL_LABELS: Record<string, string> = {
   cli: 'CLI',
   desktop: '桌面',
   app: '移动端',
+  voice: '语音',
   tui: 'TUI',
   cron: '定时',
   webhook: 'Webhook',

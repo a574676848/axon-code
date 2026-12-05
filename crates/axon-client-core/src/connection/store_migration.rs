@@ -240,6 +240,8 @@ impl V1State {
                             created_at: session.created_at,
                         })
                         .collect(),
+                    // v1 没有「隐藏工作区」这个概念：迁移时按空清单落盘。
+                    hidden_workspaces: Vec::new(),
                 },
             },
         );

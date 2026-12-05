@@ -241,6 +241,39 @@ pub async fn voice_start(
     }
 }
 
+/// 把 JSON 形式的语音上行载荷还原为 PCM 字节。
+///
+/// Android WebView 不支持 Tauri 的自定义协议 IPC（读不到请求体），二进制 payload
+/// 会被序列化成数字数组或字节容器对象，因此这里兼容这两种形状。
+///
+/// # Errors
+///
+/// 载荷不是字节序列、元素越界或帧为空。
+pub fn voice_audio_bytes_from_json(value: &Value) -> Result<Vec<u8>, String> {
+    let items = match value {
+        Value::Array(items) => items.as_slice(),
+        Value::Object(map) => match map.get("pcm").or_else(|| map.get("bytes")) {
+            Some(Value::Array(items)) => items.as_slice(),
+            _ => return Err("语音上行只接受二进制帧或字节数组".to_owned()),
+        },
+        _ => return Err("语音上行只接受二进制帧或字节数组".to_owned()),
+    };
+    if items.is_empty() {
+        return Err("语音上行收到空帧".to_owned());
+    }
+    let mut bytes = Vec::with_capacity(items.len());
+    for item in items {
+        let Some(number) = item.as_u64() else {
+            return Err("语音上行帧含非法字节值".to_owned());
+        };
+        if number > u8::MAX as u64 {
+            return Err("语音上行帧含非法字节值".to_owned());
+        }
+        bytes.push(number as u8);
+    }
+    Ok(bytes)
+}
+
 /// 推入一帧 PCM 音频数据。
 ///
 /// # Errors

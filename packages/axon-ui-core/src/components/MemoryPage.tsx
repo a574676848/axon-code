@@ -350,11 +350,13 @@ export const MemoryPage: React.FC<MemoryPageProps> = ({ connected, mobile = fals
               />
             </div>
             <div className="flex items-center gap-2">
-              <Text tone="caption" size="xs" className="shrink-0 tabular-nums">
-                {records.length > 0
-                  ? `${activeIndex + 1} / ${records.length}${nextCursor !== null ? '+' : ''}`
-                  : ''}
-              </Text>
+              {!mobile && (
+                <Text tone="caption" size="xs" className="shrink-0 tabular-nums">
+                  {records.length > 0
+                    ? `${activeIndex + 1} / ${records.length}${nextCursor !== null ? '+' : ''}`
+                    : ''}
+                </Text>
+              )}
               <SegmentedControl
                 label="归档状态"
                 options={STATUS_OPTIONS}

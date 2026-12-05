@@ -79,11 +79,13 @@ pub(super) fn enqueue_command(
             method,
             path,
             token,
+            content_type,
             body,
             reply,
         } => {
             let stream_id = alloc_stream_id(session);
-            let headers = build_request_headers(token.as_deref(), body.is_some());
+            let headers =
+                build_request_headers(token.as_deref(), content_type.as_deref(), body.is_some());
             let open = MuxFrame::open_stream(
                 stream_id,
                 &StreamOpenRequest {
@@ -128,7 +130,7 @@ pub(super) fn enqueue_command(
         }
         ClientCommand::OpenWs { path, token, reply } => {
             let stream_id = alloc_stream_id(session);
-            let headers = build_request_headers(token.as_deref(), false);
+            let headers = build_request_headers(token.as_deref(), None, false);
             let open = MuxFrame::open_stream(
                 stream_id,
                 &StreamOpenRequest {
@@ -195,14 +197,22 @@ fn alloc_stream_id(session: &mut ActiveTunnelSession) -> u32 {
     id
 }
 
-fn build_request_headers(token: Option<&str>, has_body: bool) -> Vec<(String, String)> {
+fn build_request_headers(
+    token: Option<&str>,
+    content_type: Option<&str>,
+    has_body: bool,
+) -> Vec<(String, String)> {
     let client = crate::identity::client_identity();
     let user_agent = format!("axon-{}/{}", client.client_name, env!("CARGO_PKG_VERSION"));
     let mut headers = vec![
         ("accept".to_owned(), "application/json".to_owned()),
         ("user-agent".to_owned(), user_agent),
     ];
-    if has_body {
+    // 调用方显式声明的类型优先：附件上传是 multipart/form-data，写死 JSON 会让
+    // 网关按错误的段边界解析请求体。缺省仍按 JSON 处理，保持既有动词不变。
+    if let Some(value) = content_type {
+        headers.push(("content-type".to_owned(), value.to_owned()));
+    } else if has_body {
         headers.push(("content-type".to_owned(), "application/json".to_owned()));
     }
     if let Some(secret) = token.map(str::trim).filter(|s| !s.is_empty()) {

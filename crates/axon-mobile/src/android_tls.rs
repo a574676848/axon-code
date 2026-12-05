@@ -134,11 +134,40 @@ mod imp {
         }
     }
 
+    /// AppHandle 只在 `install_from_app` 里登记一次，供窗口延迟创建时重试。
+    static APP_HANDLE: OnceLock<tauri::AppHandle> = OnceLock::new();
+
+    /// 重试安装的互斥量：多个 IPC 同时发现桥接缺失时只跑一次。
+    fn install_guard() -> &'static Mutex<()> {
+        static GUARD: OnceLock<Mutex<()>> = OnceLock::new();
+        GUARD.get_or_init(|| Mutex::new(()))
+    }
+
     /// 从 Tauri 主窗口的 WebView 调度一次 JNI 回调，完成平台根证书与桥接注册。
+    ///
+    /// Android 上 `setup` 回调早于窗口创建，这一层因此允许「先登记 AppHandle、
+    /// 窗口就绪后再重试」；窗口还没建时**不**标记 ready，否则后续所有
+    /// `with_android_bridge` 调用都会拿到空的 handles（Keystore 会被误判不可用，
+    /// 配对拿到的设备凭据只能留在内存里，冷启动后就成了 HTTP 401）。
     pub fn install_from_app(app: &tauri::App) {
-        let Some(window) = app.get_webview_window("main") else {
-            eprintln!("WARNING: 未找到 main 窗口，跳过 Android 平台根证书验证器注册");
-            mark_ready();
+        let _ = APP_HANDLE.set(app.handle().clone());
+        try_install();
+    }
+
+    /// 尝试一次桥接安装；窗口未就绪时静默返回，不标记 ready。
+    fn try_install() {
+        let Some(handle) = APP_HANDLE.get() else {
+            return;
+        };
+        let _guard = install_guard()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if HANDLES.get().is_some() {
+            return;
+        }
+        let windows = handle.webview_windows();
+        let Some(window) = windows.get("main").or_else(|| windows.values().next()) else {
+            eprintln!("WARNING: Android 窗口尚未创建，桥接初始化延后重试");
             return;
         };
         let scheduled = window.with_webview(|platform_webview| {
@@ -168,6 +197,42 @@ mod imp {
         }
     }
 
+    /// 读取 Android 系统属性；不存在或非 UTF-8 时返回 `None`。
+    fn android_prop(name: &str) -> Option<String> {
+        /// bionic 对单个属性值的上限（含结尾 NUL）。
+        const PROP_VALUE_MAX: usize = 92;
+        unsafe extern "C" {
+            fn __system_property_get(
+                name: *const std::os::raw::c_char,
+                value: *mut std::os::raw::c_char,
+            ) -> std::os::raw::c_int;
+        }
+        let c_name = std::ffi::CString::new(name).ok()?;
+        let mut buffer = [0 as std::os::raw::c_char; PROP_VALUE_MAX];
+        // SAFETY: 属性名是合法 C 字符串，缓冲区长度符合 bionic 的约定。
+        let len = unsafe { __system_property_get(c_name.as_ptr(), buffer.as_mut_ptr()) };
+        if len <= 0 {
+            return None;
+        }
+        let bytes: Vec<u8> = buffer[..len as usize]
+            .iter()
+            .map(|byte| *byte as u8)
+            .collect();
+        String::from_utf8(bytes)
+            .ok()
+            .filter(|value| !value.trim().is_empty())
+    }
+
+    /// 设备型号（`ro.product.model`），用于配对时上报真实机型。
+    pub fn device_model() -> Option<String> {
+        android_prop("ro.product.model")
+    }
+
+    /// 系统版本号（`ro.build.version.release`）。
+    pub fn os_version() -> Option<String> {
+        android_prop("ro.build.version.release")
+    }
+
     /// 等待 Android 平台根证书验证器与桥接就绪，避免冷启动首条调用抢跑。
     pub fn wait_ready() {
         let (lock, condvar) = ready_gate();
@@ -190,6 +255,12 @@ mod imp {
         F: FnOnce(&mut jni::Env<'_>, &AndroidBridgeHandles) -> Result<T, jni::errors::Error>,
     {
         wait_ready();
+        // 冷启动时 `setup` 可能早于窗口创建：补一次惰性安装，
+        // 否则 Keystore 会被误判不可用，配对拿到的设备凭据只能留在内存里。
+        if HANDLES.get().is_none() {
+            try_install();
+            wait_ready();
+        }
         let handles = HANDLES
             .get()
             .ok_or_else(|| "Android 原生桥接尚未完成初始化".to_owned())?;
@@ -207,8 +278,18 @@ mod imp {
 
     /// 非 Android 平台直接返回。
     pub fn wait_ready() {}
+
+    /// 非 Android 平台没有系统属性可读。
+    pub fn device_model() -> Option<String> {
+        None
+    }
+
+    /// 非 Android 平台没有系统属性可读。
+    pub fn os_version() -> Option<String> {
+        None
+    }
 }
 
 #[cfg(target_os = "android")]
 pub use imp::with_android_bridge;
-pub use imp::{install_from_app, wait_ready};
+pub use imp::{device_model, install_from_app, os_version, wait_ready};

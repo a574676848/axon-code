@@ -195,7 +195,7 @@ fn pairing_e2e_issues_single_use_pair_redeems_ordinary_key_and_supports_revocati
         .as_str()
         .expect("普通 Key 明文")
         .to_owned();
-    assert_eq!(redeemed["label"], "axon-app-iPad Pro");
+    assert_eq!(redeemed["label"], "iPad Pro");
 
     let (replay_status, replay_body) = post_json(
         &client,

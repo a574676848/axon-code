@@ -12,6 +12,12 @@ pub struct ClientIdentity {
     pub session_channel: String,
     /// 提交信封的 `client` 字段值（例如 `"desktop"` 或 `"app"`）。
     pub client_name: String,
+    /// 设备型号；移动端注入真实机型（如 Android `Build.MODEL`），桌面端为 `None`。
+    pub device_model: Option<String>,
+    /// 系统版本号；移动端注入，桌面端为 `None`。
+    pub os_version: Option<String>,
+    /// App 版本号；移动端注入，桌面端为 `None`。
+    pub app_version: Option<String>,
 }
 
 impl ClientIdentity {
@@ -21,6 +27,9 @@ impl ClientIdentity {
         Self {
             session_channel: "desktop".to_owned(),
             client_name: "desktop".to_owned(),
+            device_model: None,
+            os_version: None,
+            app_version: None,
         }
     }
 
@@ -30,7 +39,24 @@ impl ClientIdentity {
         Self {
             session_channel: "app".to_owned(),
             client_name: "app".to_owned(),
+            device_model: None,
+            os_version: None,
+            app_version: None,
         }
+    }
+
+    /// 附加设备信息；移动端在启动时调用，配对签发时据此上报真实机型与版本。
+    #[must_use]
+    pub fn with_device_info(
+        mut self,
+        device_model: Option<String>,
+        os_version: Option<String>,
+        app_version: Option<String>,
+    ) -> Self {
+        self.device_model = device_model;
+        self.os_version = os_version;
+        self.app_version = app_version;
+        self
     }
 }
 

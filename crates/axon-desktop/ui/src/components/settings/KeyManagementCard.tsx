@@ -35,6 +35,29 @@ const NEVER_USED = '从未使用';
 const messageOf = (failure: unknown, fallback: string): string =>
   failure instanceof Error ? failure.message : fallback;
 
+/**
+ * 客户端来源的一句话描述：平台 + 系统版本 + App 版本，缺什么省什么。
+ *
+ * 配对签发时客户端会带上这三项；CLI 直接签发的 Key 没有客户端信息，返回空串，
+ * 调用方据此不渲染这一行，而不是显示一个「未知设备」占位。
+ */
+const describeClient = (client: KeyView['client']): string => {
+  if (!client) return '';
+  const platform =
+    client.platform === 'android'
+      ? 'Android'
+      : client.platform === 'ios'
+        ? 'iOS'
+        : (client.platform ?? '');
+  return [
+    platform,
+    client.osVersion ? `系统 ${client.osVersion}` : '',
+    client.appVersion ? `App ${client.appVersion}` : '',
+  ]
+    .filter((part) => part.length > 0)
+    .join(' · ');
+};
+
 export const KeyManagementCard: React.FC = () => {
   /** 已加载的清单；null 表示尚未读到。 */
   const [keys, setKeys] = useState<KeyView[] | null>(null);
@@ -194,6 +217,11 @@ export const KeyManagementCard: React.FC = () => {
                       : `最后使用 ${formatDateTime(key.lastUsedAtMs)}`
                   }`}
                 </Text>
+                {describeClient(key.client) !== '' && (
+                  <Text tone="tertiary" size="xs" className="block">
+                    {`来自 ${describeClient(key.client)}`}
+                  </Text>
+                )}
               </div>
               <Text tone="tertiary" size="micro" mono title="指纹前 6 位">
                 {key.fingerprint}

@@ -671,3 +671,21 @@ export const CornerDownLeftIcon: React.FC<IconProps> = ({ size = 14, className =
     <path d="M13 3V7C13 8.65685 11.6569 10 10 10H3" stroke="currentColor" />
   </svg>
 );
+// 相机：机身、顶部取景凸起与镜头圈
+export const CameraIcon: React.FC<IconProps> = ({ size = 16, className = '', ...props }) => (
+  <svg width={size} height={size} viewBox="0 0 16 16" fill="none" strokeWidth="1" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className={className} {...props}>
+    <path d="M6.2 4.6L6.9 3C7.03 2.72 7.31 2.55 7.62 2.55H8.38C8.69 2.55 8.97 2.72 9.1 3L9.8 4.6" stroke="currentColor" />
+    <rect x="1.6" y="4.6" width="12.8" height="9" rx="2.2" stroke="currentColor" />
+    <circle cx="8" cy="9.1" r="2.5" stroke="currentColor" />
+  </svg>
+);
+
+// 相册：画框、太阳与两段山脊线
+export const ImageIcon: React.FC<IconProps> = ({ size = 16, className = '', ...props }) => (
+  <svg width={size} height={size} viewBox="0 0 16 16" fill="none" strokeWidth="1" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className={className} {...props}>
+    <rect x="1.6" y="2.6" width="12.8" height="10.8" rx="2.2" stroke="currentColor" />
+    <circle cx="5.4" cy="6.2" r="1.2" stroke="currentColor" />
+    <path d="M2.4 12.2L6.6 8C6.95 7.67 7.5 7.67 7.85 8L11.2 11.2" stroke="currentColor" />
+    <path d="M9.6 9.8L11.4 8C11.75 7.67 12.3 7.67 12.65 8L13.6 8.9" stroke="currentColor" />
+  </svg>
+);

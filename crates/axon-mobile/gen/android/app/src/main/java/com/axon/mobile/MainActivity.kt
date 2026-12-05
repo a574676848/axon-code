@@ -41,7 +41,9 @@ class MainActivity : TauriActivity() {
         val bars = insets.getInsets(
           WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout(),
         )
-        view.setPadding(bars.left, bars.top, bars.right, bars.bottom)
+        // 顶部安全区由前端 `--safe-top`（env(safe-area-inset-top)）独占承担：
+        // 原生这里再垫一层，状态栏与顶栏之间就会多出一条空白带。
+        view.setPadding(bars.left, 0, bars.right, bars.bottom)
         insets
       }
     }

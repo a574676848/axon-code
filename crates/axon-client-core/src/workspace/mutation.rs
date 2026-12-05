@@ -175,10 +175,15 @@ pub fn execute_workspace_remove(
     let records = source.workspaces()?;
     let scope = RemovalScope::resolve(target, &records);
     let mut desktop = load_state();
-    // 一条都没动说明这个标识根本不指向任何登记项：如实失败，
-    // 不返回「移除成功」让用户以为点过了。
+    // 本机登记表命中时走真实移除；没命中说明这个标识不在本机注册表里。
+    // 云档案的工作区由远端登记，本机本来就没有对应登记项：这种档案下「移除」的
+    // 语义只是从客户端列表里拿掉，磁盘与远端会话都保留，因此改记一份隐藏清单，
+    // 由 `build_workspaces` 在投影时过滤。重复移除同一标识时如实报错，不假装成功。
     if !scope.apply(&mut desktop) {
-        return Err(format!("工作区不在已登记清单中：{target}"));
+        if desktop.hidden_workspaces.iter().any(|item| item == target) {
+            return Err(format!("工作区不在已登记清单中：{target}"));
+        }
+        desktop.hidden_workspaces.push(target.to_string());
     }
     save_state(&desktop)?;
     build_workspaces(source)

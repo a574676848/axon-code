@@ -245,6 +245,7 @@ export const UsageStatistics: React.FC<{ mobile?: boolean }> = ({ mobile = false
               filter={eventFilter}
               onFilterChange={setEventFilter}
               modelOptions={data.models}
+              mobile={mobile}
             />
           )}
 

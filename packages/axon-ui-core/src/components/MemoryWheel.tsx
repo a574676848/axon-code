@@ -179,23 +179,17 @@ export const MemoryWheel: React.FC<MemoryWheelProps> = ({
   }, []);
 
   // 连续滚轮与触控板跟手控制 + 停滑磁吸归位。
+  // 连续滚轮与触控板跟手控制 + 停滑磁吸归位。移动端没有 wheel 事件，
+  // 触摸手势走同一套推进与磁吸，保证手机上也能一条一条往下翻。
   useEffect(() => {
     if (reduced) return undefined;
     const node = wheelRef.current;
     if (node === null) return undefined;
 
-    const onWheel = (event: WheelEvent) => {
-      if (event.deltaY === 0) return;
+    /** 按像素推进目标刻度；滚轮与触摸共用，只差输入来源。 */
+    const advanceByPixels = (deltaPx: number) => {
       const state = physicsRef.current;
       const last = Math.max(recordsLengthRef.current - 1, 0);
-      const atBoundary =
-        (event.deltaY > 0 && state.target >= last - 0.001 && activeIndexRef.current >= last) ||
-        (event.deltaY < 0 && state.target <= 0.001 && activeIndexRef.current <= 0);
-      if (atBoundary) return;
-
-      event.preventDefault();
-      // 支持像素级 deltaMode=0 与行级 deltaMode=1（鼠标滚轮）归一化。
-      const deltaPx = event.deltaMode === 1 ? event.deltaY * 28 : event.deltaY;
       // 边界允许极轻微的 0.18 格阻尼橡皮筋回弹，增强机械边界感。
       const nextTarget = Math.min(
         last + 0.18,
@@ -224,8 +218,55 @@ export const MemoryWheel: React.FC<MemoryWheelProps> = ({
       ensureAnimationLoop();
     };
 
+    const onWheel = (event: WheelEvent) => {
+      if (event.deltaY === 0) return;
+      const state = physicsRef.current;
+      const last = Math.max(recordsLengthRef.current - 1, 0);
+      const atBoundary =
+        (event.deltaY > 0 && state.target >= last - 0.001 && activeIndexRef.current >= last) ||
+        (event.deltaY < 0 && state.target <= 0.001 && activeIndexRef.current <= 0);
+      if (atBoundary) return;
+
+      event.preventDefault();
+      // 支持像素级 deltaMode=0 与行级 deltaMode=1（鼠标滚轮）归一化。
+      advanceByPixels(event.deltaMode === 1 ? event.deltaY * 28 : event.deltaY);
+    };
+
+    /*
+     * 触摸：手指上滑 = 向后翻（与滚轮向下等价）。
+     * 用逐帧增量而不是总位移，避免长按后突然跳格；松手交给同一套磁吸定时器。
+     */
+    let lastTouchY: number | null = null;
+    const onTouchStart = (event: TouchEvent) => {
+      if (event.touches.length !== 1) return;
+      lastTouchY = event.touches[0].clientY;
+      physicsRef.current.velocity = 0;
+    };
+    const onTouchMove = (event: TouchEvent) => {
+      if (lastTouchY === null || event.touches.length !== 1) return;
+      const currentY = event.touches[0].clientY;
+      const deltaY = lastTouchY - currentY;
+      lastTouchY = currentY;
+      if (deltaY === 0) return;
+      event.preventDefault();
+      advanceByPixels(deltaY);
+    };
+    const onTouchEnd = () => {
+      lastTouchY = null;
+    };
+
     node.addEventListener('wheel', onWheel, { passive: false });
-    return () => node.removeEventListener('wheel', onWheel);
+    node.addEventListener('touchstart', onTouchStart, { passive: true });
+    node.addEventListener('touchmove', onTouchMove, { passive: false });
+    node.addEventListener('touchend', onTouchEnd);
+    node.addEventListener('touchcancel', onTouchEnd);
+    return () => {
+      node.removeEventListener('wheel', onWheel);
+      node.removeEventListener('touchstart', onTouchStart);
+      node.removeEventListener('touchmove', onTouchMove);
+      node.removeEventListener('touchend', onTouchEnd);
+      node.removeEventListener('touchcancel', onTouchEnd);
+    };
   }, [ensureAnimationLoop, reduced]);
 
   useEffect(() => {

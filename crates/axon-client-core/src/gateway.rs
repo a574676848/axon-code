@@ -247,6 +247,27 @@ pub fn post_raw_at(full_path: &str, payload: &serde_json::Value) -> Result<(u16,
         .map_err(transport_error_message)
 }
 
+/// 以二进制请求体 POST 一个**完整路径**的网关接口（自带 `/api/v1` 前缀）。
+///
+/// 附件上传是 `multipart/form-data`，JSON 动词层承载不了；这里把字节体交给统一传输
+/// 端口，直连与穿透两条路径都不会再去用通用 URL 解析器吃 `axon-tunnel://`。
+///
+/// # Errors
+///
+/// 地址拼装失败、传输不可达、超时、读体失败，或该传输不支持二进制体。
+pub fn post_bytes_at(
+    full_path: &str,
+    content_type: &str,
+    body: &[u8],
+    timeout: Duration,
+) -> Result<(u16, String), String> {
+    let url = endpoint_at(full_path)?;
+    let token = api_token();
+    active_transport()
+        .post_bytes(&url, token.as_deref(), content_type, body, timeout)
+        .map_err(transport_error_message)
+}
+
 /// PUT 一个**完整路径**的网关接口（自带 `/api/v1` 前缀），返回状态码与响应体。
 pub fn put_raw_at(full_path: &str, payload: &serde_json::Value) -> Result<(u16, String), String> {
     let url = endpoint_at(full_path)?;

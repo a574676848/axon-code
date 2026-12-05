@@ -211,6 +211,14 @@ pub(super) fn build_workspaces(source: &dyn SessionSource) -> Result<Vec<Workspa
         client_identity().session_channel == "app" || crate::connection::active_is_cloud();
     let state = load_state();
     let (mut entries, _) = workspace_entries(source, discover_remote)?;
+    // 已从客户端移除的云档案工作区不再出现在列表里；远端数据原样保留，
+    // 重新添加同一条目时把它从隐藏清单里摘掉即可恢复。
+    entries.retain(|entry| {
+        !state
+            .hidden_workspaces
+            .iter()
+            .any(|hidden| hidden == &entry.id)
+    });
     /*
      * 会话清单只读一次：它同时决定置顶、归档、标题与次序。按工作区分别再取会把同一份
      * 事实读多遍，两次之间还可能被另一端改写。

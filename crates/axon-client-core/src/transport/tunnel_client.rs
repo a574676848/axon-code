@@ -141,6 +141,7 @@ pub(super) enum ClientCommand {
         method: String,
         path: String,
         token: Option<String>,
+        content_type: Option<String>,
         body: Option<Vec<u8>>,
         reply: oneshot::Sender<Result<(u16, String), TransportError>>,
     },
@@ -243,6 +244,7 @@ impl TunnelTransport {
                 method: method.to_owned(),
                 path,
                 token: token.map(str::to_owned),
+                content_type: None,
                 body,
                 reply: tx,
             })
@@ -278,7 +280,8 @@ impl TunnelTransport {
         method: &str,
         url: &str,
         token: Option<&str>,
-        body: Option<&str>,
+        content_type: Option<&str>,
+        body: Option<&[u8]>,
         timeout: Duration,
     ) -> Result<(u16, String), TransportError> {
         let path = extract_tunnel_path(url).to_owned();
@@ -288,7 +291,8 @@ impl TunnelTransport {
                 method: method.to_owned(),
                 path,
                 token: token.map(str::to_owned),
-                body: body.map(|s| s.as_bytes().to_vec()),
+                content_type: content_type.map(str::to_owned),
+                body: body.map(<[u8]>::to_vec),
                 reply: tx,
             })
             .map_err(|_| closed_transport_err("穿透传输后台任务已停止"))?;
@@ -313,7 +317,7 @@ impl GatewayTransport for TunnelTransport {
         token: Option<&str>,
         timeout: Duration,
     ) -> Result<(u16, String), TransportError> {
-        self.blocking_http("GET", url, token, None, timeout)
+        self.blocking_http("GET", url, token, None, None, timeout)
     }
 
     fn post_json(
@@ -323,7 +327,14 @@ impl GatewayTransport for TunnelTransport {
         body: &str,
         timeout: Duration,
     ) -> Result<(u16, String), TransportError> {
-        self.blocking_http("POST", url, token, Some(body), timeout)
+        self.blocking_http(
+            "POST",
+            url,
+            token,
+            Some("application/json"),
+            Some(body.as_bytes()),
+            timeout,
+        )
     }
 
     fn put_json(
@@ -333,7 +344,14 @@ impl GatewayTransport for TunnelTransport {
         body: &str,
         timeout: Duration,
     ) -> Result<(u16, String), TransportError> {
-        self.blocking_http("PUT", url, token, Some(body), timeout)
+        self.blocking_http(
+            "PUT",
+            url,
+            token,
+            Some("application/json"),
+            Some(body.as_bytes()),
+            timeout,
+        )
     }
 
     fn patch_json(
@@ -343,7 +361,14 @@ impl GatewayTransport for TunnelTransport {
         body: &str,
         timeout: Duration,
     ) -> Result<(u16, String), TransportError> {
-        self.blocking_http("PATCH", url, token, Some(body), timeout)
+        self.blocking_http(
+            "PATCH",
+            url,
+            token,
+            Some("application/json"),
+            Some(body.as_bytes()),
+            timeout,
+        )
     }
 
     fn delete(
@@ -352,7 +377,18 @@ impl GatewayTransport for TunnelTransport {
         token: Option<&str>,
         timeout: Duration,
     ) -> Result<(u16, String), TransportError> {
-        self.blocking_http("DELETE", url, token, None, timeout)
+        self.blocking_http("DELETE", url, token, None, None, timeout)
+    }
+
+    fn post_bytes(
+        &self,
+        url: &str,
+        token: Option<&str>,
+        content_type: &str,
+        body: &[u8],
+        timeout: Duration,
+    ) -> Result<(u16, String), TransportError> {
+        self.blocking_http("POST", url, token, Some(content_type), Some(body), timeout)
     }
 }
 

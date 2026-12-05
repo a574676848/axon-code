@@ -129,6 +129,11 @@ pub struct ProfileProjection {
     pub session_order: HashMap<String, Vec<String>>,
     /// 本应用新建、尚未产生 Interaction 的车道。
     pub pending_sessions: Vec<PendingSession>,
+    /// 已被用户从客户端列表移除、但远端仍存在的云档案工作区标识。
+    ///
+    /// 云档案的工作区由远端登记，本机注册表里没有对应项；这种档案下「移除」的语义
+    /// 是把它从列表里拿掉，磁盘与远端会话都保留，因此单独记一份隐藏清单。
+    pub hidden_workspaces: Vec<String>,
 }
 
 /// 一个档案在状态文件里的整段内容：元数据加投影。

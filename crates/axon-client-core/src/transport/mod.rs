@@ -112,6 +112,28 @@ pub trait GatewayTransport: Send + Sync {
         token: Option<&str>,
         timeout: Duration,
     ) -> Result<(u16, String), TransportError>;
+
+    /// 发起一次带 Bearer 鉴权的二进制请求体 POST（multipart 附件上传等非 JSON 载荷）。
+    ///
+    /// 默认实现直接拒绝：只有真正支持字节体的传输才覆盖它，避免调用方把必然失败的
+    /// 请求发出去。
+    ///
+    /// # Errors
+    ///
+    /// 传输不可达、超时、读体失败，或该传输不支持二进制请求体。
+    fn post_bytes(
+        &self,
+        _url: &str,
+        _token: Option<&str>,
+        _content_type: &str,
+        _body: &[u8],
+        _timeout: Duration,
+    ) -> Result<(u16, String), TransportError> {
+        Err(TransportError::Unreachable {
+            certificate: false,
+            message: "当前传输不支持二进制请求体".to_owned(),
+        })
+    }
 }
 
 /// 默认直连 HTTP/WS 传输实现：使用 `ureq` 与操作系统根证书库。
@@ -270,6 +292,24 @@ impl GatewayTransport for DirectHttpWsTransport {
         }
         Self::read_response(request.call(), true)
     }
+
+    fn post_bytes(
+        &self,
+        url: &str,
+        token: Option<&str>,
+        content_type: &str,
+        body: &[u8],
+        timeout: Duration,
+    ) -> Result<(u16, String), TransportError> {
+        let mut request = endpoint::http_agent(timeout)
+            .post(url)
+            .header("accept", "application/json")
+            .header("content-type", content_type);
+        if let Some(token) = token {
+            request = request.header("authorization", &format!("Bearer {token}"));
+        }
+        Self::read_response(request.send(body), true)
+    }
 }
 
 /// 按 URL 协议自动路由到直连 HTTP/WS 或缓存穿透隧道的默认传输实现。
@@ -347,6 +387,21 @@ impl GatewayTransport for RoutingGatewayTransport {
             return client.delete(url, token, timeout);
         }
         DirectHttpWsTransport.delete(url, token, timeout)
+    }
+
+    fn post_bytes(
+        &self,
+        url: &str,
+        token: Option<&str>,
+        content_type: &str,
+        body: &[u8],
+        timeout: Duration,
+    ) -> Result<(u16, String), TransportError> {
+        if url.starts_with(endpoint::TUNNEL_SCHEME_PREFIX) {
+            let client = active_or_create_tunnel_client()?;
+            return client.post_bytes(url, token, content_type, body, timeout);
+        }
+        DirectHttpWsTransport.post_bytes(url, token, content_type, body, timeout)
     }
 }
 

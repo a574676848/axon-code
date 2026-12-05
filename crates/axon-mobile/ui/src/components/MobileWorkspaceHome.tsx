@@ -5,7 +5,6 @@ import {
   loadConnectionState,
   retryProbe,
   switchProfile,
-  type ConnectionFact,
 } from '@axon/ui-core/connectionState';
 import type { SessionSelection } from '@axon/ui-core/conversation/useConversation';
 import type { AttachmentRef } from '@axon/ui-core/conversation/transcript';
@@ -28,10 +27,10 @@ import {
   syncSystemBars,
   triggerHaptic,
 } from '../layout/nativeBridge';
-import type { MobileWindowClass } from '../layout/windowClass';
 import { useViewportInsets } from '../layout/useViewportInsets';
 import { useMobileShortcuts } from '../layout/useMobileShortcuts';
 import { MobileConversationView, type MobileConversationMeta } from './MobileConversationView';
+import { resetCallStream } from './callStream';
 import { MobileNavDrawer, type MobileNavSection } from './MobileNavDrawer';
 import {
   findSessionIn,
@@ -48,15 +47,11 @@ import {
 import { MobileOfflinePanel } from './MobileOfflinePanel';
 import { MobileSettingsView } from './MobileSettingsView';
 import { MobileTopBar } from './MobileTopBar';
+import { MobileIncomingCall } from './MobileIncomingCall';
+import { useCallPortraits } from './useCallPortraits';
 
-export interface MobileWorkspaceHomeProps {
-  /** 当前连接事实源。 */
-  fact: ConnectionFact;
-  /** 三档自适应布局分级。 */
-  windowClass: MobileWindowClass;
-  /** 切换到新增连接建档页面。 */
-  onOpenConnect: () => void;
-}
+export type { MobileWorkspaceHomeProps } from './mobileWorkspaceHomeTypes';
+import type { MobileWorkspaceHomeProps } from './mobileWorkspaceHomeTypes';
 
 /** 移动端原生体验主工作台（统一顶栏、边缘手势抽屉、原生底部表单与系统返回栈）。 */
 export const MobileWorkspaceHome: React.FC<MobileWorkspaceHomeProps> = ({
@@ -67,6 +62,10 @@ export const MobileWorkspaceHome: React.FC<MobileWorkspaceHomeProps> = ({
   const [section, setSection] = useState<MobileNavSection>('chat');
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [hostSheetOpen, setHostSheetOpen] = useState(false);
+  const [incomingCall, setIncomingCall] = useState(false);
+  /** 会话视图把「开始语音」挂进来，顶栏电话键用它触发同一条链路。 */
+  const voiceStartRef = useRef<(() => void) | null>(null);
+  const voiceStopRef = useRef<(() => void) | null>(null);
   const [searchOpen, setSearchOpen] = useState(false);
   const [goalsOpen, setGoalsOpen] = useState(false);
   const [subagentsOpen, setSubagentsOpen] = useState(false);
@@ -275,6 +274,10 @@ export const MobileWorkspaceHome: React.FC<MobileWorkspaceHomeProps> = ({
     }
     return workspaces.find((ws) => ws.active) ?? workspaces[0] ?? null;
   }, [workspaces, selection]);
+
+  const { portraitUrl, userAvatarUrl } = useCallPortraits(workspaces);
+
+
 
   const toggleTheme = useCallback(async () => {
     const next: ThemeId = theme === 'paper' ? 'obsidian' : 'paper';
@@ -485,7 +488,11 @@ export const MobileWorkspaceHome: React.FC<MobileWorkspaceHomeProps> = ({
           title={headerTitle}
           statusDot={headerDot}
           onOpenHostSheet={() => setHostSheetOpen(true)}
-          showBack={section !== 'chat'}
+          onStartCall={() => {
+            setIncomingCall(true);
+            voiceStartRef.current?.();
+          }}
+          showBack={section === 'settings'}
           onBack={() => setSection('chat')}
           showNewChat={section === 'chat' && isConnected && !isSecondarySession}
           showSessionBadges={section === 'chat' && isConnected}
@@ -554,6 +561,13 @@ export const MobileWorkspaceHome: React.FC<MobileWorkspaceHomeProps> = ({
                 onMetaChange={setChatMeta}
                 incomingShareText={incomingShareText}
                 incomingShareAttachment={incomingShareAttachment}
+                voiceStartHook={(start) => {
+                  voiceStartRef.current = start;
+                }}
+                voiceStopHook={(stop) => {
+                  voiceStopRef.current = stop;
+                }}
+                onStartCall={() => setIncomingCall(true)}
                 onClearIncomingShareText={() => setIncomingShareText(null)}
                 onClearIncomingShareAttachment={() => setIncomingShareAttachment(null)}
                 onSelectSession={(next) => {
@@ -623,6 +637,17 @@ export const MobileWorkspaceHome: React.FC<MobileWorkspaceHomeProps> = ({
           drawerProps={drawerProps}
         />
       )}
+
+      <MobileIncomingCall
+        open={incomingCall}
+        portraitUrl={portraitUrl}
+        userAvatarUrl={userAvatarUrl}
+        onHangup={() => {
+          setIncomingCall(false);
+          resetCallStream();
+          voiceStopRef.current?.();
+        }}
+      />
 
       <MobileWorkspaceOverlays
         hostSheetOpen={hostSheetOpen}

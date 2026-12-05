@@ -9,6 +9,8 @@
 //! 第 11 节 PBKDF2-HMAC-SHA256 向量，它覆盖了 RFC 6070 用来验同一套机制的
 //! 全部要点：块编号（大端）、迭代链 U1..Uc、多块输出与不足 4 字节的尾块。
 
+use std::io::Write;
+
 use super::super::{GatewayAuth, GatewayIdentity};
 use super::*;
 use crate::application::ExternalEventEnvelope;

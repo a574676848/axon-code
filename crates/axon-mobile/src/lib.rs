@@ -91,7 +91,11 @@ pub struct MobileAppState {
 pub fn init_mobile_core(client_root: Option<PathBuf>) {
     static INIT: Once = Once::new();
     INIT.call_once(|| {
-        install_client_identity(ClientIdentity::app());
+        install_client_identity(ClientIdentity::app().with_device_info(
+            crate::android_tls::device_model(),
+            crate::android_tls::os_version(),
+            Some(env!("CARGO_PKG_VERSION").to_owned()),
+        ));
         if let Some(root) = client_root {
             axon_client_core::connection::store::install_client_root(root);
         }

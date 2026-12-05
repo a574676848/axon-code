@@ -35,6 +35,11 @@ export interface InputDockProps {
     /** 新建会话后能力事实仍在加载中（尚未确定只读或未登记）。 */
     capabilityPending?: boolean;
   };
+  /**
+   * 通话页字幕出口：ASR 中间识别结果每次变化写一次，空串表示这条散场。
+   * 桌面端不传；写入端是输入坞本身，订阅端只有通话页的字幕块。
+   */
+  voiceCaptionSink?: (text: string) => void;
   /** 是否可提交。 */
   enabled: boolean;
   /**
@@ -128,6 +133,8 @@ export interface InputDockProps {
   mobile?: boolean;
   /** 外部入口（附件面板的「打电话」）请求切换连续语音：每次自增触发一次。 */
   voiceStartToken?: number;
+  /** 外部入口请求结束连续语音（挂断电话等）：令牌每次自增收一次线，与 Esc 走同一收口。 */
+  voiceStopToken?: number;
   /** 自定义附件选择回调；未传时回退桌面内置 picker。 */
   onPickAttachment?: () => void;
 }

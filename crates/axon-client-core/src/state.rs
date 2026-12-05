@@ -53,6 +53,8 @@ pub struct DesktopState {
     pub session_order: HashMap<String, Vec<String>>,
     /// 本应用新建、尚未产生 Interaction 的车道。
     pub pending_sessions: Vec<PendingSession>,
+    /// 已被用户从客户端列表移除、但远端仍存在的云档案工作区标识。
+    pub hidden_workspaces: Vec<String>,
     /// 上一次在原生目录选择器中选中的目录，用于下次打开时的初始位置。
     pub last_workspace_dir: Option<String>,
     /// 是否发送系统通知；缺省视为开启。
@@ -93,6 +95,7 @@ impl Default for DesktopState {
             session_title: HashMap::new(),
             session_order: HashMap::new(),
             pending_sessions: Vec::new(),
+            hidden_workspaces: Vec::new(),
             last_workspace_dir: None,
             notifications_enabled: default_notifications_enabled(),
             theme: None,
@@ -113,6 +116,7 @@ impl DesktopState {
             session_title: projection.session_title.clone(),
             session_order: projection.session_order.clone(),
             pending_sessions: projection.pending_sessions.clone(),
+            hidden_workspaces: projection.hidden_workspaces.clone(),
             last_workspace_dir: client.last_workspace_dir.clone(),
             notifications_enabled: client.notifications_enabled,
             theme: client.theme.clone(),
@@ -130,6 +134,7 @@ impl DesktopState {
             session_title: self.session_title.clone(),
             session_order: self.session_order.clone(),
             pending_sessions: self.pending_sessions.clone(),
+            hidden_workspaces: self.hidden_workspaces.clone(),
         }
     }
 }

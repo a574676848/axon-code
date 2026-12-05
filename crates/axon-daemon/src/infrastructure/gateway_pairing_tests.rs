@@ -26,16 +26,17 @@ fn pairing_create_and_redeem_is_strictly_one_time_and_hides_plaintext_on_disk() 
             &session.pair_token,
             &key_store,
             Some("iPhone 16 Pro"),
+            None,
             Some("192.168.1.25"),
         )
         .expect("首次兑换必须成功");
-    assert_eq!(issued.label, "axon-app-iPhone 16 Pro");
+    assert_eq!(issued.label, "iPhone 16 Pro");
     assert!(key_store.verify(&issued.plaintext).is_some());
 
     // 同一配对码第二次兑换或从原句柄重放必须立即拒绝。
     assert_eq!(
         pairing_store
-            .redeem(&session.pair_token, &key_store, Some("other"), None)
+            .redeem(&session.pair_token, &key_store, Some("other"), None, None)
             .err(),
         Some(GatewayPairingError::InvalidOrExpired)
     );
@@ -57,6 +58,7 @@ fn expired_or_forged_pairing_token_is_rejected() {
                 &key_store,
                 None,
                 None,
+                None,
                 session.expires_at_ms + 1,
             )
             .err(),
@@ -64,7 +66,7 @@ fn expired_or_forged_pairing_token_is_rejected() {
     );
     assert_eq!(
         pairing_store
-            .redeem("axon_pair_forged_secret", &key_store, None, None)
+            .redeem("axon_pair_forged_secret", &key_store, None, None, None)
             .err(),
         Some(GatewayPairingError::InvalidOrExpired)
     );
