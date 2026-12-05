@@ -8,6 +8,7 @@ repository.workspace = true
 [dependencies]
 axon-eventlog = { path = "../axon-eventlog" }
 axon-agent-runtime = { path = "../axon-agent-runtime" }
+axon-config = { path = "../axon-config" }
 axon-crypto = { path = "../axon-crypto" }
 axon-domain = { path = "../axon-domain" }
 axon-logger = { path = "../axon-logger" }
@@ -22,7 +23,7 @@ axon-voice-bridge = { path = "../axon-voice-bridge" }
 axon-rustls-provider = { path = "../axon-rustls-provider" }
 nnnoiseless.workspace = true
 serde.workspace = true
-axum.workspace = true
+axum = { workspace = true, features = ["query"] }
 base64.workspace = true
 chrono.workspace = true
 flate2.workspace = true

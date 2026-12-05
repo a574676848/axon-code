@@ -10,6 +10,8 @@ mod event_stream_bridge_subscribers;
 mod event_stream_bridge_telemetry;
 mod external_event_ingress;
 mod interaction_ingress;
+/// 通知的 durable 写入、wire 发布与唤醒回合。
+mod notification_service;
 mod primary_turn_service;
 mod primary_turn_sessions;
 mod primary_turn_worker_pool;
@@ -40,6 +42,7 @@ pub use interaction_ingress::{
     InteractionIngressPolicyError, InteractionIngressReceipt, NoActiveTurnSteerSink,
     PrimaryTurnIngress,
 };
+pub use notification_service::GatewayNotificationService;
 pub use primary_turn_service::{
     LeaseLostHook, PrimaryTurnErrorLayer, PrimaryTurnFailure, PrimaryTurnRequest,
     PrimaryTurnRunner, PrimaryTurnRunnerError, PrimaryTurnService, PrimaryTurnServiceError,

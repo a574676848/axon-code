@@ -17,6 +17,7 @@ use tokio_tungstenite::tungstenite::protocol::Message as TungsteniteMessage;
 use super::super::gateway_kernel::{
     GatewayContext, GatewayEventStream, GatewaySubscriptionRequest,
 };
+use super::super::gateway_websocket_notifications;
 use super::super::gateway_websocket_turns;
 use super::gateway_websocket_event::WsEventRequest;
 use super::gateway_websocket_frames::{
@@ -268,6 +269,20 @@ async fn handle_request(
                     &subscribe_id,
                     &workspace_id,
                     turns_session_id,
+                    event_sender,
+                    subscriptions,
+                    socket,
+                )
+                .await;
+            }
+            if let Some(notifications_session_id) =
+                gateway_websocket_notifications::notifications_target(&subscribe_id)
+            {
+                return gateway_websocket_notifications::handle_subscribe(
+                    context,
+                    &subscribe_id,
+                    &workspace_id,
+                    notifications_session_id,
                     event_sender,
                     subscriptions,
                     socket,

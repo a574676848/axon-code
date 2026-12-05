@@ -495,7 +495,7 @@ function failSubmit(
         });
         // 这一轮从未到达后端，用独立的未送达终态收口：既不再显示「生成回复中」，
         // 也不会被当成一次真正的执行失败。
-        return { ...warned, status: 'undelivered', activity: null, elapsedMs: null };
+        return { ...warned, status: 'undelivered', activity: null, activityPhase: null, elapsedMs: null };
       });
     }
     return state;

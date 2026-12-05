@@ -172,9 +172,10 @@ export function workingStatusPrimary(
   turn: TurnState | null,
   loading = false,
   turnNumber = 0,
+  includeRoute = true,
 ): string {
   if (loading) return '正在加载会话…';
-  const phase = turnPhase(turn);
+  const phase = turnPhase(turn, includeRoute);
   return turnNumber > 0 ? `第 ${turnNumber} 轮 · ${phase}` : phase;
 }
 
@@ -193,7 +194,7 @@ const WAIT_HINT_MS = 5_000;
 const TOOL_IN_FLIGHT: ReadonlySet<string> = new Set(['running', 'started', 'waiting']);
 
 /** 本轮此刻的真实阶段；只有确实没有阶段事实时才退回中性句。 */
-function turnPhase(turn: TurnState | null): string {
+function turnPhase(turn: TurnState | null, includeRoute = true): string {
   if (turn === null) return PREPARING_PHASE;
   /*
    * 一次遍历取全三份阶段事实：这一行在流式期间每帧都要重算，因此既不建中间数组，
@@ -216,10 +217,10 @@ function turnPhase(turn: TurnState | null): string {
     }
     if (cell.role === 'assistant' && cell.streaming) streaming = true;
   }
-  const route = turn.providerRoute;
+  const route = includeRoute ? turn.providerRoute : null;
   if (runningTool !== null) return routeWith(route, `工具执行中（第 ${runningTool} 个）`);
   if (reasoning) return routeWith(route, '思考中');
-  const activity = turn.activity;
+  const activity = includeRoute ? turn.activity : turn.activityPhase;
   if (activity !== null && activity.trim().length > 0) return activity;
   if (streaming) return '生成中';
   /*
@@ -268,9 +269,10 @@ export function workingLineOf(
   queued: number,
   loading: boolean,
   turnNumber = 0,
+  includeRoute = true,
 ): WorkingLine {
   return {
-    primary: workingStatusPrimary(turn, loading, turnNumber),
+    primary: workingStatusPrimary(turn, loading, turnNumber, includeRoute),
     elapsedMs: turn?.elapsedMs ?? null,
     queued,
     interruptible: !loading,

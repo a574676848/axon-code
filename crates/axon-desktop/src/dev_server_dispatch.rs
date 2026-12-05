@@ -571,6 +571,15 @@ pub(crate) fn dispatch(command: &str, args: &Value) -> Result<Value, String> {
             });
             Ok(Value::Null)
         }
+        "conversation_watch_notifications" => {
+            conversation::stream::shared().watch(
+                conversation::SubscribeTarget::SessionNotifications {
+                    workspace_id: as_str("workspaceId")?,
+                    session_id: as_str("sessionId")?,
+                },
+            );
+            Ok(Value::Null)
+        }
         "conversation_unsubscribe" => {
             conversation::stream::shared().unsubscribe(&as_str("subscribeId")?);
             Ok(Value::Null)

@@ -24,5 +24,6 @@ pub(super) fn wire_event_transaction_name(kind: &WireEventKind) -> &'static str 
         WireEventKind::TokenBudgetReminder(_) => "runtime_event:wire:TokenBudgetReminder",
         WireEventKind::ContextRollover(_) => "runtime_event:wire:ContextRollover",
         WireEventKind::UserQuestion(_) => "runtime_event:wire:UserQuestion",
+        WireEventKind::Notification(_) => "runtime_event:wire:Notification",
     }
 }

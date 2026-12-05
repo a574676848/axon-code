@@ -21,6 +21,7 @@ serde_json = { workspace = true }
 tauri = { version = "2.12.1", features = ["custom-protocol"] }
 tauri-plugin-opener = "2.7.0"
 tokio = { workspace = true, features = ["rt", "rt-multi-thread", "net", "time", "sync", "macros"] }
+ureq = { workspace = true }
 url = { workspace = true }
 
 [target.'cfg(target_os = "android")'.dependencies]

@@ -36,6 +36,7 @@ import {
 import { AlertCircleIcon, AxonLogo, ChevronLeftIcon, GlobeIcon } from '@axon/ui-core/icons';
 import { registerBackHandler, triggerHaptic } from '../layout/nativeBridge';
 import { MobileProfileList } from './MobileProfileList';
+import { checkForUpdate, openUpdatePrompt, useMobileUpdate } from './mobileUpdate';
 
 export interface MobileSettingsDetailProps {
   /** 当前打开的设置分区。 */
@@ -73,6 +74,7 @@ export const MobileSettingsDetail: React.FC<MobileSettingsDetailProps> = ({
   notificationsEnabled,
   onToggleNotifications,
 }) => {
+  const update = useMobileUpdate();
   const [config, setConfig] = useState<ConfigReadResult | null>(null);
   const [sysInfo, setSysInfo] = useState<SystemInfo | null>(null);
   const [loading, setLoading] = useState(false);
@@ -308,12 +310,14 @@ export const MobileSettingsDetail: React.FC<MobileSettingsDetailProps> = ({
                 </div>
               )}
 
-              {section === 'voice' && <VoiceSettings onChanged={onConfigChanged} />}
+              {section === 'voice' && (
+                <VoiceSettings compact onChanged={onConfigChanged} />
+              )}
               {section === 'mcp' && <McpSettings />}
               {section === 'skills' && <SkillsSettings />}
               {section === 'pricing' && (
                 <div className="overflow-x-auto">
-                  <PricingSettings />
+                  <PricingSettings compact />
                 </div>
               )}
               {section === 'usage' && (
@@ -401,10 +405,48 @@ export const MobileSettingsDetail: React.FC<MobileSettingsDetailProps> = ({
                     <Text size="sm" className="block">
                       {BRAND_SLOGAN}
                     </Text>
-                    <Text tone="secondary" size="xs" className="block">
+                   <Text tone="secondary" size="xs" className="block">
                       客户端版本 {sysInfo?.app_version ?? '未知'}
                       {sysInfo?.github ? ` · ${sysInfo.github.license}` : ''}
                     </Text>
+                  </div>
+
+                  {/* 关于页是主动入口：没拿到新版本时也要能自己查一次，
+                      否则只能等启动检测的结论，用户无法确认「到底有没有更新」。 */}
+                  <div className="w-full max-w-[320px] space-y-2 pt-1">
+                    {update.result?.error ? (
+                      <Banner
+                        tone="danger"
+                        icon={<AlertCircleIcon size={14} />}
+                        title={update.result.error}
+                      />
+                    ) : update.acting !== null ? (
+                      <Text tone="secondary" size="xs" className="block">
+                        {update.acting}
+                      </Text>
+                    ) : update.result !== null ? (
+                      <Text tone="secondary" size="xs" className="block">
+                        {update.result.update_available
+                          ? `发现新版本 ${update.result.latest}`
+                          : `已是最新版本 ${update.result.current}`}
+                      </Text>
+                    ) : null}
+                    <Button
+                      variant={update.result?.update_available ? 'primary' : 'outline'}
+                      className="w-full min-h-[44px]"
+                      disabled={update.phase === 'checking' || update.acting !== null}
+                      onClick={() => {
+                        triggerHaptic('selection');
+                        if (update.result?.update_available) openUpdatePrompt();
+                        else void checkForUpdate();
+                      }}
+                    >
+                      {update.phase === 'checking'
+                        ? '正在检测…'
+                        : update.result?.update_available
+                          ? '立即更新'
+                          : '检查更新'}
+                    </Button>
                   </div>
                 </div>
               )}

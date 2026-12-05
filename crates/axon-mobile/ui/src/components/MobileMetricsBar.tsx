@@ -25,6 +25,9 @@ const SHORT_METRIC_LABELS: Record<string, string> = {
   generationRate: '生成速率',
   plan: '计划',
   lsp: 'LSP',
+  // 剩余上下文与推理统计也会出现在分段里；缺映射时回落成英文 kind，界面必须全中文。
+  remaining: '剩余',
+  reasoning: '推理',
 };
 
 /**
@@ -34,10 +37,20 @@ const SHORT_METRIC_LABELS: Record<string, string> = {
  * `工具调用 · 成功率 · 0%`）。明细卡里标题已经点明是哪一项，再整串显示等于
  * 把标签念两遍，所以这里按最后一个分隔符切开，只留右侧的数值。
  */
-function metricValueOnly(text: string): string {
+function metricValueOnly(kind: string, text: string): string {
+  /*
+   * 先把已知标签剥掉，再谈分隔符。
+   *
+   * 耗时与速率的读数本身就带空格（`耗时 3m 45s`、`速率 12.3 tok/s`），按最后一个空格
+   * 切会把读数切碎、只剩尾巴，标题已经点明是哪一项，这里必须留下整段读数。
+   */
+  const label = SHORT_METRIC_LABELS[kind];
+  if (label !== undefined && text.startsWith(`${label} `)) {
+    return text.slice(label.length + 1).trim();
+  }
   const dot = text.lastIndexOf('·');
   if (dot >= 0) return text.slice(dot + 1).trim();
-  const space = text.lastIndexOf(' ');
+  const space = text.indexOf(' ');
   if (space >= 0) return text.slice(space + 1).trim();
   return text;
 }
@@ -208,7 +221,9 @@ export const MobileMetricsBar: React.FC<MobileMetricsBarProps> = ({ metrics }) =
                         : 'text-text-primary'
                   }`}
                 >
-                  {metricValueOnly(seg.text)}
+                  {seg.kind === 'generationRate' && metrics.generationTpsX10 !== null
+                    ? formatTokensPerSecondX10(metrics.generationTpsX10)
+                    : metricValueOnly(seg.kind, seg.text)}
                 </Text>
               </Panel>
             ))}

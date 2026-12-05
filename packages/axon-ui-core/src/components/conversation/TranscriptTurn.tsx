@@ -167,8 +167,18 @@ export const TurnBlock = React.memo<TurnBlockProps>(
     /*
      * 移动端把轮次收尾的指标单元整块撤下：它不是对话内容，九段读数在窄屏里只会
      * 把正文顶走。桌面端仍按原样平铺。
+     *
+     * 「过程不完整」这类截断提示在移动端一并撤下：窄屏没有可回放的阅读空间，
+     * 它只会把一整段解释性长文插进时间线中间。判定用投影给这一格的标识后缀
+     * （`:truncated`），不依赖文案，改字也不会重新冒出来。
      */
-    const visibleCells = mobile ? cells.filter((cell) => cell.role !== 'summary') : cells;
+    const visibleCells = mobile
+      ? cells.filter(
+          (cell) =>
+            cell.role !== 'summary' &&
+            !(cell.role === 'notice' && cell.id.endsWith(':truncated')),
+        )
+      : cells;
     /*
      * 折行在排序之后：相邻说的是**显示上**相邻。排序会把待接手的用户消息挪到轮末，
      * 若先折再看顺序，两次中间隔着别的东西的观察动作会被错并成一次。

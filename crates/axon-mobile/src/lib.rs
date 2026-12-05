@@ -39,7 +39,8 @@ use commands::conversation::{
     conversation_session_jobs, conversation_session_live, conversation_session_questions,
     conversation_session_subagents, conversation_set_active_session,
     conversation_settle_silent_turn, conversation_stop_job, conversation_submit,
-    conversation_unsubscribe, conversation_watch, conversation_watch_turns,
+    conversation_unsubscribe, conversation_watch, conversation_watch_notifications,
+    conversation_watch_turns,
 };
 use commands::gateway_extra::{
     attachment_pick, config_read, cron_get, input_history_append, input_history_list,
@@ -68,6 +69,7 @@ use commands::settings::{
     skills_remove, system_info, voice_channel_profile_remove, voice_channel_profile_upsert,
     voice_config_apply, voice_config_read,
 };
+use commands::update::{check_update, update_download, update_install};
 use commands::voice::{
     voice_audio, voice_cancel, voice_microphone_status, voice_open_microphone_settings,
     voice_playback_drained, voice_runtime_status, voice_start, voice_stop, voice_tts,
@@ -177,6 +179,7 @@ pub fn run() {
             conversation_history_events,
             conversation_session_questions,
             conversation_watch,
+            conversation_watch_notifications,
             conversation_watch_turns,
             conversation_unsubscribe,
             conversation_interrupt,
@@ -271,6 +274,9 @@ pub fn run() {
             mobile_push_deep_link,
             mobile_sync_system_bars,
             mobile_haptic,
+            check_update,
+            update_download,
+            update_install,
             voice_start,
             voice_audio,
             voice_stop,

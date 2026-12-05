@@ -4,26 +4,26 @@
 mod bridge_voice;
 #[path = "gateway_event_options.rs"]
 mod event_options;
+use super::gateway_debounce::GatewayDebouncer;
 use event_options::prepare_event_content;
 pub use event_options::{EVENT_CONTENT_INLINE_LIMIT_CHARS, GatewayEventOptions};
-
-use super::gateway_debounce::GatewayDebouncer;
 #[path = "gateway_live_facts.rs"]
 pub mod live_facts;
 #[path = "gateway_session_cache.rs"]
 mod session_cache;
 #[path = "gateway_session_routing.rs"]
 mod session_routing;
+#[path = "gateway_bridge_session_streams.rs"]
+mod session_streams;
 use super::gateway_kernel::{
     GatewayEgress, GatewayEvent, GatewayEventStream, GatewayIngress, GatewayKernelError,
-    GatewayReplayReport, GatewaySessionLive, GatewaySessionTurnsRequest,
-    GatewaySubscriptionRequest,
+    GatewayReplayReport, GatewaySessionLive, GatewaySessionNotificationsRequest,
+    GatewaySessionTurnsRequest, GatewaySubscriptionRequest,
 };
 use super::gateway_replay::{
     DEFAULT_GATEWAY_REPLAY_PAGE_SIZE, interaction_status_event, live_ceiling_cursor,
     subscribe_and_replay,
 };
-use super::gateway_session_turns_stream::SessionTurnsStream;
 use crate::application::event_stream_bridge::STREAM_RESET_REASON_GENERATION_CHANGE;
 use crate::application::{
     EventStreamBridge, EventStreamSubscription, ExternalEventEnvelope, ExternalEventIngress,
@@ -391,7 +391,7 @@ where
 
 impl<S, C> GatewayEgress for DaemonGatewayBridge<S, C>
 where
-    S: RuntimeStore + Clone + 'static,
+    S: RuntimeStore + axon_session::NotificationStore + Clone + 'static,
     C: RuntimeClock + Clone + 'static,
 {
     fn subscribe(
@@ -466,13 +466,15 @@ where
         &self,
         request: GatewaySessionTurnsRequest,
     ) -> Result<Box<dyn GatewayEventStream>, GatewayKernelError> {
-        let workspace_id = non_empty(request.workspace_id, "workspace_id")?;
-        let session_id = DaemonSessionId::new(request.session_id)
-            .map_err(|error| GatewayKernelError::Ingress(error.to_string()))?;
-        let admission = self.admission_of(&session_id, self.dependencies.clock.now_ms())?;
-        self.authorize_session(&workspace_id, &admission)?;
-        let stream = SessionTurnsStream::new(self.dependencies.store.clone(), session_id)?;
-        Ok(Box::new(stream))
+        session_streams::subscribe_session_turns(self, request)
+    }
+
+    /// 会话通知订阅：只校验会话可读；流本身按节拍差分读通知行，不走 durable 回放。
+    fn subscribe_session_notifications(
+        &self,
+        request: GatewaySessionNotificationsRequest,
+    ) -> Result<Box<dyn GatewayEventStream>, GatewayKernelError> {
+        session_streams::subscribe_session_notifications(self, request)
     }
 }
 

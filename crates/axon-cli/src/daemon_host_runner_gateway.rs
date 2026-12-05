@@ -6,10 +6,11 @@ use std::sync::Arc;
 use axon_config::{RemoteGatewayConfig, RemotePushConfig, RemoteTunnelConfig};
 use axon_daemon::{
     EventProviderRegistry, EventStreamBridge, GatewayHttpRouteHandler, GatewayKernel,
-    HttpGatewayAdapter, MdnsGatewayAdapter, MobilePushDispatcher, MobilePushDispatcherConfig,
-    MobilePushStore, PushPrivacyMode, SessionEventObserver, VoiceFrontBrain, VoiceRuntimeHandle,
-    VoiceSessionControl,
+    GatewayNotificationService, HttpGatewayAdapter, MdnsGatewayAdapter, MobilePushDispatcher,
+    MobilePushDispatcherConfig, MobilePushStore, PushPrivacyMode, SessionEventObserver,
+    VoiceFrontBrain, VoiceRuntimeHandle, VoiceSessionControl,
     infrastructure::gateway_auth::{GatewayKeyStore, GatewayPairingStore},
+    infrastructure::gateway_http::GatewayNotificationBackend,
 };
 use axon_tunnel_host::{
     TunnelConnectionState, TunnelHostAdapter, TunnelHostConfig, TunnelHostStatusHandle,
@@ -183,12 +184,31 @@ pub(super) fn create_mobile_push_wiring(
     ))
 }
 
+/// 装配通知应用服务：复用宿主的存储、事件桥与当前代际。
+///
+/// 必须在 Host 启动之后调用：通知 `wire_event` 与会话事件共用同一道代际围栏，
+/// 宿主尚未启动时拿不到可用的 Host 记录。
+pub(super) fn create_notification_backend(
+    host: &super::CliDaemonHost,
+    wake_hook: Arc<dyn Fn() + Send + Sync>,
+) -> Result<Arc<dyn GatewayNotificationBackend>, String> {
+    Ok(Arc::new(GatewayNotificationService::new(
+        host.store().clone(),
+        super::DaemonEventPublisher,
+        super::SystemClock,
+        host.stream_bridge(),
+        host.host_record().map_err(|error| error.to_string())?,
+        Some(wake_hook),
+    )))
+}
+
 pub(super) struct GatewayAdapterWiring {
     pub gateway_config: RemoteGatewayConfig,
     pub tunnel_adapter: Arc<TunnelHostAdapter>,
     pub event_providers: Arc<EventProviderRegistry>,
     pub route_handler: Arc<dyn GatewayHttpRouteHandler>,
     pub pairing_store: Option<Arc<GatewayPairingStore>>,
+    pub notification_backend: Option<Arc<dyn GatewayNotificationBackend>>,
     pub voice_runtime_handle: VoiceRuntimeHandle,
     pub voice_front_brain: Arc<dyn VoiceFrontBrain>,
     pub voice_session_control: Arc<dyn VoiceSessionControl>,
@@ -204,6 +224,7 @@ pub(super) fn register_and_start_gateways(
         event_providers,
         route_handler,
         pairing_store,
+        notification_backend,
         voice_runtime_handle,
         voice_front_brain,
         voice_session_control,
@@ -219,6 +240,9 @@ pub(super) fn register_and_start_gateways(
     .with_voice_session_control(voice_session_control);
     if let Some(pairing_store) = pairing_store {
         http_adapter = http_adapter.with_pairing_store(pairing_store);
+    }
+    if let Some(notification_backend) = notification_backend {
+        http_adapter = http_adapter.with_notification_backend(notification_backend);
     }
     gateway_kernel
         .register_adapter(Arc::new(http_adapter))

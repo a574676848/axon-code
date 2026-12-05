@@ -55,6 +55,11 @@ import {
   applyUserMessage,
   foldStreamUsage,
 } from './cells';
+import {
+  applyNotification,
+  dismissNotification,
+  type WireNotificationEvent,
+} from './notifications';
 import { failureReportFromPayload } from '../failureReport';
 import { replayReceiptOf, replayTruncationNotice } from '../replayTruncation';
 import {
@@ -69,6 +74,10 @@ import {
 import { pruneSettledQuestions } from '../questions';
 import { mergeSubagent, subagentRow } from './subagents';
 import type { ConversationState, TranscriptCell, TurnState } from './state';
+
+/** 会话通知订阅的两类事件类型；与 daemon 的 `SessionNotificationsStream` 一致。 */
+const EVENT_TYPE_NOTIFICATION = 'notification';
+const EVENT_TYPE_NOTIFICATION_DISMISSED = 'notification.dismissed';
 import {
   activeTurnIndex,
   appendTurnSummary,
@@ -148,6 +157,20 @@ function applyFrame(
   const withCursor = cursor === state.cursor ? state : { ...state, cursor };
   const subscribeOwner =
     typeof frame.subscribeId === 'string' ? subscribedInteractionId(frame.subscribeId) : '';
+  /*
+   * 通知是会话级事实，必须在轮次归属解析之前截获：它不建轮、不借道任何轮次，
+   * 因此不会落到 ownerId 的早退分支里。
+   */
+  if (frame.eventType === EVENT_TYPE_NOTIFICATION) {
+    const notification = parsePayload<WireNotificationEvent>(frame.payloadJson);
+    return notification === null ? withCursor : applyNotification(withCursor, notification);
+  }
+  if (frame.eventType === EVENT_TYPE_NOTIFICATION_DISMISSED) {
+    const dismissed = parsePayload<{ notificationId?: string }>(frame.payloadJson);
+    return dismissed?.notificationId
+      ? dismissNotification(withCursor, dismissed.notificationId)
+      : withCursor;
+  }
   if (frame.eventType === EVENT_TYPE_WIRE) {
     const envelope = parsePayload<WireEventEnvelope>(frame.payloadJson);
     if (envelope === null) return withCursor;
@@ -335,6 +358,7 @@ function applyWireEvent(
     return withTurn(state, position, (turn) => ({
       ...turn,
       activity: providerActivity(provider),
+      activityPhase: providerPhaseText(provider),
       providerRoute: providerRouteOf(provider),
     }));
   }
@@ -391,6 +415,11 @@ function applyWireEvent(
     return withTurn(state, position, (turn) =>
       refreshLiveSummary(applyUsage(turn, usage), nowMs),
     );
+  }
+
+  const notification = wirePayload<WireNotificationEvent>(kind, 'notification');
+  if (notification !== null) {
+    return applyNotification(state, notification);
   }
 
   const error = wirePayload<WireRuntimeFailure>(kind, 'runtimeError');
@@ -546,31 +575,39 @@ function compactionStatus(kind: string | undefined): string {
   }
 }
 
-/** provider 实时阶段文案。 */
-function providerActivity(status: WireProviderStatus): string {
-  const route = `${status.provider}/${status.model}`;
+/** provider 实时阶段的纯文案，不含渠道前缀。 */
+function providerPhaseText(status: WireProviderStatus): string {
   switch (status.phase) {
     case 'connecting':
-      return `${route} 正在连接`;
+      return '正在连接';
     case 'connected':
-      return `${route} 已连接`;
+      return '已连接';
     case 'generating':
-      return `${route} 生成中`;
+      return '生成中';
     case 'retrying':
-      return `${route} 传输重试（第 ${status.attemptIndex} 次）`;
+      return `传输重试（第 ${status.attemptIndex} 次）`;
     case 'failed':
       return status.errorMessage !== undefined
-        ? `${route} 请求失败：${status.errorMessage}`
-        : `${route} 请求失败`;
-    case 'failover': {
-      // 换渠道要把「从哪家换到哪家」都写出来：只写目标的话，前一家已经失败的
-      // 事实就从这一行消失了，读起来像是凭空多出一个供应商。
-      const next = `${status.nextProvider ?? ''}/${status.nextModel ?? ''}`;
-      return next === '/' ? `${route} 正在切换渠道` : `${route} → ${next} 正在切换渠道`;
-    }
+        ? `请求失败：${status.errorMessage}`
+        : '请求失败';
+    case 'failover':
+      return '正在切换渠道';
     default:
-      return route;
+      return '';
   }
+}
+
+/** provider 实时阶段文案：渠道加纯阶段词。 */
+function providerActivity(status: WireProviderStatus): string {
+  const route = `${status.provider}/${status.model}`;
+  if (status.phase === 'failover') {
+    // 换渠道要把「从哪家换到哪家」都写出来：只写目标的话，前一家已经失败的
+    // 事实就从这一行消失了，读起来像是凭空多出一个供应商。
+    const next = `${status.nextProvider ?? ''}/${status.nextModel ?? ''}`;
+    return next === '/' ? `${route} 正在切换渠道` : `${route} → ${next} 正在切换渠道`;
+  }
+  const phase = providerPhaseText(status);
+  return phase.length === 0 ? route : `${route} ${phase}`;
 }
 
 /**

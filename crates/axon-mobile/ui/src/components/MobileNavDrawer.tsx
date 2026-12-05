@@ -8,6 +8,7 @@ import { Banner, Chip, ListRow, StateDot, Text } from '@axon/ui-core/components/
 import type { ArchivedFilter } from '@axon/ui-core/components/ViewOptionsMenu';
 import { MobileBottomSheet } from './MobileBottomSheet';
 import { MobileProfileList } from './MobileProfileList';
+import { MobileUpdateHint } from './MobileUpdateHint';
 import { triggerHaptic } from '../layout/nativeBridge';
 import {
   AlertCircleIcon,
@@ -472,6 +473,7 @@ export const MobileNavDrawer: React.FC<MobileNavDrawerProps> = ({
       </div>
 
       <div className="p-2.5 hairline-t border-border-hairline">
+        <MobileUpdateHint />
         <Button
           variant={section === 'settings' ? 'primary' : 'outline'}
           size="sm"

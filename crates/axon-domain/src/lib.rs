@@ -86,6 +86,8 @@ mod tool;
 #[path = "model/user_question.rs"]
 mod user_question;
 
+#[path = "model/notification.rs"]
+mod notification;
 pub use activity::{ActivityQuery, ActivitySnapshot};
 pub use attachment::{
     AttachmentKind, AttachmentPromptPolicy, AttachmentRef, AttachmentReviewState,
@@ -151,6 +153,10 @@ pub use model::{
 pub use model_channel::{
     DEFAULT_CHANNEL_PRIORITY, DEFAULT_CHANNEL_WEIGHT, ModelChannelCandidate, ModelChannelPlan,
     ModelChannelSelection,
+};
+pub use notification::{
+    InteractionKind, MAX_NOTIFICATION_CORRELATION_KEY_CHARS, MAX_NOTIFICATION_TITLE_CHARS,
+    NOTIFICATION_WAKE_SOURCE_PREFIX, NotificationStatus,
 };
 pub use observability::{
     HealthStatus, HealthTimelineBucket, HeatmapBucket, MetricDelta, RealtimeSummaryMetrics,

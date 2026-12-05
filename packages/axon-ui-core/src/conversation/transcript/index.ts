@@ -26,6 +26,7 @@ export {
   type TokenUsage,
   type TranscriptCell,
   type TurnState,
+  type NotificationCell,
 } from './state';
 
 export {

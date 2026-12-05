@@ -75,7 +75,7 @@ pub(super) async fn authorize_header_async(state: &GatewayHttpState, headers: &H
 }
 
 /// 异步校验请求凭据（多 Key 时卸载到阻塞池）。
-pub(super) async fn authorize_request_async(
+pub(in crate::infrastructure) async fn authorize_request_async(
     state: &GatewayHttpState,
     headers: &HeaderMap,
     uri: &Uri,

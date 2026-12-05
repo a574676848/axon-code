@@ -221,16 +221,24 @@ pub trait GatewayEgress: Send + Sync {
         &self,
         request: GatewaySessionTurnsRequest,
     ) -> Result<Box<dyn GatewayEventStream>, GatewayKernelError>;
+
+    /// 会话级通知订阅：按会话推送通知卡片所需的 wire 事实。
+    ///
+    /// 默认不支持：仅实现了正文与轮次头的网关替身不必为此多写一段空实现；
+    /// 生产网关会覆盖它。通知不属于任何用户轮次，因此不能借道 Interaction 订阅。
+    fn subscribe_session_notifications(
+        &self,
+        _request: GatewaySessionNotificationsRequest,
+    ) -> Result<Box<dyn GatewayEventStream>, GatewayKernelError> {
+        Err(GatewayKernelError::Ingress(
+            "该网关实现不支持会话通知订阅".to_owned(),
+        ))
+    }
 }
 
-/// 轮次头订阅请求：只跟一条会话的轮次清单。
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct GatewaySessionTurnsRequest {
-    /// 会话所属 Workspace。
-    pub workspace_id: String,
-    /// 目标会话。
-    pub session_id: String,
-}
+#[path = "gateway_kernel_session_requests.rs"]
+mod session_requests;
+pub use session_requests::{GatewaySessionNotificationsRequest, GatewaySessionTurnsRequest};
 
 /// 事件订阅请求；Workspace/Session 由调用方解析，不在 Kernel 固定。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -370,6 +378,15 @@ impl GatewayContext {
     ) -> Result<Box<dyn GatewayEventStream>, GatewayKernelError> {
         self.ensure_running()?;
         self.egress.subscribe_session_turns(request)
+    }
+
+    /// 建立会话通知订阅；排空或停止后拒绝新订阅。
+    pub fn subscribe_session_notifications(
+        &self,
+        request: GatewaySessionNotificationsRequest,
+    ) -> Result<Box<dyn GatewayEventStream>, GatewayKernelError> {
+        self.ensure_running()?;
+        self.egress.subscribe_session_notifications(request)
     }
 
     /// 按稳定 ID 查询外部交互结果；排空或停止后拒绝查询。

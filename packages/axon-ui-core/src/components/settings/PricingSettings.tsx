@@ -85,7 +85,12 @@ function syncNotice(result: SyncPricingResult): string {
   }
 }
 
-export const PricingSettings: React.FC = () => {
+export interface PricingSettingsProps {
+  /** 窄屏：规则列表用卡片代替横向表格，避免固定列宽撑破屏幕。 */
+  compact?: boolean;
+}
+
+export const PricingSettings: React.FC<PricingSettingsProps> = ({ compact = false }) => {
   const [rules, setRules] = useState<PriceRule[] | null>(null);
   const [autoSync, setAutoSync] = useState<PricingAutoSyncReport | null>(null);
   const [query, setQuery] = useState('');
@@ -284,7 +289,7 @@ export const PricingSettings: React.FC = () => {
         />
 
         <div className="flex items-center gap-3 px-3.5 pt-2.5 pb-2">
-          <div className="w-[240px] shrink-0">
+          <div className={compact ? 'flex-1 min-w-0' : 'w-[240px] shrink-0'}>
             <Input
               icon={<SearchIcon size={13} />}
               value={query}
@@ -329,6 +334,55 @@ export const PricingSettings: React.FC = () => {
                 ) : undefined
               }
             />
+          ) : compact ? (
+            <div className="space-y-2">
+              {visible.map((rule) => (
+                <div key={rule.id} className="rounded-lg border border-border-hairline px-3 py-2.5">
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <Text size="row" truncate title={rule.modelPattern}>
+                        {rule.modelPattern}
+                      </Text>
+                      <Text tone="tertiary" size="2xs" truncate className="block">
+                        {pricingStyleLabel(rule.pricingStyle, true)} · 优先级 {rule.priority} ·{' '}
+                        {formatRuleTime(rule.updatedAtMs)}
+                      </Text>
+                    </div>
+                    <div className="flex shrink-0 items-center gap-0.5">
+                      <IconButton
+                        label={`编辑 ${rule.modelPattern}`}
+                        onClick={() => setEditing(rule)}
+                      >
+                        <EditIcon size={13} />
+                      </IconButton>
+                      <IconButton
+                        label={`删除 ${rule.modelPattern}`}
+                        onClick={() => setRemoving(rule)}
+                      >
+                        <TrashIcon size={13} />
+                      </IconButton>
+                    </div>
+                  </div>
+                  <div className="mt-1.5 grid grid-cols-2 gap-x-3 gap-y-0.5">
+                    <Text tone="secondary" size="2xs" className="block">
+                      输入 {formatPriceCellFixed(rule.inputPricePerMMicros)}
+                    </Text>
+                    <Text tone="secondary" size="2xs" className="block">
+                      输出 {formatPriceCellFixed(rule.outputPricePerMMicros)}
+                    </Text>
+                    <Text tone="secondary" size="2xs" className="block">
+                      缓存读 {formatPriceCellFixed(rule.cacheReadPricePerMMicros)}
+                    </Text>
+                    <Text tone="secondary" size="2xs" className="block">
+                      缓存写 {formatPriceCellFixed(rule.cacheWritePricePerMMicros)}
+                    </Text>
+                    <Text tone="secondary" size="2xs" className="block">
+                      倍率 {formatMultiplier(rule.multiplierBasisPoints)}×
+                    </Text>
+                  </div>
+                </div>
+              ))}
+            </div>
           ) : (
             <table className="w-full table-fixed border-separate border-spacing-0">
               <thead>

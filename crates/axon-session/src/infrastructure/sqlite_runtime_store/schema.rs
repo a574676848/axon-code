@@ -11,6 +11,11 @@ use std::sync::{Mutex, PoisonError};
 mod schema_session_facts;
 use schema_session_facts::{PROJECTION_EPOCH_DDL, SESSION_JOB_DDL, SESSION_PLAN_DDL};
 
+/// 通知能力的 `inbox` 迁移：通知分型列与领取队列的局部索引。
+#[path = "schema_notification.rs"]
+mod schema_notification;
+use schema_notification::NOTIFICATION_INBOX_MIGRATION;
+
 use rusqlite::{Connection, TransactionBehavior};
 
 use super::schema_context_snapshot::CONTEXT_SNAPSHOT_DDL;
@@ -45,7 +50,9 @@ impl SchemaKind {
             // 16：新增 projection_state 投影水位（异步投影补齐的起点，只加表）。
             // 17：新增 projection_log_identity 日志身份（长度与修改时刻），用于发现日志被重写。
             // 18：新增 session_plan / session_job 会话级事实投影与 projection_epoch 回填标记。
-            Self::Control => 18,
+            // 19：inbox 增通知分型与展示字段（kind/title/notify_status/icon/wake/
+            //     correlation_key/expires_at_ms/payload_json）以及撤回时间。
+            Self::Control => 19,
             // 2：三张保留期表各增一个以 expires_at_ms 前导的清理索引，清批不再整索引扫描。
             Self::Outbox => 2,
         }
@@ -53,15 +60,17 @@ impl SchemaKind {
 
     /// 从旧版本升到当前版本的迁移步骤，按 `from` 升序排列。
     ///
-    /// 只允许「加表 / 加索引」这类**不改动既有表**的语句：迁移在 `prepare_schema` 的
-    /// IMMEDIATE 事务里执行，失败整体回滚；并且必须幂等（`IF NOT EXISTS`），因为版本号
-    /// 只在事务末尾写入，崩溃后重入会再执行一次。`ALTER`、`DROP` 与数据回填不在这一层，
-    /// 它们需要各自的备份与回滚设计。
+    /// 迁移在 `prepare_schema` 的 IMMEDIATE 事务里执行，失败整体回滚；并且必须幂等，
+    /// 因为版本号只在事务末尾写入，崩溃后重入会再执行一次。因此这里只登记两类语句：
+    /// 使用 `IF NOT EXISTS` 的加表/加索引，以及**只增列、不改既有列语义**的
+    /// `ALTER TABLE ... ADD COLUMN`（带默认值，存量行因此有确定语义）。`DROP`、
+    /// 改列类型与数据回填仍不在这一层，它们需要各自的备份与回滚设计。
     const fn migrations(self) -> &'static [(i64, &'static [&'static str])] {
         match self {
             // 15 升 16：投影水位表。旧库打开时补建，新库由 DDL 直接建。
             // 16 升 17：日志身份表，用来发现「事件日志被外部重写、投影还停在旧内容」。
             // 17 升 18：会话级计划快照与作业清单投影，外加回填标记。
+            // 18 升 19：inbox 通知列。存量行按「用户输入且唤醒」补齐，行为与升级前一致。
             Self::Control => &[
                 (15, &[PROJECTION_STATE_DDL]),
                 (16, &[PROJECTION_LOG_IDENTITY_DDL]),
@@ -69,6 +78,7 @@ impl SchemaKind {
                     17,
                     &[SESSION_PLAN_DDL, SESSION_JOB_DDL, PROJECTION_EPOCH_DDL],
                 ),
+                (18, NOTIFICATION_INBOX_MIGRATION),
             ],
             Self::Outbox => &[],
         }
@@ -453,6 +463,19 @@ const CONTROL_DDL: &str = "
             reasoning_effort TEXT,
             session_id TEXT NOT NULL,
             tool_summary TEXT NOT NULL DEFAULT '',
+            -- 记录分型：user_input / system_notice / notification。领取队列只消费 user_input。
+            kind TEXT NOT NULL DEFAULT 'user_input',
+            -- 通知展示字段；用户输入保持 NULL。
+            title TEXT,
+            notify_status TEXT,
+            icon TEXT,
+            -- 用户输入恒为 1；通知按提交方声明。
+            wake INTEGER NOT NULL DEFAULT 1,
+            correlation_key TEXT,
+            expires_at_ms INTEGER,
+            payload_json TEXT,
+            -- 撤回时间：通知列表只返回未撤回且未过期的行。
+            dismissed_at_ms INTEGER,
             -- 派发轮的终态（understood / rejected / interrupted）：只有 source_channel='agent'
             -- 的行会被写，正常入站轮的终态仍在 work_item 上。
             terminal_kind TEXT
@@ -467,6 +490,11 @@ const CONTROL_DDL: &str = "
             ON inbox(scope_json, source_channel, received_at_ms DESC, interaction_id DESC);
         CREATE INDEX IF NOT EXISTS inbox_session_recent
             ON inbox(session_id, received_at_ms DESC, interaction_id DESC);
+        CREATE INDEX IF NOT EXISTS inbox_session_kind_recent
+            ON inbox(session_id, kind, received_at_ms DESC, interaction_id DESC);
+        CREATE INDEX IF NOT EXISTS inbox_claimable_recent
+            ON inbox(received_at_ms, interaction_id)
+            WHERE kind='user_input' AND terminal_kind IS NULL;
         CREATE TABLE IF NOT EXISTS resume_pointer (
             singleton_key TEXT PRIMARY KEY NOT NULL,
             session_id TEXT NOT NULL,

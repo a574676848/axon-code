@@ -25,9 +25,14 @@ import { VoiceWave } from '../conversation/VoiceWave';
 export interface VoiceInputSettingsProps {
   /** 外部配置变更时递增，用于触发重新探测提供方运行态。 */
   refreshKey?: number;
+  /** 窄屏：收起说明文字，标签与控件上下堆叠，控件占满整行。 */
+  compact?: boolean;
 }
 
-export const VoiceInputSettings: React.FC<VoiceInputSettingsProps> = ({ refreshKey = 0 }) => {
+export const VoiceInputSettings: React.FC<VoiceInputSettingsProps> = ({
+  refreshKey = 0,
+  compact = false,
+}) => {
   const [devices, setDevices] = useState<InputDevice[]>([
     { id: SYSTEM_DEFAULT_DEVICE, label: '系统默认麦克风' },
   ]);
@@ -100,26 +105,28 @@ export const VoiceInputSettings: React.FC<VoiceInputSettingsProps> = ({ refreshK
 
   return (
     <Panel className="px-3.5 py-3">
-      <div className="flex items-start justify-between gap-4">
+      <div className={compact ? 'flex flex-col gap-2.5' : 'flex items-start justify-between gap-4'}>
         <div className="min-w-0 space-y-0.5">
           <div className="flex items-center gap-2">
-            <Text size="sm" strong>
+            <Text size="sm" strong className="whitespace-nowrap">
               输入设备
             </Text>
             <Chip tone={runtime === null ? 'neutral' : runtime.available ? 'ok' : 'danger'}>
               {runtime === null ? '检测中' : runtime.available ? '已就绪' : '未就绪'}
             </Chip>
           </div>
-          <Text tone="secondary" size="xs" className="block">
-            指定录音麦克风，首次授权后显示设备名
-          </Text>
+          {!compact && (
+            <Text tone="secondary" size="xs" className="block">
+              指定录音麦克风，首次授权后显示设备名
+            </Text>
+          )}
           {runtime?.available === false && (
             <Text size="xs" tone="danger" className="block">
               配置供应商、ASR / TTS 产品与密钥后生效
             </Text>
           )}
         </div>
-        <div className="flex shrink-0 items-center gap-2">
+        <div className={compact ? 'flex items-center gap-2' : 'flex shrink-0 items-center gap-2'}>
           <Select
             label="输入设备"
             value={deviceId}
@@ -129,7 +136,7 @@ export const VoiceInputSettings: React.FC<VoiceInputSettingsProps> = ({ refreshK
               setSelectedDeviceId(next);
               setDeviceId(next);
             }}
-            className="w-[220px]"
+            className={compact ? 'flex-1 min-w-0' : 'w-[220px]'}
           />
           <IconButton
             label={previewing ? '停止试听' : '试听麦克风'}

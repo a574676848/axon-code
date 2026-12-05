@@ -37,6 +37,7 @@ ws://<remote.gateway.http_bind>/gateway/v1/ws
 {"type":"ping"}
 {"type":"subscribe","subscribeId":"interaction:<interaction-id>","workspaceId":"<workspace-id>","interactionId":"<interaction-id>","resumeCursor":"<cursor>"}
 {"type":"subscribe","subscribeId":"session-turns:<session-id>","workspaceId":"<workspace-id>"}
+{"type":"subscribe","subscribeId":"session-notifications:<session-id>","workspaceId":"<workspace-id>"}
 {"type":"unsubscribe","subscribeId":"<subscribe-id>"}
 {"type":"submit","sourceChannel":"jira","eventId":"AX-1024","workspaceId":"<workspace-id>","sessionId":"<session-id>","observedAtMs":1730000000000,"expiresAtMs":1730086400000,"content":"事件正文","replyChannel":"jira","replyDestination":"AX-1024","localFiles":[],"model":"","reasoningEffort":""}
 ```
@@ -57,6 +58,7 @@ ws://<remote.gateway.http_bind>/gateway/v1/ws
 - `session-turns:` 的 `subscribed` 回执带 `baseline`：`latestInteractionId` / `latestInteractionStatus` / `latestInteractionReceivedAtMs`，表示订阅建立那一刻这条流已经知道的最新一轮。**正确顺序是「先订阅、收到 subscribed、再读索引」**；如果实现只能先读索引，则必须在收到 `subscribed` 后拿 `baseline.latestInteractionId` 与索引里的最新一轮比对，不一致就再读一次索引。否则两次动作之间新建的那一轮会被折进基线，`interaction.created` 永不播报。
 - 正文订阅的 `subscribed` 可能带 `replayTruncated` 与 `resumeCursor`：前者为真表示这次 durable 回放**是残缺的**，后者是**真正读到的位置**（不是会话尾游标）。两者必须一起读：当作完整历史渲染会永久漏掉中间段，续订时拿会话尾游标又会把缺口跳过。正确做法是按 `resumeCursor` 续订，并在界面上说明「历史仅显示到第 N 帧」。截断时实时帧可能与已重放的帧重叠，按序号去重即可，**重复可以接受，丢帧不行**。
 - `resumeCursor` 用于从既有游标续读；省略时从头回放。
+- `session-notifications:<id>` 是**会话级通知**订阅，与正文、轮次头并存。通知不归属任何用户轮次：首帧把该会话当前未撤回、未过期的最多 200 条补一遍（客户端因此重开会话也能看到历史），之后只推新增与状态变化；撤回与过期在最多 2 秒的后一拍以 `notification.dismissed` 告知。这条流不推进 `resumeCursor`，`cursor` 恒为空，`replay` 恒为 `false`——断线重连靠重新订阅补齐，不要拿它当 durable 回放。服务端按到达时间**升序**推送，客户端仍应按 `atMs` 判定新旧，防止乱序覆盖。
 
 ## 服务端帧
 
@@ -66,12 +68,16 @@ ws://<remote.gateway.http_bind>/gateway/v1/ws
 {"type":"unsubscribed","subscribeId":"interaction:<interaction-id>"}
 {"type":"accepted","receipt":{"interactionId":"...","accepted":true,"deduplicated":false}}
 {"type":"event","subscribeId":"interaction:<interaction-id>","event_type":"wire_event","payload":{...},"cursor":"<cursor>","replay":true}
+{"type":"event","subscribeId":"session-notifications:<session-id>","event_type":"notification","payload":{"notificationId":"...","kind":"notification","title":"Codex 进度","summary":"Rust release 编译完成","status":"running","icon":"tool/codex","wake":false,"atMs":1730000000000,"correlationKey":"task:1","links":[],"progress":{"current":3,"total":6}},"cursor":null,"replay":false}
+{"type":"event","subscribeId":"session-notifications:<session-id>","event_type":"notification.dismissed","payload":{"notificationId":"..."},"cursor":null,"replay":false}
 {"type":"error","error":"<code>"}
 {"type":"error","error":"<code>","subscribeId":"<subscribe-id>"}
 {"type":"error","error":"event_rejected","reason":"<原因码>","message":"<中文原因>"}
 ```
 
 事件帧的字段命名是混合的，解析时不要按单一风格推断：`type` 与 `subscribeId` 为 camelCase，`event_type`、`payload`、`cursor`、`replay` 为 snake_case；`payload` 是**内嵌的 JSON 对象**，不再套一层字符串转义。`replay` 为 `true` 表示历史回放帧。
+
+通知帧的 `payload` 是 `WireNotificationEvent`（`kind` 恒为 `notification`），字段与 `POST /gateway/v1/notifications` 的报文体一致；`atMs` 为服务端到达时间，客户端按它判新旧。同一条连接上通知帧与正文帧交错到达，按 `subscribeId` 前缀（`session-notifications:` / `interaction:` / `session-turns:`）分流即可，互不干扰。
 
 订阅一个**已经终态**的 Interaction 时，这次回放以一条终态帧收口，且排在全部 durable 事件之后：
 

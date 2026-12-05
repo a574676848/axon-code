@@ -5,6 +5,7 @@
 
 mod event;
 mod memory_surface;
+mod notification;
 mod provider_status;
 mod snapshot;
 mod token_budget_event;
@@ -22,6 +23,12 @@ pub use event::{
     is_provider_retry_lifecycle,
 };
 pub use memory_surface::memory_surface_text_is_user_visible;
+pub use notification::{
+    WIRE_NOTIFICATION_ICONS, WIRE_NOTIFICATION_KIND_NOTIFICATION,
+    WIRE_NOTIFICATION_KIND_SYSTEM_NOTICE, WIRE_NOTIFICATION_STATUSES, WireNotificationEvent,
+    WireNotificationLink, WireNotificationProgress, wire_notification_icon_is_valid,
+    wire_notification_kind_is_valid, wire_notification_status_is_valid,
+};
 pub use provider_status::{WireProviderStatus, WireProviderStatusPhase, WireProviderTransport};
 pub use snapshot::{
     WireFocusedInteraction, WireInputMode, WireInputPanelState, WireRenderTimelineItem,

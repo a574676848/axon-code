@@ -496,6 +496,7 @@ export const ConversationView: React.FC<ConversationViewProps> = ({
                       <ConversationStream
                         sessionKey={shown.key}
                         turns={shown.turns}
+                        notifications={conversation.state.notifications}
                         followToken={followToken}
                         hasOlder={conversation.hasOlder}
                         loadingOlder={conversation.loadingOlder}

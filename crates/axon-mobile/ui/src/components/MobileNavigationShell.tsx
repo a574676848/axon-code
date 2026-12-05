@@ -8,6 +8,7 @@ import { Text } from '@axon/ui-core/components/ui/surfaces';
 import { ClockIcon, IconPanelLeft, PlusIcon, SettingsIcon } from '@axon/ui-core/icons';
 import { triggerHaptic } from '../layout/nativeBridge';
 import { MobileHostSheet } from './MobileHostSheet';
+import { MobileUpdateHint } from './MobileUpdateHint';
 import {
   MobileNavDrawer,
   type MobileNavDrawerProps,
@@ -51,13 +52,16 @@ export const MobileMediumRail: React.FC<MobileMediumRailProps> = ({
     >
       <ClockIcon size={18} />
     </IconButton>
-    <IconButton
-      label="设置"
-      className="min-w-[44px] min-h-[44px] mobile-pressable mt-auto"
-      onClick={() => onSelectSection('settings')}
-    >
-      <SettingsIcon size={18} />
-    </IconButton>
+    <div className="mt-auto flex flex-col items-center gap-2">
+      <MobileUpdateHint compact />
+      <IconButton
+        label="设置"
+        className="min-w-[44px] min-h-[44px] mobile-pressable"
+        onClick={() => onSelectSection('settings')}
+      >
+        <SettingsIcon size={18} />
+      </IconButton>
+    </div>
   </aside>
 );
 

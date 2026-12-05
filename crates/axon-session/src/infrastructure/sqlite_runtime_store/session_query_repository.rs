@@ -17,16 +17,17 @@ use rusqlite::Row;
 /// 缺失」的车道照样能列出，与旧口径相同。
 const SELECT_SESSION_SUMMARIES: &str = "SELECT ids.session_id, latest.content, latest.source_channel, \
         latest.scope_json, latest.audience_json, latest.reply_route_json, latest.updated_at_ms, \
-        (SELECT COUNT(*) FROM inbox AS c WHERE c.session_id = ids.session_id), \
+        (SELECT COUNT(*) FROM inbox AS c WHERE c.session_id = ids.session_id AND c.kind='user_input'), \
         (SELECT COUNT(*) FROM inbox AS c JOIN work_items AS w ON w.inbox_id = c.interaction_id \
-         WHERE c.session_id = ids.session_id AND w.status = 'running'), \
-        (SELECT MIN(f.received_at_ms) FROM inbox AS f WHERE f.session_id = ids.session_id), \
+         WHERE c.session_id = ids.session_id AND c.kind='user_input' AND w.status = 'running'), \
+        (SELECT MIN(f.received_at_ms) FROM inbox AS f \
+         WHERE f.session_id = ids.session_id AND f.kind='user_input'), \
         COALESCE(s.title, '') \
      FROM (SELECT DISTINCT session_id FROM inbox \
-           WHERE session_id IS NOT NULL AND session_id <> '') AS ids \
+           WHERE session_id IS NOT NULL AND session_id <> '' AND kind='user_input') AS ids \
      JOIN inbox AS latest ON latest.session_id = ids.session_id \
       AND latest.interaction_id = (SELECT x.interaction_id FROM inbox AS x \
-                                   WHERE x.session_id = ids.session_id \
+                                   WHERE x.session_id = ids.session_id AND x.kind='user_input' \
                                    ORDER BY x.received_at_ms DESC, x.interaction_id DESC LIMIT 1) \
      LEFT JOIN sessions AS s ON s.session_id = ids.session_id \
      ORDER BY latest.updated_at_ms DESC";

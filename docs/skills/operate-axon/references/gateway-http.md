@@ -35,6 +35,9 @@ Authorization: Bearer <token>
 | `POST /gateway/v1/events` | 通用外部事件，`sourceChannel` 由报文体指定，不调用 provider 解析脚本 |
 | `POST /gateway/v1/events/<provider>` | 已完成归一化的 provider 信封，报文体即解析脚本的输出契约 |
 | `POST /gateway/v1/events/<provider>/raw` | provider 原生报文，交给该 provider 的解析脚本归一化 |
+| `POST /gateway/v1/notifications` | 提交一条通知；`wake=false` 只落库并发布 `wire_event`，不创建回合；`wake=true` 额外派生一轮独立的系统唤醒回合 |
+| `GET /gateway/v1/notifications?sessionId=<id>&limit=<n>` | 按会话列出未撤回、未过期的通知，按到达时间倒序；`limit` 缺省 50、上限 200 |
+| `DELETE /gateway/v1/notifications/<notificationId>?sessionId=<id>` | 撤回一条通知；幂等，重复撤回不报错 |
 | `GET /gateway/v1/interactions/<interactionId>` | 查询指定交互的处理结果 |
 | `POST /gateway/v1/pair/redeem` | 凭一次性 `pairToken`（可选 `deviceName`、`platform`、`osVersion`、`appVersion`）兑换普通 Key（`id`、`label`、`plaintext`、`createdAtMs`），免预先 Bearer Token，单次核销即失效；`label` 直接取 `deviceName`（不再加前缀），客户端信息随 Key 落盘 |
 | `/api/v1/...` | 扩展路由族，见下节 |
@@ -45,6 +48,38 @@ Authorization: Bearer <token>
 - 必须带 `Content-Length`，否则 411；
 - 请求头上限 16 KiB，报文体上限 300 MiB；大内容不在传输层裁剪，而是在进入事件流之前按预算落归档（见 `docs/tool-schema.md`）；
 - 受理成功返回 `202` 与回执 JSON，字段为 `interactionId`、`accepted`、`deduplicated`。
+
+### 通知入口
+
+`POST /gateway/v1/notifications` 的报文体同样使用 camelCase 且拒绝未知字段：
+
+```json
+{
+  "notificationId": "codex-task-20261205-3",
+  "sessionId": "<session-id>",
+  "workspaceId": "<workspace-id>",
+  "source": { "channel": "cli-delegation", "tool": "codex", "taskId": "20261205-..." },
+  "title": "Codex 进度",
+  "summary": "Rust release 编译完成",
+  "status": "running",
+  "icon": "tool/codex",
+  "wake": false,
+  "observedAtMs": 1796467943361,
+  "expiresAtMs": 1796554343361,
+  "correlationKey": "task:20261205-184246",
+  "progress": { "current": 3, "total": 6, "label": "替换版本目录" },
+  "links": [{ "label": "安装日志", "href": "file:///..." }]
+}
+```
+
+- `notificationId`、`sessionId`、`source.channel`、`title`、`summary`、`observedAtMs` 必填；`workspaceId` 为空时按会话归属补齐，非空时必须是该会话所属 Workspace。
+- `status` 取 `info` / `running` / `success` / `warning` / `error`，缺省 `info`；`icon` 取 `tool/claude`、`tool/codex`、`tool/opencode`、`check`、`alert`、`clock`、`info`，缺省 `info`。
+- `wake` 缺省 `false`。`false` 只落库并发布 `wire_event`；`true` 额外派生一轮 `notification-wake:` 来源的独立回合，回合正文以「系统通知：」开头。
+- `links[].href` 只接受 `http://`、`https://`、`file://`、`axon://` 前缀。
+- 同一会话 `notificationId` 重复提交会覆盖摘要、状态、进度与链接，不新增记录；提交成功返回 `202 {"notificationId":"...","accepted":true}`。
+- 列表返回 `{"notifications":[...]}`，每项在通知字段之外带 `sessionId`、`workspaceId`、`source` 与可选 `expiresAtMs`。撤回返回 `{"notificationId":"...","dismissed":true}`。
+
+通知入口的稳定错误码：`invalid_json`（400，JSON 或字段形状错误）、`invalid_event`（400，字段取值不合规）、`session_missing`（404，目标会话不存在）、`workspace_mismatch`（409，会话不属于该 Workspace）、`event_expired`（410，已过期）、`rate_limited`（429，同一会话提交过于频繁，默认每 60 秒 60 条）、`gateway_unavailable`（503，通知服务未装配或持久化失败）。
 
 ### 通用事件报文体
 

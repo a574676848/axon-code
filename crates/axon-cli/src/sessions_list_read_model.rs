@@ -215,23 +215,25 @@ fn read_inbox_facts(
                     FROM work_items AS w
                     JOIN inbox AS i ON i.interaction_id = w.inbox_id
                    WHERE w.status = 'running'
+                     AND i.kind = 'user_input'
                      AND i.session_id IN (SELECT session_id FROM scoped)
                    GROUP BY i.session_id
               )
          SELECT sc.session_id,
-                (SELECT COUNT(*) FROM inbox AS i WHERE i.session_id = sc.session_id),
-                (SELECT CASE WHEN TRIM(i.client) = '' THEN i.source_channel ELSE i.client END
-                   FROM inbox AS i WHERE i.session_id = sc.session_id
+                (SELECT COUNT(*) FROM inbox AS i WHERE i.session_id = sc.session_id AND i.kind = 'user_input'),
+               (SELECT CASE WHEN TRIM(i.client) = '' THEN i.source_channel ELSE i.client END
+                   FROM inbox AS i WHERE i.session_id = sc.session_id AND i.kind = 'user_input'
                   ORDER BY i.received_at_ms ASC, i.interaction_id ASC LIMIT 1),
-                (SELECT json_extract(i.reply_route_json, '$.destination')
-                   FROM inbox AS i WHERE i.session_id = sc.session_id
+               (SELECT json_extract(i.reply_route_json, '$.destination')
+                   FROM inbox AS i WHERE i.session_id = sc.session_id AND i.kind = 'user_input'
                   ORDER BY i.received_at_ms ASC, i.interaction_id ASC LIMIT 1),
-                (SELECT CASE WHEN TRIM(i.client) = '' THEN i.source_channel ELSE i.client END
-                   FROM inbox AS i WHERE i.session_id = sc.session_id
+               (SELECT CASE WHEN TRIM(i.client) = '' THEN i.source_channel ELSE i.client END
+                   FROM inbox AS i WHERE i.session_id = sc.session_id AND i.kind = 'user_input'
                   ORDER BY i.received_at_ms DESC, i.interaction_id DESC LIMIT 1),
-                (SELECT i.scope_json FROM inbox AS i WHERE i.session_id = sc.session_id
+               (SELECT i.scope_json FROM inbox AS i
+                 WHERE i.session_id = sc.session_id AND i.kind = 'user_input'
                   ORDER BY i.received_at_ms DESC, i.interaction_id DESC LIMIT 1),
-                (SELECT i.content FROM inbox AS i WHERE i.session_id = sc.session_id
+               (SELECT i.content FROM inbox AS i WHERE i.session_id = sc.session_id AND i.kind = 'user_input'
                   ORDER BY i.received_at_ms ASC, i.interaction_id ASC LIMIT 1),
                 COALESCE(r.running_count, 0)
            FROM scoped AS sc

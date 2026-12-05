@@ -1,4 +1,6 @@
-use super::{AudienceContext, DaemonSessionId, ReplyRoute, ScopeRef};
+use super::{
+    AudienceContext, DaemonSessionId, InteractionKind, NotificationStatus, ReplyRoute, ScopeRef,
+};
 use serde::{Deserialize, Deserializer, Serialize, de::Error as _};
 use std::fmt;
 
@@ -7,6 +9,11 @@ pub const MAX_INTERACTION_ID_LENGTH: usize = 128;
 
 /// Interaction 内容的最大字符数。
 pub const MAX_INTERACTION_CONTENT_LENGTH: usize = 100_000;
+
+/// `wake` 字段缺省值：用户输入默认唤醒。
+const fn default_wake() -> bool {
+    true
+}
 
 /// 系统自身派发的 Interaction 渠道标识。
 ///
@@ -237,6 +244,30 @@ pub struct InteractionRecord {
     pub status: InteractionStatus,
     /// 接收时间（毫秒）。
     pub received_at_ms: u64,
+    /// 记录分型：用户输入 / 系统提示 / 通知。
+    #[serde(default)]
+    pub kind: InteractionKind,
+    /// 通知标题；用户输入为 `None`。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// 通知状态；用户输入为 `None`。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notify_status: Option<NotificationStatus>,
+    /// 图标枚举字符串；用户输入为 `None`。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
+    /// 是否允许唤醒主 turn；用户输入恒为 `true`。
+    #[serde(default = "default_wake")]
+    pub wake: bool,
+    /// 通知聚合键；同键在端侧折叠为一条。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub correlation_key: Option<String>,
+    /// 通知过期时间（Unix 毫秒）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at_ms: Option<u64>,
+    /// 进度、链接等扩展载荷（JSON 字符串；`Value` 不实现 `Eq`，这里保留原始 JSON）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub payload: Option<String>,
 }
 
 impl<'de> Deserialize<'de> for InteractionRecord {
@@ -260,6 +291,22 @@ impl<'de> Deserialize<'de> for InteractionRecord {
             model: Option<String>,
             status: InteractionStatus,
             received_at_ms: u64,
+            #[serde(default)]
+            kind: InteractionKind,
+            #[serde(default)]
+            title: Option<String>,
+            #[serde(default)]
+            notify_status: Option<NotificationStatus>,
+            #[serde(default)]
+            icon: Option<String>,
+            #[serde(default = "default_wake")]
+            wake: bool,
+            #[serde(default)]
+            correlation_key: Option<String>,
+            #[serde(default)]
+            expires_at_ms: Option<u64>,
+            #[serde(default)]
+            payload: Option<String>,
         }
 
         let data = InteractionRecordData::deserialize(deserializer)?;
@@ -277,6 +324,14 @@ impl<'de> Deserialize<'de> for InteractionRecord {
         record.attachments = data.attachments;
         record.model = data.model;
         record.status = data.status;
+        record.kind = data.kind;
+        record.title = data.title;
+        record.notify_status = data.notify_status;
+        record.icon = data.icon;
+        record.wake = data.wake;
+        record.correlation_key = data.correlation_key;
+        record.expires_at_ms = data.expires_at_ms;
+        record.payload = data.payload;
         Ok(record)
     }
 }
@@ -313,6 +368,14 @@ impl InteractionRecord {
             reasoning_effort: None,
             status: InteractionStatus::Received,
             received_at_ms,
+            kind: InteractionKind::UserInput,
+            title: None,
+            notify_status: None,
+            icon: None,
+            wake: true,
+            correlation_key: None,
+            expires_at_ms: None,
+            payload: None,
         })
     }
 }

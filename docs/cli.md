@@ -47,7 +47,12 @@ axon gateway --help                    # 管理 Gateway 多 Key、扫码配对�
 axon gateway pair [--relay <URL>]      # 生成移动端一次性扫码配对二维码（启用穿透或传 --relay 时嵌入穿透参数）
 axon gateway tunnel status             # 查看零配置内网穿透配置、宿主指纹与实时会话统计
 axon gateway push devices              # 查看已登记的移动端推送设备脱敏摘要（支持 --format text|json）
+axon notify send --session <id> --title <t> --summary <s> [--status info|running|success|warning|error] [--icon <icon>] [--correlation-key <k>] [--wake | --passive] [--expires-in 1h] [--json]
+axon notify list --session <id> [--limit 50] [--json]
+axon notify dismiss --session <id> --notification <id> [--json]
 ```
+
+`axon notify` 让脚本或外部工具把任务进度写成通知：默认只展示，不创建回合；`--wake` 才额外触发一轮独立回合。同一 `--correlation-key` 的通知会在桌面与移动端折叠为一条并保留最新状态；`axon notify list` 返回未撤回、未过期的历史通知，`axon notify dismiss` 撤回指定通知。网络地址与凭据复用当前 `axon` 客户端配置。
 
 `setup` 在本地验证并原子写入配置；手工修改 `config.toml` 或相邻 `.env` 后，后续命令执行时会自动重新加载。
 

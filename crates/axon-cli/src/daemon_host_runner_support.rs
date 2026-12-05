@@ -226,3 +226,12 @@ impl LogSink for GatewayAccessLog {
         }
     }
 }
+
+/// 守护进程入口的统一返回：成功只给退出码，失败信息进 stderr。
+pub(super) fn daemon_result(exit_code: u8, stderr: String) -> crate::CliRunResult {
+    crate::CliRunResult {
+        exit_code,
+        stdout: String::new(),
+        stderr,
+    }
+}

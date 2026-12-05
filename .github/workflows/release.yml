@@ -459,6 +459,127 @@ jobs:
           retention-days: 1
 
   # ──────────────────────────────────────────────
+  # 阶段一（续）：Android APK（与其它平台并行，不阻塞发布前的其它构建）
+  # ──────────────────────────────────────────────
+  android:
+    name: Build Android APK
+    needs: gate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      - name: 安装 JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: 安装 Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: 安装 NDK 与构建工具
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdkmanager --install "ndk;27.2.12479018" "platforms;android-36" "build-tools;35.0.0" > /dev/null
+          echo "NDK_HOME=${ANDROID_HOME}/ndk/27.2.12479018" >> "$GITHUB_ENV"
+
+      - name: 安装 Rust 工具链
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+
+      - name: 补齐固定工具链 target
+        run: rustup target add aarch64-linux-android
+
+      - name: 缓存 Cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: cargo-android
+          cache-targets: true
+
+      - name: 安装 cargo-tauri 与 cargo-ndk
+        shell: bash
+        run: |
+          cargo install tauri-cli --version "^2" --locked
+          cargo install cargo-ndk --locked
+
+      - name: 准备 Node 环境
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: 构建移动端前端
+        shell: bash
+        run: |
+          npm --prefix crates/axon-mobile/ui ci
+          npm --prefix crates/axon-mobile/ui run build
+
+      - name: 构建 release APK（aarch64）
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd crates/axon-mobile
+          cargo tauri android build --apk --target aarch64 \
+            --config '{"build":{"beforeBuildCommand":""}}'
+
+      # 签名材料走仓库 Secrets。缺任何一项都退化为 unsigned：
+      # 宁可发布一个能装但需用户手动确认的包，也不要让整条发布流水线因为密钥缺失而卡死。
+      - name: 恢复签名密钥
+        shell: bash
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          set -euo pipefail
+          if [ -z "${ANDROID_KEYSTORE_BASE64}" ]; then
+            echo "::warning::未配置 ANDROID_KEYSTORE_BASE64，将发布 unsigned 产物"
+            exit 0
+          fi
+          printf '%s' "${ANDROID_KEYSTORE_BASE64}" | base64 -d > "${RUNNER_TEMP}/axon-release.jks"
+
+      - name: 签名并规范命名 APK
+        shell: bash
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          VERSION="${GITHUB_REF_NAME#v}"
+          mkdir -p dist
+          SOURCE=$(find crates/axon-mobile/gen/android/app/build/outputs/apk -name '*.apk' | head -n 1)
+          if [ -z "${SOURCE}" ]; then
+            echo "::error::没有找到 APK 产物"
+            exit 1
+          fi
+          TARGET="dist/axon-${VERSION}-aarch64.apk"
+          if [ -n "${ANDROID_KEYSTORE_BASE64}" ]; then
+            APKSIGNER="${ANDROID_HOME}/build-tools/35.0.0/apksigner"
+            "${APKSIGNER}" sign \
+              --ks "${RUNNER_TEMP}/axon-release.jks" \
+              --ks-key-alias "${ANDROID_KEY_ALIAS}" \
+              --ks-pass "pass:${ANDROID_KEYSTORE_PASSWORD}" \
+              --key-pass "pass:${ANDROID_KEY_PASSWORD}" \
+              --out "${TARGET}" "${SOURCE}"
+            "${APKSIGNER}" verify --verbose "${TARGET}"
+          else
+            cp -f "${SOURCE}" "${TARGET}"
+          fi
+          sha256sum "${TARGET}" | awk '{print $1}' > "${TARGET}.sha256"
+          ls -l dist
+
+      - name: 上传 APK 产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-android-apk
+          path: dist/
+          retention-days: 1
+
+  # ──────────────────────────────────────────────
   # 阶段二：Windows MSI 打包（依赖 WiX）
   # ──────────────────────────────────────────────
   msi:
@@ -539,7 +660,7 @@ jobs:
   publish:
     name: Publish GitHub Release
     runs-on: ubuntu-latest
-    needs: [build, msi, macos_pkg, linux_deb]
+    needs: [build, msi, macos_pkg, linux_deb, android]
 
     steps:
       - name: 检出代码
@@ -562,7 +683,7 @@ jobs:
       - name: 生成聚合 SHA256SUMS
         run: |
           cd all-dist
-          find . \( -name "*.tar.gz" -o -name "*.zip" -o -name "*.msi" -o -name "*.pkg" -o -name "*.deb" \) \
+          find . \( -name "*.tar.gz" -o -name "*.zip" -o -name "*.msi" -o -name "*.pkg" -o -name "*.deb" -o -name "*.apk" \) \
             -not -name "*.sha256" | sort | xargs sha256sum > SHA256SUMS
           cat SHA256SUMS
 
@@ -616,6 +737,9 @@ jobs:
             sudo dpkg -i axon-*.deb
             ```
 
+            **Android — APK：**
+            下载 `axon-${{ github.ref_name }}-aarch64.apk` 安装；首次安装需在系统设置里允许该应用安装未知来源。
+
             **Homebrew：**
             ```sh
             brew tap axoncraft/tap
@@ -651,6 +775,7 @@ jobs:
             | `axon-*-aarch64-unknown-linux-gnu.deb` | Linux ARM64 (.deb, 后端) |
             | `axon-*-aarch64-apple-darwin.pkg` | macOS Apple Silicon (.pkg, 后端) |
             | `axon-*-x86_64-apple-darwin.pkg` | macOS Intel (.pkg, 后端) |
+            | `axon-*-aarch64.apk` | Android (aarch64, 移动端) |
             | `SHA256SUMS` | 所有文件校验和 |
             | `SHA256SUMS.asc` | GPG 分离签名 |
           draft: false
@@ -661,5 +786,6 @@ jobs:
             all-dist/*.msi
             all-dist/*.pkg
             all-dist/*.deb
+            all-dist/*.apk
             all-dist/SHA256SUMS
             all-dist/SHA256SUMS.asc

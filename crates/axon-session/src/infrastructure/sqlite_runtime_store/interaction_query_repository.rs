@@ -60,11 +60,14 @@ fn conclusive_branch() -> String {
 }
 
 /// 完整记录列：状态列复用同一份表达式，避免两处口径漂移。
+///
+/// 通知字段排在既有列之后：`read_record` 按固定下标读取，新增列只能追加在末尾。
 pub(super) fn inbox_columns() -> String {
     format!(
         "i.interaction_id,i.source_channel,i.source_message_id,i.scope_json,\
 i.audience_json,i.reply_route_json,i.content,{},\
-i.received_at_ms,i.attachments_json,i.model,i.reasoning_effort,i.client,i.session_id",
+i.received_at_ms,i.attachments_json,i.model,i.reasoning_effort,i.client,i.session_id,\
+i.kind,i.title,i.notify_status,i.icon,i.wake,i.correlation_key,i.expires_at_ms,i.payload_json",
         inbox_state_expr()
     )
 }
@@ -97,7 +100,8 @@ impl InteractionQueryStore for SqliteRuntimeStore {
         let connection = self.connection().map_err(runtime_error)?;
         let sql = format!(
             "SELECT i.interaction_id,{},i.received_at_ms {INBOX_STATE_JOIN} \
-             WHERE i.session_id=?1 ORDER BY i.received_at_ms DESC, i.interaction_id DESC LIMIT ?2",
+             WHERE i.session_id=?1 AND i.kind='user_input' \
+             ORDER BY i.received_at_ms DESC, i.interaction_id DESC LIMIT ?2",
             inbox_state_expr()
         );
         let mut statement = connection.prepare(&sql).map_err(storage_error)?;
@@ -171,7 +175,7 @@ impl InteractionQueryStore for SqliteRuntimeStore {
             .query_row(
                 &select_inbox(
                     "WHERE i.scope_json=?1 AND i.source_channel<>?2 AND i.source_channel<>?4 \
-                       AND i.source_message_id NOT LIKE ?3 \
+                       AND i.source_message_id NOT LIKE ?3 AND i.kind='user_input' \
                      ORDER BY i.received_at_ms DESC, i.interaction_id DESC LIMIT 1",
                 ),
                 params![
@@ -198,6 +202,7 @@ impl InteractionQueryStore for SqliteRuntimeStore {
                 &select_inbox(
                     "WHERE i.scope_json=?1 AND i.source_channel<>?2 AND i.source_channel<>?5 \
                        AND i.source_message_id NOT LIKE ?3 \
+                       AND i.kind='user_input' \
                        AND w.status=?4 \
                      ORDER BY i.received_at_ms DESC, i.interaction_id DESC LIMIT 1",
                 ),
@@ -231,7 +236,7 @@ impl InteractionQueryStore for SqliteRuntimeStore {
             .query_row(
                 &select_inbox(
                     "WHERE i.scope_json=?1 AND i.source_channel=?2 AND i.reply_route_json=?3 \
-                       AND i.source_message_id NOT LIKE ?4 AND w.status=?5 \
+                       AND i.source_message_id NOT LIKE ?4 AND i.kind='user_input' AND w.status=?5 \
                      ORDER BY i.received_at_ms DESC, i.interaction_id DESC LIMIT 1",
                 ),
                 params![
@@ -272,7 +277,7 @@ impl InteractionQueryStore for SqliteRuntimeStore {
             .query_row(
                 &select_inbox(
                     "WHERE i.source_channel<>?1 AND i.source_channel<>?3 \
-                       AND i.source_message_id NOT LIKE ?2 \
+                       AND i.source_message_id NOT LIKE ?2 AND i.kind='user_input' \
                      ORDER BY i.received_at_ms DESC, i.interaction_id DESC LIMIT 1",
                 ),
                 params![
@@ -302,7 +307,8 @@ impl InteractionQueryStore for SqliteRuntimeStore {
         // 游标为空取最近一页，给出游标取它之前一页；行值比较与排序同键，故不漏不重。
         let mut statement = connection
             .prepare(&select_inbox(
-                "WHERE i.session_id=?1 AND (?2 IS NULL OR (i.received_at_ms, i.interaction_id) < (?2, ?3)) \
+                "WHERE i.session_id=?1 AND i.kind='user_input' \
+                 AND (?2 IS NULL OR (i.received_at_ms, i.interaction_id) < (?2, ?3)) \
                  ORDER BY i.received_at_ms DESC, i.interaction_id DESC LIMIT ?4",
             ))
             .map_err(storage_error)?;
@@ -345,7 +351,8 @@ fn latest_interaction_for_channel(
         String::new()
     };
     let sql = select_inbox(&format!(
-        "WHERE i.scope_json=?1 AND i.source_channel=?2 AND i.source_message_id NOT LIKE ?3{state_clause} \
+        "WHERE i.scope_json=?1 AND i.source_channel=?2 AND i.source_message_id NOT LIKE ?3\
+         AND i.kind='user_input'{state_clause} \
          ORDER BY i.received_at_ms DESC, i.interaction_id DESC LIMIT 1"
     ));
     store

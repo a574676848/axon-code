@@ -380,18 +380,24 @@ fn with_detail(prefix: &str, status: u16, detail: &str) -> String {
     }
 }
 
-/// 把 `v1.2.3` 形态的版本拆成可比较的数字序列。
-fn version_parts(tag: &str) -> Vec<u64> {
-    tag.trim_start_matches('v')
-        .split(['.', '-', '+'])
+/// 把 `v1.2.3` 形态的版本拆成数字段与预发布标记。
+fn split_version(tag: &str) -> (Vec<u64>, bool) {
+    let trimmed = tag.trim_start_matches('v');
+    let (core, prerelease) = match trimmed.split_once('-') {
+        Some((core, _)) => (core, true),
+        None => (trimmed, false),
+    };
+    let parts = core
+        .split(['.', '+'])
         .map(|piece| piece.parse::<u64>().unwrap_or(0))
-        .collect()
+        .collect();
+    (parts, prerelease)
 }
 
 /// 判断 latest 是否比 current 更新。
 fn is_newer(latest: &str, current: &str) -> bool {
-    let left = version_parts(latest);
-    let right = version_parts(current);
+    let (left, left_prerelease) = split_version(latest);
+    let (right, right_prerelease) = split_version(current);
     for index in 0..left.len().max(right.len()) {
         let a = left.get(index).copied().unwrap_or(0);
         let b = right.get(index).copied().unwrap_or(0);
@@ -399,20 +405,20 @@ fn is_newer(latest: &str, current: &str) -> bool {
             return a > b;
         }
     }
-    false
+    right_prerelease && !left_prerelease
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
         ANONYMOUS_HOURLY_QUOTA, API_ROOT, AUTHENTICATED_HOURLY_QUOTA, Duration, Failure,
-        REPOSITORY_URL, github_info, is_newer, json_message, quota_hint, status_failure,
-        transport_failure, version_parts,
+        REPOSITORY_URL, github_info, is_newer, json_message, quota_hint, split_version,
+        status_failure, transport_failure,
     };
 
     #[test]
     fn version_comparison_handles_tags_and_lengths() {
-        assert_eq!(version_parts("v1.2.3"), vec![1, 2, 3]);
+        assert_eq!(split_version("v1.2.3").0, vec![1, 2, 3]);
         assert!(is_newer("v0.2.0", "0.1.0"));
         assert!(is_newer("1.0.1", "1.0"));
         assert!(!is_newer("v0.1.0", "0.1.0"));

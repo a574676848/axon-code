@@ -29,6 +29,7 @@ export function emptyTurn(turnId: string, nowMs: number): TurnState {
     generationOutputTokens: null,
     generationReasoningTokens: null,
     activity: null,
+    activityPhase: null,
     providerRoute: null,
     firstEventAtMs: null,
     lastEventAtMs: null,
@@ -276,6 +277,7 @@ export function settleTurn(
     ...settled,
     status,
     activity: null,
+    activityPhase: null,
     elapsedMs,
     // 收口事实只写一次：迟到帧不会把这一轮的收口时刻往后推。
     settledAt: settled.settledAt ?? settleTimestamp(settled, elapsedMs),

@@ -14,6 +14,8 @@ pub mod preferences;
 pub mod readonly;
 /// 对齐桌面端设置的网关配置、模型、语音与文档命令。
 pub mod settings;
+/// 移动端升级检测、APK 下载与系统安装器拉起命令。
+pub mod update;
 /// 移动端连续语音双脑对话命令。
 pub mod voice;
 /// 工作区与会话目录命令。

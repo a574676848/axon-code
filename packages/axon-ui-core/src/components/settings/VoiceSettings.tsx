@@ -32,9 +32,11 @@ import {
 export interface VoiceSettingsProps {
   /** 写入成功后的外层刷新回调。 */
   onChanged?: () => void;
+  /** 窄屏：收起说明文字，标签与控件上下堆叠，控件占满整行。 */
+  compact?: boolean;
 }
 
-export const VoiceSettings: React.FC<VoiceSettingsProps> = ({ onChanged }) => {
+export const VoiceSettings: React.FC<VoiceSettingsProps> = ({ onChanged, compact = false }) => {
   const [config, setConfig] = useState<VoiceConfigDto | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -183,25 +185,38 @@ export const VoiceSettings: React.FC<VoiceSettingsProps> = ({ onChanged }) => {
         />
       )}
 
-      <VoiceInputSettings refreshKey={revision} />
+      <VoiceInputSettings compact={compact} refreshKey={revision} />
 
-      <Panel className="px-3.5 py-3 flex items-center justify-between gap-4">
+      <Panel
+        className={
+          compact
+            ? 'px-3.5 py-3 flex flex-col gap-2.5'
+            : 'px-3.5 py-3 flex items-center justify-between gap-4'
+        }
+      >
         <div className="min-w-0 space-y-0.5">
-          <Text size="sm" strong className="block">
+          <Text size="sm" strong className="block whitespace-nowrap">
             前台模型
           </Text>
-          <Text size="xs" tone="secondary" className="block">
-            {frontSelection.staleCurrent
-              ? '当前值不在可用清单里（供应商已停用或模型已删除）'
-              : '语音快答与调度模型，留空跟随默认模型'}
-          </Text>
+          {!compact && (
+            <Text size="xs" tone="secondary" className="block">
+              {frontSelection.staleCurrent
+                ? '当前值不在可用清单里（供应商已停用或模型已删除）'
+                : '语音快答与调度模型，留空跟随默认模型'}
+            </Text>
+          )}
+          {compact && frontSelection.staleCurrent && (
+            <Text size="xs" tone="danger" className="block">
+              当前值不在可用清单里（供应商已停用或模型已删除）
+            </Text>
+          )}
         </div>
         <Select
           label="前台模型"
           value={frontValue}
           options={frontSelection.options}
           disabled={frontBusy}
-          className="w-64 shrink-0"
+          className={compact ? 'w-full' : 'w-64 shrink-0'}
           onChange={(next) => void handleFrontModelChange(next)}
         />
       </Panel>

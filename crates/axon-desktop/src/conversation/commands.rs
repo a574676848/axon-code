@@ -274,6 +274,30 @@ pub fn conversation_watch_turns(
     Ok(())
 }
 
+/// Tauri IPC 命令：订阅一条会话的通知。
+///
+/// 通知是会话级事实，不借道任何 Interaction；首帧会补齐尚未撤回的通知。
+#[tauri::command(async)]
+pub fn conversation_watch_notifications(
+    state: State<'_, AppState>,
+    workspace_id: String,
+    session_id: String,
+) -> Result<(), String> {
+    if session_id.trim().is_empty() {
+        return Err("会话标识不能为空".to_string());
+    }
+    if workspace_id.trim().is_empty() {
+        return Err("工作区标识不能为空".to_string());
+    }
+    state
+        .conversation
+        .watch(SubscribeTarget::SessionNotifications {
+            workspace_id,
+            session_id,
+        });
+    Ok(())
+}
+
 /// Tauri IPC 命令：取消一条订阅。
 ///
 /// 必须按**订阅标识**精确取消：每个订阅目标各持一条连接，按标识退订才不会误伤同视图

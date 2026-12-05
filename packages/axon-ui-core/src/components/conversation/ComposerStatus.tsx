@@ -64,6 +64,8 @@ export interface ComposerWorkingLineProps {
   interruptible?: boolean;
   /** 右端中断提示文案；传 null 表示保留中断能力但不显示文案（移动端没有 Esc 键）。 */
   interruptHint?: string | null;
+  /** 移动端：排队读数只留个数，不写整句。 */
+  mobile?: boolean;
 }
 
 /**
@@ -87,6 +89,7 @@ export const ComposerWorkingLine: React.FC<ComposerWorkingLineProps> = ({
   queued,
   interruptible = true,
   interruptHint = WORKING_INTERRUPT_HINT,
+  mobile = false,
 }) => {
   const elapsed = elapsedMs !== null && elapsedMs > 0 ? formatElapsedClock(elapsedMs) : undefined;
   return (
@@ -113,7 +116,7 @@ export const ComposerWorkingLine: React.FC<ComposerWorkingLineProps> = ({
       )}
       {queued > 0 && (
         <span className="shrink-0 text-meta tabular-nums text-text-tertiary">
-          另有 {queued} 条等待注入
+          {mobile ? `+${queued}` : `另有 ${queued} 条等待注入`}
         </span>
       )}
     </ComposerStatusCell>

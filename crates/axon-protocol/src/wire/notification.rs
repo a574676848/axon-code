@@ -1,0 +1,147 @@
+//! 通知 wire 协议类型（`axon.wire.v4`）。
+//!
+//! 通知是会话事件流的一部分，但不等于用户输入：`wake=false` 只做展示，
+//! `wake=true` 才允许触发下一轮。字段命名与 HTTP 入口保持 camelCase 对齐，
+//! 端侧可以直接把同一份 JSON 投影成 transcript cell。
+
+use serde::{Deserialize, Serialize};
+
+/// 通知事件种类。
+pub const WIRE_NOTIFICATION_KIND_NOTIFICATION: &str = "notification";
+/// 系统提示事件种类。
+pub const WIRE_NOTIFICATION_KIND_SYSTEM_NOTICE: &str = "system_notice";
+/// 通知状态取值。
+pub const WIRE_NOTIFICATION_STATUSES: [&str; 5] =
+    ["info", "running", "success", "warning", "error"];
+/// 通知图标取值；协议只传枚举字符串，不传图片。
+pub const WIRE_NOTIFICATION_ICONS: [&str; 7] = [
+    "tool/claude",
+    "tool/codex",
+    "tool/opencode",
+    "check",
+    "alert",
+    "clock",
+    "info",
+];
+
+/// 通知事件载荷。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WireNotificationEvent {
+    /// 通知稳定标识。
+    pub notification_id: String,
+    /// 事件种类：`notification` 或 `system_notice`。
+    pub kind: String,
+    /// 通知标题。
+    pub title: String,
+    /// 通知摘要。
+    pub summary: String,
+    /// 状态：`info` / `running` / `success` / `warning` / `error`。
+    pub status: String,
+    /// 图标枚举值。
+    pub icon: String,
+    /// 是否允许唤醒下一轮。
+    pub wake: bool,
+    /// 事件发生时间，Unix 毫秒。
+    pub at_ms: i64,
+    /// 聚合键；同键通知在端侧折叠为一条并保留最新状态。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub correlation_key: Option<String>,
+    /// 结构化进度。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub progress: Option<WireNotificationProgress>,
+    /// 可点击链接。
+    #[serde(default)]
+    pub links: Vec<WireNotificationLink>,
+}
+
+/// 通知进度。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WireNotificationProgress {
+    /// 当前进度。
+    pub current: u64,
+    /// 总量；未知时省略。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub total: Option<u64>,
+    /// 当前步骤标签。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+}
+
+/// 通知链接。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WireNotificationLink {
+    /// 链接文案。
+    pub label: String,
+    /// 链接地址。
+    pub href: String,
+}
+
+/// 判断通知种类是否在协议枚举内。
+#[must_use]
+pub fn wire_notification_kind_is_valid(kind: &str) -> bool {
+    matches!(
+        kind,
+        WIRE_NOTIFICATION_KIND_NOTIFICATION | WIRE_NOTIFICATION_KIND_SYSTEM_NOTICE
+    )
+}
+
+/// 判断通知状态是否在协议枚举内。
+#[must_use]
+pub fn wire_notification_status_is_valid(status: &str) -> bool {
+    WIRE_NOTIFICATION_STATUSES.contains(&status)
+}
+
+/// 判断通知图标是否在协议枚举内。
+#[must_use]
+pub fn wire_notification_icon_is_valid(icon: &str) -> bool {
+    WIRE_NOTIFICATION_ICONS.contains(&icon)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn notification_event_serializes_camel_case_and_skips_optional_fields() {
+        let event = WireNotificationEvent {
+            notification_id: "n-1".to_owned(),
+            kind: WIRE_NOTIFICATION_KIND_NOTIFICATION.to_owned(),
+            title: "codex".to_owned(),
+            summary: "done".to_owned(),
+            status: "running".to_owned(),
+            icon: "tool/codex".to_owned(),
+            wake: false,
+            at_ms: 1,
+            correlation_key: None,
+            progress: Some(WireNotificationProgress {
+                current: 3,
+                total: Some(6),
+                label: None,
+            }),
+            links: Vec::new(),
+        };
+        let value = serde_json::to_value(&event).expect("通知事件应可序列化");
+        assert_eq!(value["notificationId"], "n-1");
+        assert_eq!(value["atMs"], 1);
+        assert!(value.get("correlationKey").is_none());
+        assert!(value["progress"].get("label").is_none());
+        assert!(value["links"].as_array().is_some_and(Vec::is_empty));
+        let decoded: WireNotificationEvent =
+            serde_json::from_value(value).expect("通知事件应可反序列化");
+        assert_eq!(decoded, event);
+    }
+
+    #[test]
+    fn enums_match_contract() {
+        assert!(wire_notification_kind_is_valid("notification"));
+        assert!(wire_notification_kind_is_valid("system_notice"));
+        assert!(!wire_notification_kind_is_valid("notice"));
+        assert!(wire_notification_status_is_valid("warning"));
+        assert!(!wire_notification_status_is_valid("failed"));
+        assert!(wire_notification_icon_is_valid("tool/opencode"));
+        assert!(!wire_notification_icon_is_valid("tool/unknown"));
+    }
+}

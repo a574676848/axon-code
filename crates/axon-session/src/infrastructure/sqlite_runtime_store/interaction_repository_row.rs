@@ -9,7 +9,8 @@ use super::helpers::u64_value;
 use crate::domain::interaction_status;
 use crate::ports::InteractionStoreError;
 use axon_domain::{
-    DaemonSessionId, InteractionId, InteractionRecord, InteractionSource, InteractionStatus,
+    DaemonSessionId, InteractionId, InteractionKind, InteractionRecord, InteractionSource,
+    InteractionStatus, NotificationStatus,
 };
 use rusqlite::Row;
 
@@ -36,6 +37,18 @@ pub(super) fn read_record(row: &Row<'_>) -> rusqlite::Result<InteractionRecord> 
     let reply_route = decode_json(row.get::<_, String>(5)?, "inbox.reply_route_json")?;
     let status = parse_status(&row.get::<_, String>(7)?)?;
     let raw_session_id = row.get::<_, String>(13)?;
+    let raw_kind = row.get::<_, String>(14)?;
+    let kind = InteractionKind::from_token(&raw_kind)
+        .ok_or_else(|| decode_error("inbox.kind", &raw_kind))?;
+    let raw_notify_status = row.get::<_, Option<String>>(16)?;
+    let notify_status = raw_notify_status
+        .as_deref()
+        .map(|value| {
+            NotificationStatus::from_token(value)
+                .ok_or_else(|| decode_error("inbox.notify_status", value))
+        })
+        .transpose()?;
+    let wake = row.get::<_, i64>(18)? != 0;
     Ok(InteractionRecord {
         interaction_id,
         session_id: DaemonSessionId::new(raw_session_id.clone())
@@ -54,6 +67,14 @@ pub(super) fn read_record(row: &Row<'_>) -> rusqlite::Result<InteractionRecord> 
         reasoning_effort: row.get::<_, Option<String>>(11)?,
         status,
         received_at_ms: u64_value(row.get(8)?)?,
+        kind,
+        title: row.get::<_, Option<String>>(15)?,
+        notify_status,
+        icon: row.get::<_, Option<String>>(17)?,
+        wake,
+        correlation_key: row.get::<_, Option<String>>(19)?,
+        expires_at_ms: row.get::<_, Option<i64>>(20)?.map(u64_value).transpose()?,
+        payload: row.get::<_, Option<String>>(21)?,
     })
 }
 

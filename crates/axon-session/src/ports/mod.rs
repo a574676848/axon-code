@@ -22,6 +22,8 @@ pub mod interaction_store;
 pub mod lease_store;
 pub mod ledger_commit_store;
 pub mod ledger_event_store;
+/// 通知的展示、幂等覆盖与撤回端口。
+pub mod notification_store;
 pub mod result_store;
 /// 恢复指针读写端口。
 pub mod resume_pointer_store;
@@ -73,6 +75,7 @@ pub use interaction_store::{
 pub use lease_store::LeaseStore;
 pub use ledger_commit_store::{ExecutionSettlement, LedgerCommitError, LedgerCommitStore};
 pub use ledger_event_store::{LedgerEventStore, LedgerEventStoreError};
+pub use notification_store::NotificationStore;
 pub use result_store::{
     RESULT_ACK_SOURCE_EXPIRED, RESULT_ACK_SOURCE_READ, ResultStore, ResultStoreError,
 };

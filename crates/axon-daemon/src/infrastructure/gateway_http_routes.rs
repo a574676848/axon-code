@@ -5,6 +5,8 @@
 //! 慢请求占住，因此单个慢请求不会堵住其后所有请求。
 
 use super::gateway_http_events::{GatewayRoute, audit_submit_rejection, normalized_event};
+use super::gateway_http_notifications::{NOTIFICATIONS_ITEM_PATH, NOTIFICATIONS_PATH};
+use super::gateway_http_notifications_http::{dismiss_notification, notifications_collection};
 use super::gateway_http_response::{
     accepted, bearer, chunked_transfer, close_if_unread_body, declared_length, from_extension,
     json_error, json_error_reason, json_ok, media_type, request_head_bytes, request_may_have_body,
@@ -43,8 +45,12 @@ mod auth;
 /// 会话级固定接口：上下文快照与静默轮次收口。
 #[path = "gateway_session_endpoints.rs"]
 mod session_endpoints;
+/// 发布渠道升级检测：最新 Release 与按渠道挑资产。
+#[path = "gateway_http_routes_update.rs"]
+mod update_check;
 
-use auth::{authorize_header_async, authorize_request_async, identify_route_async, peer_address};
+pub(in crate::infrastructure) use auth::authorize_request_async;
+use auth::{authorize_header_async, identify_route_async, peer_address};
 
 /// 构造网关路由。
 pub(super) fn router(state: Arc<GatewayHttpState>, max_body_bytes: usize) -> Router {
@@ -52,6 +58,8 @@ pub(super) fn router(state: Arc<GatewayHttpState>, max_body_bytes: usize) -> Rou
         .route("/gateway/v1/events", any(event_generic))
         .route("/gateway/v1/events/{provider}", any(event_envelope))
         .route("/gateway/v1/events/{provider}/raw", any(event_raw))
+        .route(NOTIFICATIONS_PATH, any(notifications_collection))
+        .route(NOTIFICATIONS_ITEM_PATH, any(dismiss_notification))
         .route(
             "/gateway/v1/interactions/{interaction_id}",
             any(interaction),
@@ -71,6 +79,7 @@ pub(super) fn router(state: Arc<GatewayHttpState>, max_body_bytes: usize) -> Rou
             "/api/v1/voice/cue",
             any(super::gateway_voice_tts::voice_cue),
         )
+        .route("/api/v1/update/check", any(update_check::update_check))
         .route("/api/v1/{*rest}", any(custom))
         .route(
             "/api/v1/sessions/{session_id}/context-snapshot",
@@ -553,7 +562,11 @@ fn submit_event(state: &GatewayHttpState, route: &GatewayRoute, body: &[u8]) -> 
 /// 在阻塞池执行同步业务；阻塞池满载时按排队预算快速失败，不无限排队。
 ///
 /// 池按请求类别分开：读数走自己的池，提交因此不会因为读数多而在闸门外排队。
-async fn run_blocking<F>(state: &GatewayHttpState, class: BlockingClass, job: F) -> Response
+pub(super) async fn run_blocking<F>(
+    state: &GatewayHttpState,
+    class: BlockingClass,
+    job: F,
+) -> Response
 where
     F: FnOnce() -> Response + Send + 'static,
 {

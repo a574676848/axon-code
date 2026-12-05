@@ -9,6 +9,7 @@ import {
 import type { PairingSessionView, TunnelStatusView } from '@axon/ui-core/connectionTypes';
 import * as ipc from '@axon/ui-core/ipc';
 import { Button } from '@axon/ui-core/components/ui/controls';
+import { Modal } from '@axon/ui-core/components/ui/modal';
 import {
   Banner,
   Chip,
@@ -194,8 +195,17 @@ export const MobilePairingCard: React.FC = () => {
           </div>
         )}
 
+      </Panel>
+
+      <Modal
+        open={pairing !== null}
+        onClose={() => setPairing(null)}
+        title="移动端配对二维码"
+        placement="upper"
+        panelClassName="w-full max-w-xl"
+      >
         {pairing !== null && (
-          <div className="mt-3 pt-3 border-t border-border space-y-3">
+        <div className="space-y-3">
             {isExpired && (
               <Banner
                 tone="danger"
@@ -292,9 +302,9 @@ export const MobilePairingCard: React.FC = () => {
                 </div>
               </div>
             </div>
-          </div>
+        </div>
         )}
-      </Panel>
+      </Modal>
     </div>
   );
 };

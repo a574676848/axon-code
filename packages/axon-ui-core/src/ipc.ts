@@ -296,6 +296,12 @@ export const systemInfo = (): Promise<SystemInfo> => call('system_info');
 /** 经 GitHub 发布渠道检测更新。 */
 export const checkUpdate = (): Promise<UpdateCheck> => call('check_update');
 
+/** 下载移动端安装包，返回本地绝对路径；桌面端不调用。 */
+export const updateDownload = (url: string): Promise<string> => call('update_download', { url });
+
+/** 拉起系统安装器安装已下载的安装包；桌面端不调用。 */
+export const updateInstall = (path: string): Promise<void> => call('update_install', { path });
+
 // ------------------------------------------------------------ 网关可用性
 
 /** 探测网关是否可用；应用启动即调用。 */
@@ -420,7 +426,11 @@ export const conversationWatchTurns = (
   workspaceId: string,
   sessionId: string,
 ): Promise<void> => call('conversation_watch_turns', { workspaceId, sessionId });
-
+/** 订阅一条会话的通知：卡片是会话级事实，不借道任何用户轮次。 */
+export const conversationWatchNotifications = (
+  workspaceId: string,
+  sessionId: string,
+): Promise<void> => call('conversation_watch_notifications', { workspaceId, sessionId });
 /**
  * 取消一条订阅。
  *

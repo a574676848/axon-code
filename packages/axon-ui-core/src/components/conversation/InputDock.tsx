@@ -480,6 +480,7 @@ export const InputDock: React.FC<InputDockProps> = ({
                 queued={working.queued}
                 interruptible={working.interruptible}
                 interruptHint={mobile ? null : undefined}
+                mobile={mobile}
               />
             )}
             {/*

@@ -138,9 +138,26 @@ export type TranscriptCell =
       answers?: AnswerItem[];
       handoff?: string | null;
       deadlineAtMs: number;
-      /** 提问被记录下来的时刻；与消息页脚同款时间标记，缺值时整行不渲染。 */
+      /** 提问事件的记录时间；与消息页同步时用同一时刻，缺值时不参与渲染。 */
       atMs?: number | null;
+    }
+  | {
+      id: string;
+      role: 'notification';
+      notificationId: string;
+      title: string;
+      summary: string;
+      status: 'info' | 'running' | 'success' | 'warning' | 'error';
+      icon: string;
+      wake: boolean;
+      atMs: number;
+      correlationKey?: string;
+      progress?: { current: number; total?: number; label?: string };
+      links: { label: string; href: string }[];
     };
+
+/** 会话级通知单元：不归属任何用户轮次。 */
+export type NotificationCell = Extract<TranscriptCell, { role: 'notification' }>;
 
 /** 用户消息携带的附件。 */
 export interface AttachmentRef {
@@ -330,6 +347,14 @@ export interface TurnState {
   /** 生成中的实时状态行，来自 provider 状态事件。 */
   activity: string | null;
   /**
+   * 与 `activity` 同源、但不含渠道前缀的纯阶段词。
+   *
+   * 窄屏工作行不显示供应商与模型，需要一句话说明这一轮在做什么；从 `activity`
+   * 整句里反解渠道必错（失败原因带空格与冒号，换渠道时是 `前一家 → 后一家`），
+   * 因此在这里单独存一份结构化事实。
+   */
+  activityPhase: string | null;
+  /**
    * 本轮真实请求所在的渠道（`供应商/模型`），来自 provider 状态事件。
    *
    * 与 `activity` 分开存一份结构化事实：那一句是拼好的整句（失败原因里还带空格与冒号，
@@ -395,6 +420,13 @@ export interface ConversationState {
    * 它是会话级事实，不是某一轮的单元，因此挂在投影上而不是某个轮次里。
    */
   replayNotice: string | null;
+  /**
+   * 会话级通知集合：按 correlationKey 折叠并保留最新状态。
+   *
+   * 通知不属于任何用户轮次，因此不放进 turns；重开会话由通知订阅首帧补历史，
+   * 与正文历史无关。
+   */
+  notifications: NotificationCell[];
   /** 断点续订游标。 */
   cursor: string | null;
   /** 最近一帧运行指标。 */
@@ -463,6 +495,7 @@ export const INITIAL_CONVERSATION: ConversationState = {
   connection: 'idle',
   failure: null,
   replayNotice: null,
+  notifications: [],
   cursor: null,
   observation: null,
   lastObservationAtMs: 0,

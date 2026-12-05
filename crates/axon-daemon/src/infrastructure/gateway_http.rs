@@ -9,6 +9,10 @@
 
 #[path = "gateway_http_events.rs"]
 mod gateway_http_events;
+#[path = "gateway_http_notifications.rs"]
+mod gateway_http_notifications;
+#[path = "gateway_http_notifications_http.rs"]
+mod gateway_http_notifications_http;
 #[path = "gateway_http_response.rs"]
 mod gateway_http_response;
 #[path = "gateway_http_routes.rs"]
@@ -60,6 +64,14 @@ mod voice_tts_volc;
 #[path = "voice_uplink_denoiser.rs"]
 mod voice_uplink_denoiser;
 pub use super::gateway_http_handler::{GatewayHttpResponse, GatewayHttpRouteHandler};
+pub use gateway_http_notifications::{
+    DEFAULT_NOTIFICATION_ICON, DEFAULT_NOTIFICATION_STATUS, GatewayNotificationBackend,
+    MAX_NOTIFICATION_CORRELATION_KEY_CHARS, MAX_NOTIFICATION_ID_CHARS, MAX_NOTIFICATION_LINKS,
+    MAX_NOTIFICATION_TITLE_CHARS, NOTIFICATIONS_ITEM_PATH, NOTIFICATIONS_PATH,
+    NotificationBackendError, NotificationDismissReceipt, NotificationListItem,
+    NotificationListReceipt, NotificationRateLimiter, NotificationSource, NotificationSubmission,
+    NotificationSubmitBody, NotificationSubmitReceipt, backend_error_response, parse_submission,
+};
 pub use gateway_voice::VoiceTimeouts;
 pub use gateway_voice_provider::{
     VoiceAsrConfig, VoiceRuntime, VoiceRuntimeHandle, VoiceTtsCatalogEntry, VoiceTtsConfig,
@@ -244,6 +256,10 @@ pub(super) struct GatewayHttpState {
     pub(super) providers: Arc<EventProviderRegistry>,
     /// 外部扩展路由处理器。
     pub(super) route_handler: Option<Arc<dyn GatewayHttpRouteHandler>>,
+    /// 通知应用后端；未装配时通知入口返回 503。
+    pub(super) notification_backend: Option<Arc<dyn GatewayNotificationBackend>>,
+    /// 通知提交限流器。
+    pub(super) notification_rate_limiter: Arc<NotificationRateLimiter>,
     /// 请求体上限。
     pub(super) max_body_bytes: usize,
     /// 结构化日志出口；未注入时静默，不影响请求路径。
@@ -310,6 +326,7 @@ pub struct HttpGatewayAdapter {
     handle: Mutex<Option<JoinHandle<()>>>,
     local_addr: Mutex<Option<SocketAddr>>,
     route_handler: Option<Arc<dyn GatewayHttpRouteHandler>>,
+    notification_backend: Option<Arc<dyn GatewayNotificationBackend>>,
     log_sink: Option<Arc<dyn LogSink>>,
     stop: Arc<AtomicBool>,
     pairing_store: Option<Arc<GatewayPairingStore>>,
@@ -344,6 +361,7 @@ impl HttpGatewayAdapter {
             handle: Mutex::new(None),
             local_addr: Mutex::new(None),
             route_handler: None,
+            notification_backend: None,
             log_sink: None,
             stop: Arc::new(AtomicBool::new(false)),
             pairing_store: None,
@@ -360,6 +378,16 @@ impl HttpGatewayAdapter {
     #[must_use]
     pub fn with_route_handler(mut self, handler: Arc<dyn GatewayHttpRouteHandler>) -> Self {
         self.route_handler = Some(handler);
+        self
+    }
+
+    /// 注入通知应用后端；通知入口的 durable 写入与 wire 发布由它完成。
+    #[must_use]
+    pub fn with_notification_backend(
+        mut self,
+        backend: Arc<dyn GatewayNotificationBackend>,
+    ) -> Self {
+        self.notification_backend = Some(backend);
         self
     }
 
@@ -475,6 +503,8 @@ impl GatewayAdapter for HttpGatewayAdapter {
             context,
             providers: Arc::clone(&self.providers),
             route_handler: self.route_handler.clone(),
+            notification_backend: self.notification_backend.clone(),
+            notification_rate_limiter: Arc::new(NotificationRateLimiter::default()),
             max_body_bytes: self.max_body_bytes,
             log_sink: self.log_sink.clone(),
             blocking: Arc::new(Semaphore::new(BLOCKING_CONCURRENCY)),

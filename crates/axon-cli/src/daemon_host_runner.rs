@@ -116,8 +116,8 @@ pub(super) fn run_daemon_host_with_mode(
     stop_requested: Option<Arc<AtomicBool>>,
 ) -> crate::CliRunResult {
     match try_run_daemon_host(command, stop_requested) {
-        Ok(()) => daemon_result(0, String::new()),
-        Err(error) => daemon_result(1, error),
+        Ok(()) => support::daemon_result(0, String::new()),
+        Err(error) => support::daemon_result(1, error),
     }
 }
 
@@ -293,6 +293,10 @@ fn try_run_daemon_host(
             http_bind: &gateway_config.http_bind,
             on_voice_changed: tunnel_resources.on_config_saved,
         });
+    let notification_backend = gateway_adapters::create_notification_backend(
+        &host,
+        primary_turn_waker(Arc::clone(&primary_turn_signal)),
+    )?;
     gateway_adapters::register_and_start_gateways(
         &gateway_kernel,
         gateway_adapters::GatewayAdapterWiring {
@@ -301,6 +305,7 @@ fn try_run_daemon_host(
             event_providers,
             route_handler,
             pairing_store: tunnel_resources.pairing_store,
+            notification_backend: Some(notification_backend),
             voice_runtime_handle,
             voice_front_brain: voice_wiring.front_brain,
             voice_session_control: voice_wiring.session_control,
@@ -402,14 +407,6 @@ fn primary_turn_wake_hook(
         signal.notify();
         Ok(())
     })
-}
-
-fn daemon_result(exit_code: u8, stderr: String) -> crate::CliRunResult {
-    crate::CliRunResult {
-        exit_code,
-        stdout: String::new(),
-        stderr,
-    }
 }
 
 fn daemon_runtime_root(command: &DaemonRunCommand) -> PathBuf {

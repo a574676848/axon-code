@@ -203,7 +203,7 @@ export const MobileConversationView: React.FC<MobileConversationViewProps> = ({
   const runningTurn = runningTurnAt < 0 ? null : conversation.state.turns[runningTurnAt];
   const workingLine =
     selection !== null && (conversation.working || conversation.loadingHistory)
-      ? workingLineOf(runningTurn, conversation.queued, conversation.loadingHistory, runningTurnAt + 1)
+      ? workingLineOf(runningTurn, conversation.queued, conversation.loadingHistory, runningTurnAt + 1, false)
       : null;
 
   const { settling, slowOpening } = useOpeningStage(conversation.opening, sessionKey);
@@ -444,6 +444,7 @@ export const MobileConversationView: React.FC<MobileConversationViewProps> = ({
                   mobile
                   sessionKey={shown.key}
                   turns={shown.turns}
+                  notifications={conversation.state.notifications}
                   followToken={followToken}
                   hasOlder={conversation.hasOlder}
                   loadingOlder={conversation.loadingOlder}

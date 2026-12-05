@@ -48,8 +48,10 @@ fn session_row_facts(
             connection
                 .query_row(
                     "SELECT s.kind, s.provider, s.model, s.model_name,
-                            (SELECT COUNT(*) FROM inbox AS i WHERE i.session_id = s.session_id),
-                            (SELECT i.interaction_id FROM inbox AS i WHERE i.session_id = s.session_id
+                            (SELECT COUNT(*) FROM inbox AS i
+                              WHERE i.session_id = s.session_id AND i.kind = 'user_input'),
+                            (SELECT i.interaction_id FROM inbox AS i
+                              WHERE i.session_id = s.session_id AND i.kind = 'user_input'
                              ORDER BY i.received_at_ms DESC, i.interaction_id DESC LIMIT 1)
                      FROM sessions AS s WHERE s.session_id = ?1",
                     [session_id],

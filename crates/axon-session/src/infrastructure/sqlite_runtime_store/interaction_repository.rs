@@ -22,6 +22,10 @@ use axon_domain::{ExecutionStatus, InteractionId, InteractionRecord, Interaction
 use rusqlite::{OptionalExtension, Transaction, TransactionBehavior, params};
 use uuid::Uuid;
 
+#[path = "interaction_repository_claim.rs"]
+mod claim;
+use claim::SELECT_CLAIMABLE_INTERACTIONS;
+
 /// 工作项的排队状态：已释放、等待重新领取。
 const WORK_QUEUED: &str = "queued";
 /// 终态：正常结束。
@@ -31,29 +35,8 @@ const TERMINAL_REJECTED: &str = "rejected";
 /// 终态：进程中断。
 const TERMINAL_INTERRUPTED: &str = "interrupted";
 const SELECT_INTERACTION_ID_EXISTS: &str = "SELECT 1 FROM inbox WHERE interaction_id=?1";
-const INSERT_INTERACTION: &str = "INSERT INTO inbox(interaction_id,source_channel,source_message_id,scope_json,audience_json,reply_route_json,content,received_at_ms,updated_at_ms,attachments_json,model,reasoning_effort,session_id,client) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?8,?9,?10,?11,?12,?13)";
-const INSERT_SETTLED_INTERACTION: &str = "INSERT INTO inbox(interaction_id,source_channel,source_message_id,scope_json,audience_json,reply_route_json,content,received_at_ms,updated_at_ms,attachments_json,model,reasoning_effort,session_id,client,terminal_kind) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15)";
-/// 主 turn 领取候选：只有「由主 turn 调度器驱动」的会话类型可领。
-///
-/// `sessions.kind` 已经是「谁负责驱动这类会话」的既有事实：`primary`、`cron` 与 `goal`
-/// 的轮次都由主 turn 调度器驱动，因此它们的入站事实可领；`subagent` 由父 turn 的执行段
-/// 驱动，它的入站事实只作记录，一旦被这里领走就会在别人的会话里再跑一轮。
-/// 会话行缺失的历史车道按 `primary` 兜底，避免迁移期丢领取资格。
-const SELECT_CLAIMABLE_INTERACTIONS: &str = "SELECT queued.interaction_id,queued.received_at_ms \
-     FROM inbox AS queued \
-     LEFT JOIN sessions AS owner ON owner.session_id=queued.session_id \
-     LEFT JOIN work_items AS current ON current.inbox_id=queued.interaction_id \
-     WHERE COALESCE(owner.kind,'primary') IN ('primary','cron','goal') \
-       AND queued.terminal_kind IS NULL \
-       AND queued.source_message_id NOT LIKE 'voice-front:%' \
-       AND (current.execution_id IS NULL OR current.status=?1) \
-       AND NOT EXISTS(SELECT 1 FROM work_item_history AS done \
-                      WHERE done.inbox_id=queued.interaction_id) \
-       AND NOT EXISTS(SELECT 1 FROM work_items AS active \
-                      JOIN inbox AS session ON session.interaction_id=active.inbox_id \
-                      WHERE session.session_id=queued.session_id AND active.status=?2 \
-                        AND active.lease_expires_at_ms>?3) \
-     ORDER BY queued.received_at_ms ASC, queued.interaction_id ASC LIMIT ?4";
+const INSERT_INTERACTION: &str = "INSERT INTO inbox(interaction_id,source_channel,source_message_id,scope_json,audience_json,reply_route_json,content,received_at_ms,updated_at_ms,attachments_json,model,reasoning_effort,session_id,client,kind,title,notify_status,icon,wake,correlation_key,expires_at_ms,payload_json) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21)";
+const INSERT_SETTLED_INTERACTION: &str = "INSERT INTO inbox(interaction_id,source_channel,source_message_id,scope_json,audience_json,reply_route_json,content,received_at_ms,updated_at_ms,attachments_json,model,reasoning_effort,session_id,client,kind,title,notify_status,icon,wake,correlation_key,expires_at_ms,payload_json,terminal_kind) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23)";
 impl InteractionStore for SqliteRuntimeStore {
     fn append(
         &self,
@@ -387,6 +370,20 @@ impl InteractionStore for SqliteRuntimeStore {
                     interaction.reasoning_effort.as_deref(),
                     interaction.session_id.as_str(),
                     interaction.source.client().unwrap_or_default(),
+                    interaction.kind.as_str(),
+                    interaction.title.as_deref(),
+                    interaction
+                        .notify_status
+                        .map(axon_domain::NotificationStatus::as_str),
+                    interaction.icon.as_deref(),
+                    i64::from(interaction.wake),
+                    interaction.correlation_key.as_deref(),
+                    interaction
+                        .expires_at_ms
+                        .map(i64_value)
+                        .transpose()
+                        .map_err(runtime_error)?,
+                    interaction.payload.as_deref(),
                     TERMINAL_UNDERSTOOD,
                 ],
             )
@@ -452,7 +449,7 @@ fn ensure_id_available(
     Ok(())
 }
 
-fn insert_interaction(
+pub(super) fn insert_interaction(
     transaction: &Transaction<'_>,
     interaction: &InteractionRecord,
 ) -> Result<(), InteractionStoreError> {
@@ -477,6 +474,21 @@ fn insert_interaction(
                 interaction.session_id.as_str(),
                 // 客户端来源：与车道渠道分开记，逐轮标注与跨端混合统计读它。
                 interaction.source.client().unwrap_or_default(),
+                // 分型决定领取资格：通知只做展示，不进入主 turn 队列。
+                interaction.kind.as_str(),
+                interaction.title.as_deref(),
+                interaction
+                    .notify_status
+                    .map(axon_domain::NotificationStatus::as_str),
+                interaction.icon.as_deref(),
+                i64::from(interaction.wake),
+                interaction.correlation_key.as_deref(),
+                interaction
+                    .expires_at_ms
+                    .map(i64_value)
+                    .transpose()
+                    .map_err(runtime_error)?,
+                interaction.payload.as_deref(),
             ],
         )
         .map(|_| ())

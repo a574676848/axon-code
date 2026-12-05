@@ -62,6 +62,7 @@ mod memory_http_adapter;
 mod memory_http_scope;
 mod memory_image_ref;
 pub(crate) mod mobile_push_http_adapter;
+mod notify_commands;
 #[path = "args/package_args.rs"]
 mod package_args;
 mod package_commands;
@@ -228,6 +229,8 @@ pub use memory_commands::{
     MemoryCommand, MemoryConsistencyCommand, MemoryConsolidateCommand, MemoryKindFilter,
     MemorySubcommand,
 };
+pub use notify_commands::NotifyCommand;
+use notify_commands::run_notify;
 pub use package_args::PackageCommand;
 use package_commands::run_package;
 use persona_commands::run_persona;
@@ -336,6 +339,9 @@ fn run_parsed_cli_internal(
         Some(AxonCommand::Persona(command)) => run_persona(command, cli.global.config.as_deref()),
         Some(AxonCommand::Memory(command)) => {
             run_memory(command, cli.global.format, cli.global.config.as_deref())
+        }
+        Some(AxonCommand::Notify(command)) => {
+            run_notify(command, cli.global.format, cli.global.config.as_deref())
         }
         Some(AxonCommand::Export(command)) => {
             run_export(command, cli.global.format, cli.global.config.as_deref())

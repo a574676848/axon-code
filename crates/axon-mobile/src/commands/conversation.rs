@@ -303,6 +303,33 @@ pub fn conversation_watch_turns(
     Ok(())
 }
 
+/// 订阅一条会话的通知：与轮次头并存，首帧补齐尚未撤回的通知。
+///
+/// # Errors
+///
+/// 会话或工作区标识为空时返回中文原因。
+#[tauri::command(async)]
+pub fn conversation_watch_notifications(
+    state: State<'_, MobileAppState>,
+    workspace_id: String,
+    session_id: String,
+) -> Result<(), String> {
+    android_tls::wait_ready();
+    if session_id.trim().is_empty() {
+        return Err("会话标识不能为空".to_owned());
+    }
+    if workspace_id.trim().is_empty() {
+        return Err("工作区标识不能为空".to_owned());
+    }
+    state
+        .conversation
+        .watch(SubscribeTarget::SessionNotifications {
+            workspace_id,
+            session_id,
+        });
+    Ok(())
+}
+
 /// 取消指定订阅标识的事件流监听。
 ///
 /// # Errors

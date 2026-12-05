@@ -48,6 +48,7 @@ import { MobileOfflinePanel } from './MobileOfflinePanel';
 import { MobileSettingsView } from './MobileSettingsView';
 import { MobileTopBar } from './MobileTopBar';
 import { MobileIncomingCall } from './MobileIncomingCall';
+import { ensureUpdateChecked } from './mobileUpdate';
 import { useCallPortraits } from './useCallPortraits';
 
 export type { MobileWorkspaceHomeProps } from './mobileWorkspaceHomeTypes';
@@ -212,6 +213,10 @@ export const MobileWorkspaceHome: React.FC<MobileWorkspaceHomeProps> = ({
       })
       .catch(() => {});
   }, [openSessionById]);
+
+  useEffect(() => {
+    ensureUpdateChecked();
+  }, []);
 
   useEffect(() => {
     consumeDeepLink();

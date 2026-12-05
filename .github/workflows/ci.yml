@@ -173,6 +173,10 @@ jobs:
       - name: 校验 UI 契约门禁
         run: python3 tools/verify_ui_contract.py
 
+      # 版本三处同源：Cargo workspace / 移动端 Tauri 配置 / Android versionCode。
+      - name: 校验版本一致性
+        run: python3 tools/verify-versions.py
+
       # 风格检查与前端单测必须在这里真跑：只构建不检查等于把 lint 与断言留给本地。
       - name: 前端风格检查与单测
         run: |
@@ -382,3 +386,84 @@ jobs:
           export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="${TOOLCHAIN_BIN}/aarch64-linux-android26-clang"
           cargo check --locked -p axon-mobile --target aarch64-linux-android --lib
           cargo test --locked -p axon-client-core -p axon-mobile
+
+  # APK 构建验证。只在 tag 与人工触发时跑：
+  # 首次要装 SDK/NDK 再编 Rust 依赖，二十分钟起步，每次提交都等它会把 PR 反馈周期拖垮；
+  # 而发版 tag 上它又是必要门禁——产不出 APK 的提交不该被发布。
+  android_apk:
+    name: Android APK Build
+    needs: [changes, mobile]
+    if: needs.changes.outputs.code == 'true' && (github.ref_type == 'tag' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: 安装 JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: 安装 Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: 安装 NDK 与构建工具
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdkmanager --install "ndk;27.2.12479018" "platforms;android-36" "build-tools;35.0.0" > /dev/null
+          echo "NDK_HOME=${ANDROID_HOME}/ndk/27.2.12479018" >> "$GITHUB_ENV"
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+
+      - name: 为固定工具链补齐 Android target
+        shell: bash
+        run: rustup target add aarch64-linux-android
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: cargo-android-apk
+          cache-targets: true
+
+      - name: 安装 cargo-tauri 与 cargo-ndk
+        shell: bash
+        run: |
+          cargo install tauri-cli --version "^2" --locked
+          cargo install cargo-ndk --locked
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: 构建移动端前端
+        shell: bash
+        run: |
+          npm --prefix crates/axon-mobile/ui ci
+          npm --prefix crates/axon-mobile/ui run build
+
+      - name: 构建 release APK（aarch64）
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd crates/axon-mobile
+          cargo tauri android build --apk --target aarch64 \
+            --config '{"build":{"beforeBuildCommand":""}}'
+
+      - name: 收集并校验 APK
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          find crates/axon-mobile/gen/android/app/build/outputs/apk -name '*.apk' -exec cp -f {} dist/ \;
+          ls -l dist
+          sha256sum dist/*.apk > dist/SHA256SUMS
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android-apk-unsigned
+          path: dist/
+          retention-days: 3

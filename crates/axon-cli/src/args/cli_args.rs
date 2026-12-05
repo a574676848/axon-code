@@ -7,8 +7,8 @@ use clap::{Args, CommandFactory, Parser, Subcommand, ValueEnum};
 use super::{
     AuthCommand, CompletionCommand, ConfigCommand, CronCommand, DaemonCommand, DebugCommand,
     DoctorCommand, ExecCommand, ExportCommand, GatewayCommand, LspCommand, McpCommand,
-    MemoryCommand, ModelsCommand, PackageCommand, PersonaCommand, ProvidersCommand, SetupCommand,
-    SkillsCommand, StopCommand, UpgradeCommand, UsageCommand,
+    MemoryCommand, ModelsCommand, NotifyCommand, PackageCommand, PersonaCommand, ProvidersCommand,
+    SetupCommand, SkillsCommand, StopCommand, UpgradeCommand, UsageCommand,
 };
 
 /// Axon CLI 顶层参数。
@@ -142,6 +142,8 @@ pub enum AxonCommand {
     Persona(PersonaCommand),
     /// 记忆管理。
     Memory(MemoryCommand),
+    /// 通知管理：提交、列出与撤回。
+    Notify(NotifyCommand),
     /// 通用后台 Daemon Host 与 Session IPC。
     Daemon(DaemonCommand),
     /// 管理 Gateway 多 Key 凭据。
@@ -261,6 +263,7 @@ pub fn plan_invocation(cli: &AxonCli) -> CliInvocation {
         Some(AxonCommand::Export(_)) => CliInvocation::Command { name: "export" },
         Some(AxonCommand::Persona(_)) => CliInvocation::Command { name: "persona" },
         Some(AxonCommand::Memory(_)) => CliInvocation::Command { name: "memory" },
+        Some(AxonCommand::Notify(_)) => CliInvocation::Command { name: "notify" },
         Some(AxonCommand::Daemon(_)) => CliInvocation::Command { name: "daemon" },
         Some(AxonCommand::Gateway(_)) => CliInvocation::Command { name: "gateway" },
         Some(AxonCommand::Cron(_)) => CliInvocation::Command { name: "cron" },

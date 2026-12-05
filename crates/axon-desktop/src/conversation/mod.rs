@@ -18,5 +18,6 @@ pub use commands::{
     conversation_send_subagent_message, conversation_session_jobs, conversation_session_live,
     conversation_session_questions, conversation_session_subagents,
     conversation_set_active_session, conversation_settle_silent_turn, conversation_stop_job,
-    conversation_submit, conversation_unsubscribe, conversation_watch, conversation_watch_turns,
+    conversation_submit, conversation_unsubscribe, conversation_watch,
+    conversation_watch_notifications, conversation_watch_turns,
 };

@@ -7,7 +7,7 @@ use super::memory_surface::memory_surface_text_is_user_visible;
 use super::snapshot::WireResumeSnapshot;
 
 /// 当前 Axon wire schema 版本。
-pub const WIRE_SCHEMA_VERSION: &str = "axon.wire.v3";
+pub const WIRE_SCHEMA_VERSION: &str = "axon.wire.v4";
 /// Provider retry 生命周期 kind。
 pub const WIRE_LIFECYCLE_KIND_PROVIDER_RETRY: &str = "ProviderRetry";
 /// Provider generation 开始生命周期 kind。
@@ -110,6 +110,8 @@ pub enum WireEventKind {
     RuntimeError(WireRuntimeError),
     /// 用户问答交互。
     UserQuestion(WireUserQuestion),
+    /// 通知与系统提示。
+    Notification(super::notification::WireNotificationEvent),
 }
 
 /// 用户问答交互事件载荷。

@@ -19,6 +19,7 @@ import {
   type AttachmentRef,
 } from './transcript';
 import { SESSION_TURNS_PREFIX } from './sessionTurns';
+import { useSessionNotifications } from './useSessionNotifications';
 import { useStreamFrames } from './useStreamFrames';
 import { useTurnHeadRefresh } from './useTurnHeadRefresh';
 import type { SessionEffectiveModel } from './viewConfig';
@@ -237,6 +238,12 @@ export function useConversation(
     await Promise.all(subscribeIds.map(ipc.conversationUnsubscribe)).catch(() => undefined);
   }, []);
 
+  // 会话通知的订阅与重播收在独立 hook 里：重播时机只在整屏替换之后，规则不散落。
+  const {
+    subscribe: subscribeSessionNotifications,
+    replay: replaySessionNotifications,
+  } = useSessionNotifications({ rememberSubscribed, rememberUnsubscribed });
+
   /**
    * 轮次头刷新：把「多了一轮」翻译成一次索引重读。
    *
@@ -364,6 +371,8 @@ export function useConversation(
     const turnsId = `${SESSION_TURNS_PREFIX}${sessionId}`;
     rememberSubscribed(turnsId);
     void ipc.conversationWatchTurns(workspaceId, sessionId).catch(() => undefined);
+    // 通知与轮次头一起建立：卡片是会话级事实，重开会话由这条订阅的首帧补历史。
+    subscribeSessionNotifications(workspaceId, sessionId);
     let cancelled = false;
     void paging
       .openSession(sessionId)
@@ -372,6 +381,8 @@ export function useConversation(
         setReplaying(false);
         setOpening(false);
         setSessionReadyId(sessionId);
+        // 首屏落地会整屏替换投影，通知卡片随之清空；服务端不会重发，得自己重播一次。
+        replaySessionNotifications(workspaceId, sessionId);
       })
       .catch((error: unknown) => {
         if (cancelled) return;
@@ -392,6 +403,8 @@ export function useConversation(
     releaseAllSubscriptions,
     rememberSubscribed,
     rememberUnsubscribed,
+    subscribeSessionNotifications,
+    replaySessionNotifications,
     workspaceId,
     targetKey,
   ]);
@@ -536,18 +549,28 @@ export function useConversation(
       .then(() => {
         // 轮次头随正文一起重建：重连之后界面仍要能发现新轮。
         rememberSubscribed(`${SESSION_TURNS_PREFIX}${sessionId}`);
+        subscribeSessionNotifications(workspace, sessionId);
         return ipc.conversationWatchTurns(workspace, sessionId).catch(() => undefined);
       })
       .then(() => paging.openSession(sessionId))
       .then(() => {
         setSessionReadyId(sessionId);
         setOpening(false);
+        // 重连同样是整屏替换：通知重播一次，卡片才不会停在重连前的旧状态。
+        replaySessionNotifications(workspace, sessionId);
       })
       .catch((error: unknown) => {
         setSubmitError(error instanceof Error ? error.message : '重连失败');
         setOpening(false);
       });
-  }, [sessionCapability, paging.openSession, releaseAllSubscriptions, rememberSubscribed]);
+  }, [
+    sessionCapability,
+    paging.openSession,
+    releaseAllSubscriptions,
+    rememberSubscribed,
+    subscribeSessionNotifications,
+    replaySessionNotifications,
+  ]);
 
   /*
    * 中断与转投：三步的先后顺序本身就是语义，因此整条装配收在

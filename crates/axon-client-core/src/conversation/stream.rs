@@ -257,6 +257,16 @@ pub enum SubscribeTarget {
         /// 目标会话标识。
         session_id: String,
     },
+    /// 会话通知：只推通知卡片所需的 wire 事实，按会话聚合。
+    ///
+    /// 通知不属于任何用户轮次，因此不能借道 Interaction 订阅；它是会话级事实，
+    /// 与轮次头订阅并存。
+    SessionNotifications {
+        /// 目标所属工作区。
+        workspace_id: String,
+        /// 目标会话标识。
+        session_id: String,
+    },
 }
 
 impl SubscribeTarget {
@@ -266,6 +276,9 @@ impl SubscribeTarget {
         match self {
             Self::Interaction { interaction_id, .. } => format!("interaction:{interaction_id}"),
             Self::SessionTurns { session_id, .. } => format!("session-turns:{session_id}"),
+            Self::SessionNotifications { session_id, .. } => {
+                format!("session-notifications:{session_id}")
+            }
         }
     }
 
@@ -281,7 +294,8 @@ impl SubscribeTarget {
                 interaction_id: Some(interaction_id),
                 resume_cursor,
             },
-            Self::SessionTurns { workspace_id, .. } => ClientFrame::Subscribe {
+            Self::SessionTurns { workspace_id, .. }
+            | Self::SessionNotifications { workspace_id, .. } => ClientFrame::Subscribe {
                 subscribe_id,
                 workspace_id,
                 interaction_id: None,
