@@ -201,6 +201,18 @@ def runtime_home() -> Path:
     return Path(home) / ".axon"
 
 
+def rust_measurement_env() -> dict[str, str]:
+    """测量子进程必须跑在确定性构建上。
+
+    同一份源码在增量编译缓存不同的两次构建里会读出差异极大的读数：本机实测
+    首个会话首屏同一提交一次 46ms、一次 69ms，差值 40%，足以把编译缓存状态
+    误判成性能回退。关闭增量编译后读数稳定在同一区间，测量才只反映源码。
+    """
+    env = os.environ.copy()
+    env["CARGO_INCREMENTAL"] = "0"
+    return env
+
+
 def run_rust_measurement(command: list[str], pattern: str) -> tuple[float | None, str]:
     """执行一个 ignored 测量用例并解析它打印的读数，返回 (读数, 问题描述)。
 
@@ -214,6 +226,7 @@ def run_rust_measurement(command: list[str], pattern: str) -> tuple[float | None
         completed = subprocess.run(
             command,
             cwd=REPO_ROOT,
+            env=rust_measurement_env(),
             capture_output=True,
             text=True,
             encoding="utf-8",
