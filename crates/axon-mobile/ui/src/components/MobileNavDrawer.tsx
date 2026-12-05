@@ -436,14 +436,16 @@ export const MobileNavDrawer: React.FC<MobileNavDrawerProps> = ({
                   </div>
                 ))
               )}
-              {hiddenCount > 0 && (
+              {(hiddenCount > 0 || (expanded && visibleSessions.length > MAX_VISIBLE_SESSIONS)) && (
                 <Button
                   variant="ghost"
                   size="sm"
                   className="w-full min-h-[36px] text-text-tertiary"
-                  onClick={() => setExpandedWorkspaces((prev) => ({ ...prev, [ws.id]: true }))}
+                  onClick={() =>
+                    setExpandedWorkspaces((prev) => ({ ...prev, [ws.id]: !expanded }))
+                  }
                 >
-                  展开其余 {hiddenCount} 个会话
+                  {expanded ? '收起会话' : `展开其余 ${hiddenCount} 个会话`}
                 </Button>
               )}
             </div>
