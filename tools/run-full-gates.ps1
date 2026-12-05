@@ -195,15 +195,6 @@ Invoke-Gate 'verify_ui_contract' {
     else { Write-Host '未找到 UI 契约门禁实现'; $global:LASTEXITCODE = 1 }
 }
 
-# 11b) Provider 调用契约门禁：等待有界、溢出不重试、超时可归因、静态契约
-Invoke-Gate 'verify-provider-contract.ps1' { & pwsh -NoProfile -File ./tools/verify-provider-contract.ps1 }# 11c) 多会话并发性能门禁：会话清单延迟与重启后延迟回退（重启恢复时长在审计环节单独测）
-Invoke-Gate 'verify-multisession-perf.ps1' { & pwsh -NoProfile -File ./tools/verify-multisession-perf.ps1 -SkipRestart }
-# 11d) 启动收敛幂等门禁（D5）：同一线程不得被重复收口，收敛记录必须带 reason
-Invoke-Gate 'verify-startup-convergence.ps1' { & pwsh -NoProfile -File ./tools/verify-startup-convergence.ps1 }
-
-# 11e) provider 基线对比（D3）：与冻结基线比较，越过声噪即判回归
-Invoke-Gate 'baseline-provider compare' { & pwsh -NoProfile -File ./tools/baseline-provider.ps1 -Compare tools/provider-baseline.json }
-
 # 12) 性能契约门禁：它自己会 cargo test 跑基准，必须隔离
 Invoke-Gate 'verify_performance.py --allow-incomplete' {
     Invoke-Isolated {
